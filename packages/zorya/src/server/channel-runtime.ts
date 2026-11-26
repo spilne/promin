@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import type {
   AuthorizationDecision,
@@ -37,31 +37,46 @@ export interface ChannelIdentityKey {
   readonly externalUserId: string;
 }
 
-export type ChannelEventCompletionStatus =
+export type ChannelEventTerminalStatus =
   | "unlinked"
   | "refused_sender"
   | "refused_identity"
   | "permission_denied"
-  | "security_failed"
-  | "audit_failed"
-  | "invoke_failed"
   | "invoked";
+
+export type ChannelEventRetryableStatus = "security_failed" | "audit_failed" | "invoke_failed";
+
+/** All stable ledger outcomes, retained as the public compatibility vocabulary. */
+export type ChannelEventCompletionStatus = ChannelEventTerminalStatus | ChannelEventRetryableStatus;
+
+export type ChannelEventClaimResult = "claimed" | "in_progress" | "duplicate";
 
 /** Durable identity-link and delivery ledger implemented by the deployment store. */
 export interface ChannelStateStore {
   resolveLinkedUser(key: ChannelIdentityKey): Promise<PrincipalRef | undefined>;
-  /** Atomically returns false when this channel/event pair was already claimed. */
+  /** Atomically acquires or reclaims an event lease while distinguishing active work from completion. */
   claimEvent(input: {
     readonly channelId: string;
     readonly eventId: string;
     readonly correlationId: string;
     readonly receivedAt: number;
-  }): Promise<boolean>;
-  /** Completes one claimed event without accepting provider payloads or errors. */
+    readonly claimToken: string;
+    readonly leaseMs: number;
+  }): Promise<ChannelEventClaimResult>;
+  /** Releases retryable work without persisting provider payloads or errors. */
+  releaseEvent(input: {
+    readonly channelId: string;
+    readonly eventId: string;
+    readonly claimToken: string;
+    readonly status: ChannelEventRetryableStatus;
+    readonly releasedAt: number;
+  }): Promise<void>;
+  /** Completes one terminal event under the current fencing token. */
   completeEvent(input: {
     readonly channelId: string;
     readonly eventId: string;
-    readonly status: ChannelEventCompletionStatus;
+    readonly claimToken: string;
+    readonly status: ChannelEventTerminalStatus;
     readonly completedAt: number;
     readonly runId?: string;
   }): Promise<void>;
@@ -75,6 +90,8 @@ export interface ChannelTurnInvocation {
   readonly channelId: string;
   readonly eventId: string;
   readonly correlationId: string;
+  /** Stable across provider retries; invokers must use this as their idempotency key. */
+  readonly idempotencyKey: string;
   readonly namespaceId: string;
   readonly agentId: string;
   readonly threadId: string;
@@ -89,6 +106,11 @@ export interface ChannelTurnInvoker {
 
 export type ChannelRuntimeResult =
   | { readonly kind: "duplicate"; readonly correlationId: string }
+  | {
+      readonly kind: "retry";
+      readonly correlationId: string;
+      readonly reason: "claim_in_progress";
+    }
   | { readonly kind: "unlinked"; readonly correlationId: string }
   | {
       readonly kind: "refused";
@@ -117,6 +139,8 @@ export interface CoreChannelRuntimeConfig {
   readonly store: ChannelStateStore;
   readonly security: Pick<ZoryaSecurity, "resolveIdentity" | "authorize" | "recordAudit">;
   readonly invoker: ChannelTurnInvoker;
+  /** Time allowed for admission and invocation startup before a crashed claim may be reclaimed. */
+  readonly claimLeaseMs?: number;
   readonly clock?: WallClock;
 }
 
@@ -130,6 +154,7 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
   private readonly store: ChannelStateStore;
   private readonly security: CoreChannelRuntimeConfig["security"];
   private readonly invoker: ChannelTurnInvoker;
+  private readonly claimLeaseMs: number;
   private readonly clock: WallClock;
 
   constructor(config: CoreChannelRuntimeConfig) {
@@ -141,22 +166,32 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
     this.store = config.store;
     this.security = config.security;
     this.invoker = config.invoker;
+    this.claimLeaseMs = positiveSafeInteger(
+      config.claimLeaseMs ?? DEFAULT_CHANNEL_EVENT_CLAIM_LEASE_MS,
+      "channel event claim lease",
+    );
     this.clock = config.clock ?? SystemWallClock;
   }
 
   async handle(input: ChannelInboundEvent): Promise<ChannelRuntimeResult> {
     const event = normalizeEvent(input);
     const correlationId = channelCorrelationId(this.channelId, event.eventId);
+    const claimToken = randomUUID();
     const claimed = await this.store.claimEvent({
       channelId: this.channelId,
       eventId: event.eventId,
       correlationId,
       receivedAt: this.clock.currentTimeMs(),
+      claimToken,
+      leaseMs: this.claimLeaseMs,
     });
-    if (!claimed) return { kind: "duplicate", correlationId };
+    if (claimed === "duplicate") return { kind: "duplicate", correlationId };
+    if (claimed === "in_progress") {
+      return { kind: "retry", correlationId, reason: "claim_in_progress" };
+    }
 
     if (event.sender.kind !== "user") {
-      await this.complete(event.eventId, "refused_sender");
+      await this.complete(event.eventId, claimToken, "refused_sender");
       return { kind: "refused", correlationId, reason: "sender_not_allowed" };
     }
 
@@ -167,15 +202,15 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
         externalUserId: event.sender.id,
       });
     } catch {
-      await this.complete(event.eventId, "security_failed");
+      await this.release(event.eventId, claimToken, "security_failed");
       return { kind: "failed", correlationId, reason: "security_failed" };
     }
     if (!linked) {
-      await this.complete(event.eventId, "unlinked");
+      await this.complete(event.eventId, claimToken, "unlinked");
       return { kind: "unlinked", correlationId };
     }
     if (linked.kind !== "user" || !validText(linked.id, 512)) {
-      await this.complete(event.eventId, "refused_identity");
+      await this.complete(event.eventId, claimToken, "refused_identity");
       return { kind: "refused", correlationId, reason: "identity_unavailable" };
     }
 
@@ -183,7 +218,7 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
     try {
       resolved = await this.security.resolveIdentity({ actor: this.actor, asserted: linked });
     } catch {
-      await this.complete(event.eventId, "security_failed");
+      await this.release(event.eventId, claimToken, "security_failed");
       return { kind: "failed", correlationId, reason: "security_failed" };
     }
     if (
@@ -193,7 +228,7 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
       resolved.effective.kind !== "user" ||
       resolved.effective.id !== linked.id
     ) {
-      await this.complete(event.eventId, "refused_identity");
+      await this.complete(event.eventId, claimToken, "refused_identity");
       return { kind: "refused", correlationId, reason: "identity_unavailable" };
     }
     const context = snapshotSecurityContext(resolved);
@@ -210,15 +245,15 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
         },
       });
     } catch {
-      await this.complete(event.eventId, "security_failed");
+      await this.release(event.eventId, claimToken, "security_failed");
       return { kind: "failed", correlationId, reason: "security_failed" };
     }
     if (!(await this.auditAuthorization({ event, context, decision, correlationId }))) {
-      await this.complete(event.eventId, "audit_failed");
+      await this.release(event.eventId, claimToken, "audit_failed");
       return { kind: "failed", correlationId, reason: "audit_failed" };
     }
     if (!decision.allowed) {
-      await this.complete(event.eventId, "permission_denied");
+      await this.complete(event.eventId, claimToken, "permission_denied");
       return { kind: "refused", correlationId, reason: "permission_denied" };
     }
 
@@ -233,6 +268,7 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
         channelId: this.channelId,
         eventId: event.eventId,
         correlationId,
+        idempotencyKey: correlationId,
         namespaceId: event.target.namespaceId,
         agentId: event.target.agentId,
         threadId,
@@ -244,17 +280,17 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
             : { kind: "effective-user" },
       });
     } catch {
-      await this.complete(event.eventId, "invoke_failed");
+      await this.release(event.eventId, claimToken, "invoke_failed");
       return { kind: "failed", correlationId, reason: "invoke_failed" };
     }
     let runId: string;
     try {
       runId = requiredText(result.runId, "channel invocation run id", 512);
     } catch {
-      await this.complete(event.eventId, "invoke_failed");
+      await this.release(event.eventId, claimToken, "invoke_failed");
       return { kind: "failed", correlationId, reason: "invoke_failed" };
     }
-    await this.complete(event.eventId, "invoked", runId);
+    await this.complete(event.eventId, claimToken, "invoked", runId);
     return { kind: "accepted", correlationId, threadId, runId };
   }
 
@@ -289,14 +325,30 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
     }
   }
 
+  private async release(
+    eventId: string,
+    claimToken: string,
+    status: ChannelEventRetryableStatus,
+  ): Promise<void> {
+    await this.store.releaseEvent({
+      channelId: this.channelId,
+      eventId,
+      claimToken,
+      status,
+      releasedAt: this.clock.currentTimeMs(),
+    });
+  }
+
   private async complete(
     eventId: string,
-    status: ChannelEventCompletionStatus,
+    claimToken: string,
+    status: ChannelEventTerminalStatus,
     runId?: string,
   ): Promise<void> {
     await this.store.completeEvent({
       channelId: this.channelId,
       eventId,
+      claimToken,
       status,
       completedAt: this.clock.currentTimeMs(),
       ...(runId !== undefined && { runId }),
@@ -309,7 +361,11 @@ export interface InMemoryChannelEventRecord {
   readonly eventId: string;
   readonly correlationId: string;
   readonly receivedAt: number;
-  readonly status?: ChannelEventCompletionStatus;
+  readonly claimToken?: string;
+  readonly claimExpiresAt?: number;
+  readonly status?: ChannelEventTerminalStatus;
+  readonly lastFailureStatus?: ChannelEventRetryableStatus;
+  readonly lastFailedAt?: number;
   readonly completedAt?: number;
   readonly runId?: string;
 }
@@ -338,37 +394,75 @@ export class InMemoryChannelStateStore implements ChannelStateStore {
     readonly eventId: string;
     readonly correlationId: string;
     readonly receivedAt: number;
-  }): Promise<boolean> {
+    readonly claimToken: string;
+    readonly leaseMs: number;
+  }): Promise<ChannelEventClaimResult> {
     const channelId = requiredText(input.channelId, "channel id", 128);
     const eventId = requiredText(input.eventId, "channel event id", 512);
     const key = eventKey(channelId, eventId);
-    if (this.events.has(key)) return false;
     const receivedAt = safeTimestamp(input.receivedAt, "channel event receivedAt");
+    const claimToken = requiredText(input.claimToken, "channel event claim token", 128);
+    const leaseMs = positiveSafeInteger(input.leaseMs, "channel event claim lease");
+    const claimExpiresAt = safeTimestampSum(receivedAt, leaseMs, "channel event claim expiry");
+    const current = this.events.get(key);
+    if (current?.status !== undefined) return "duplicate";
+    if (
+      current?.claimToken !== undefined &&
+      current.claimExpiresAt !== undefined &&
+      current.claimExpiresAt > receivedAt
+    ) {
+      return "in_progress";
+    }
     this.events.set(
       key,
       Object.freeze({
+        ...current,
         channelId,
         eventId,
         correlationId: requiredText(input.correlationId, "channel correlation id", 128),
-        receivedAt,
+        receivedAt: current?.receivedAt ?? receivedAt,
+        claimToken,
+        claimExpiresAt,
       }),
     );
-    return true;
+    return "claimed";
+  }
+
+  async releaseEvent(input: {
+    readonly channelId: string;
+    readonly eventId: string;
+    readonly claimToken: string;
+    readonly status: ChannelEventRetryableStatus;
+    readonly releasedAt: number;
+  }): Promise<void> {
+    const current = this.claimedEvent(input);
+    if (!RETRYABLE_STATUSES.has(input.status)) {
+      throw new TypeError("Invalid retryable channel event status");
+    }
+    const releasedAt = safeTimestamp(input.releasedAt, "channel event releasedAt");
+    if (releasedAt < current.receivedAt) {
+      throw new TypeError("channel event releasedAt must not precede receivedAt");
+    }
+    const { claimToken: _claimToken, claimExpiresAt: _claimExpiresAt, ...record } = current;
+    this.events.set(
+      eventKey(current.channelId, current.eventId),
+      Object.freeze({
+        ...record,
+        lastFailureStatus: input.status,
+        lastFailedAt: releasedAt,
+      }),
+    );
   }
 
   async completeEvent(input: {
     readonly channelId: string;
     readonly eventId: string;
-    readonly status: ChannelEventCompletionStatus;
+    readonly claimToken: string;
+    readonly status: ChannelEventTerminalStatus;
     readonly completedAt: number;
     readonly runId?: string;
   }): Promise<void> {
-    const channelId = requiredText(input.channelId, "channel id", 128);
-    const eventId = requiredText(input.eventId, "channel event id", 512);
-    const key = eventKey(channelId, eventId);
-    const current = this.events.get(key);
-    if (!current) throw new Error("Cannot complete an unclaimed channel event");
-    if (current.status !== undefined) throw new Error("Channel event is already complete");
+    const current = this.claimedEvent(input);
     if (!COMPLETION_STATUSES.has(input.status)) {
       throw new TypeError("Invalid channel event completion status");
     }
@@ -383,9 +477,16 @@ export class InMemoryChannelStateStore implements ChannelStateStore {
       throw new TypeError("channel event completedAt must not precede receivedAt");
     }
     this.events.set(
-      key,
+      eventKey(current.channelId, current.eventId),
       Object.freeze({
-        ...current,
+        channelId: current.channelId,
+        eventId: current.eventId,
+        correlationId: current.correlationId,
+        receivedAt: current.receivedAt,
+        ...(current.lastFailureStatus !== undefined && {
+          lastFailureStatus: current.lastFailureStatus,
+          ...(current.lastFailedAt !== undefined && { lastFailedAt: current.lastFailedAt }),
+        }),
         status: input.status,
         completedAt,
         ...(input.runId !== undefined && {
@@ -393,6 +494,22 @@ export class InMemoryChannelStateStore implements ChannelStateStore {
         }),
       }),
     );
+  }
+
+  private claimedEvent(input: {
+    readonly channelId: string;
+    readonly eventId: string;
+    readonly claimToken: string;
+  }): InMemoryChannelEventRecord & { readonly claimToken: string } {
+    const channelId = requiredText(input.channelId, "channel id", 128);
+    const eventId = requiredText(input.eventId, "channel event id", 512);
+    const claimToken = requiredText(input.claimToken, "channel event claim token", 128);
+    const current = this.events.get(eventKey(channelId, eventId));
+    if (!current) throw new Error("Cannot update an unclaimed channel event");
+    if (current.status !== undefined) throw new Error("Channel event is already complete");
+    if (current.claimToken !== claimToken)
+      throw new Error("Channel event claim is no longer owned");
+    return current as InMemoryChannelEventRecord & { readonly claimToken: string };
   }
 
   event(channelId: string, eventId: string): InMemoryChannelEventRecord | undefined {
@@ -515,15 +632,33 @@ function safeTimestamp(value: number, label: string): number {
   return value;
 }
 
-const COMPLETION_STATUSES: ReadonlySet<string> = new Set<ChannelEventCompletionStatus>([
+function positiveSafeInteger(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new TypeError(`${label} must be a positive safe integer`);
+  }
+  return value;
+}
+
+function safeTimestampSum(timestamp: number, duration: number, label: string): number {
+  const result = timestamp + duration;
+  if (!Number.isSafeInteger(result)) throw new TypeError(`${label} must be a timestamp`);
+  return result;
+}
+
+const DEFAULT_CHANNEL_EVENT_CLAIM_LEASE_MS = 60_000;
+
+const COMPLETION_STATUSES: ReadonlySet<string> = new Set<ChannelEventTerminalStatus>([
   "unlinked",
   "refused_sender",
   "refused_identity",
   "permission_denied",
+  "invoked",
+]);
+
+const RETRYABLE_STATUSES: ReadonlySet<string> = new Set<ChannelEventRetryableStatus>([
   "security_failed",
   "audit_failed",
   "invoke_failed",
-  "invoked",
 ]);
 
 function snapshotPrincipal(principal: Principal): Principal {

@@ -25,9 +25,11 @@ describe("Zorya extensions", () => {
         return undefined;
       },
     });
-    mountExtensionRoutes(router, [(routes) => routes.route(protectedAgentRoute("/ext/helper"))]);
+    mountExtensionRoutes(router, [
+      (routes) => routes.route(protectedAgentRoute("/api/ext/helper")),
+    ]);
 
-    const response = await router.handle(new Request("http://zorya.test/ext/helper"));
+    const response = await router.handle(new Request("http://zorya.test/api/ext/helper"));
     expect(response.status).toBe(200);
     expect(guarded).toBe(1);
     expect(router.uncoveredRoutes()).toEqual([]);
@@ -35,14 +37,17 @@ describe("Zorya extensions", () => {
 
   it("rejects missing protection, asynchronous registration and route conflicts", () => {
     const router = new Router();
-    router.route(protectedAgentRoute("/core"));
+    router.route(protectedAgentRoute("/api/core"));
     expect(() =>
       mountExtensionRoutes(router, [
         (routes) => routes.route({ ...protectedAgentRoute("/public"), access: undefined } as never),
       ]),
     ).toThrow("protected action and resource");
     expect(() =>
-      mountExtensionRoutes(router, [(routes) => routes.route(protectedAgentRoute("/core"))]),
+      mountExtensionRoutes(router, [(routes) => routes.route(protectedAgentRoute("/ext/helper"))]),
+    ).toThrow("authenticated /api/ path prefix");
+    expect(() =>
+      mountExtensionRoutes(router, [(routes) => routes.route(protectedAgentRoute("/api/core"))]),
     ).toThrow("conflicts with an existing route");
     expect(() => mountExtensionRoutes(router, [(() => Promise.resolve()) as never])).toThrow(
       "must be synchronous",

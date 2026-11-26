@@ -8,6 +8,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import postgres from "postgres";
+import { SECURITY_ACTIONS } from "../../server/security/security.ts";
 import { migrateSecurityStore } from "../migrate.ts";
 import { SECURITY_DATA_SCHEMA, SECURITY_POSTGRES_SCHEMA } from "../schema.ts";
 
@@ -104,6 +105,19 @@ postgresDescribe("PostgreSQL security migrations", { timeout: 120_000 }, (pg) =>
     );
     expect(historyAfterRerun[0]?.count).toBe(2);
   }, 120_000);
+
+  it("keeps the database permission vocabulary in sync with the security contract", async () => {
+    await migrateSecurityStore(pg.db);
+    for (const [resource, actions] of Object.entries(SECURITY_ACTIONS)) {
+      for (const action of actions) {
+        const [result] = await execRaw(
+          pg.db,
+          sql`SELECT zorya_security_data.zsec_valid_permission(${resource}, ${action}) AS valid`,
+        );
+        expect(result?.valid).toBeTrue();
+      }
+    }
+  });
 
   it("installs into an empty database despite a hostile initial search_path", async () => {
     const databaseName = `zsec_hostile_${crypto.randomUUID().replaceAll("-", "")}`;

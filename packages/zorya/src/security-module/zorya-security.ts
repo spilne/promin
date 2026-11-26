@@ -167,12 +167,21 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
   const serviceAccounts: StoredServiceAccount[] = [];
   const cookieAuthenticated = new WeakSet<Request>();
   const serviceAccountIds = new Set<string>();
+  const serviceAccountTokenDigests = new Set<string>();
   for (const account of config.serviceAccounts ?? []) {
     if (!account.id || !account.token || serviceAccountIds.has(account.id)) {
       throw new Error(`createZoryaSecurity: invalid or duplicate service account "${account.id}"`);
     }
+    const tokenDigest = digest(account.token);
+    const tokenDigestKey = tokenDigest.toString("hex");
+    if (serviceAccountTokenDigests.has(tokenDigestKey)) {
+      throw new Error(
+        `createZoryaSecurity: duplicate service account credential for "${account.id}"`,
+      );
+    }
     serviceAccountIds.add(account.id);
-    serviceAccounts.push({ config: account, digest: digest(account.token) });
+    serviceAccountTokenDigests.add(tokenDigestKey);
+    serviceAccounts.push({ config: account, digest: tokenDigest });
   }
 
   const principalForUser = async (user: SecurityUser): Promise<Principal | undefined> => {
@@ -665,7 +674,7 @@ const AGENT_MANAGER_ACTIONS: Readonly<Record<string, ReadonlyArray<string>>> = O
   fragment: Object.freeze(["read", "create", "update", "disable"]),
   toolset: Object.freeze(["read", "create", "promote", "rollback"]),
   eval: Object.freeze(["read", "create"]),
-  schedule: Object.freeze(["read", "create", "update", "delete"]),
+  schedule: Object.freeze(["read"]),
   workflow: Object.freeze(["read", "create", "update"]),
   dag: Object.freeze(["read", "create", "update"]),
 });

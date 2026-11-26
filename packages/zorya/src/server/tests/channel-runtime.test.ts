@@ -3,6 +3,7 @@ import { FakeWallClock } from "@promin/workflow";
 import {
   CoreChannelRuntime,
   InMemoryChannelStateStore,
+  channelCorrelationId,
   channelThreadId,
   type ChannelInboundEvent,
   type ChannelTurnInvocation,
@@ -46,7 +47,7 @@ function environment(
     readonly decision?: AuthorizationDecision;
     readonly resolve?: boolean;
     readonly auditFails?: boolean;
-    readonly invokeFails?: boolean;
+    readonly invokeFailures?: number;
     readonly securityFails?: "link" | "resolve" | "authorize";
   } = {},
 ) {
@@ -55,11 +56,15 @@ function environment(
   const invocations: ChannelTurnInvocation[] = [];
   const audits: SecurityAuditEvent[] = [];
   const context: SecurityContext = { actor, effective: { kind: "user", id: user.id } };
+  const clock = FakeWallClock.create(1_800_000_000_000);
+  let invokeFailures = params.invokeFailures ?? 0;
   const runtimeStore =
     params.securityFails === "link"
       ? {
           resolveLinkedUser: async () => Promise.reject(new Error("store secret")),
           claimEvent: (input: Parameters<typeof store.claimEvent>[0]) => store.claimEvent(input),
+          releaseEvent: (input: Parameters<typeof store.releaseEvent>[0]) =>
+            store.releaseEvent(input),
           completeEvent: (input: Parameters<typeof store.completeEvent>[0]) =>
             store.completeEvent(input),
         }
@@ -68,7 +73,8 @@ function environment(
     channelId: "slack",
     actor,
     store: runtimeStore,
-    clock: FakeWallClock.create(1_800_000_000_000),
+    claimLeaseMs: 1_000,
+    clock,
     security: {
       resolveIdentity: async () => {
         if (params.securityFails === "resolve") throw new Error("directory secret");
@@ -86,12 +92,15 @@ function environment(
     invoker: {
       invoke: async (input) => {
         invocations.push(input);
-        if (params.invokeFails) throw new Error("provider returned a sensitive payload");
+        if (invokeFailures > 0) {
+          invokeFailures -= 1;
+          throw new Error("provider returned a sensitive payload");
+        }
         return { runId: `run-${input.eventId}` };
       },
     },
   };
-  return { runtime: new CoreChannelRuntime(config), store, invocations, audits };
+  return { runtime: new CoreChannelRuntime(config), store, invocations, audits, clock };
 }
 
 describe("CoreChannelRuntime", () => {
@@ -109,6 +118,7 @@ describe("CoreChannelRuntime", () => {
     expect(env.invocations[0]).toMatchObject({
       channelId: "slack",
       eventId: "evt-1",
+      idempotencyKey: result.correlationId,
       namespaceId: "team",
       agentId: "helper",
       message: "What is our travel policy?",
@@ -213,9 +223,62 @@ describe("CoreChannelRuntime", () => {
       Array.from({ length: 32 }, () => env.runtime.handle(event("evt-duplicate"))),
     );
     expect(results.filter((result) => result.kind === "accepted")).toHaveLength(1);
-    expect(results.filter((result) => result.kind === "duplicate")).toHaveLength(31);
+    expect(
+      results.filter((result) => result.kind === "duplicate" || result.kind === "retry"),
+    ).toHaveLength(31);
     expect(env.invocations).toHaveLength(1);
     expect(env.audits).toHaveLength(1);
+    expect(await env.runtime.handle(event("evt-duplicate"))).toMatchObject({ kind: "duplicate" });
+  });
+
+  it("reclaims an abandoned event after its fenced lease expires", async () => {
+    const env = environment();
+    const input = event("evt-abandoned");
+    const correlationId = channelCorrelationId("slack", input.eventId);
+    expect(
+      await env.store.claimEvent({
+        channelId: "slack",
+        eventId: input.eventId,
+        correlationId,
+        receivedAt: env.clock.currentTimeMs(),
+        claimToken: "dead-worker",
+        leaseMs: 1_000,
+      }),
+    ).toBe("claimed");
+    expect(await env.runtime.handle(input)).toMatchObject({
+      kind: "retry",
+      reason: "claim_in_progress",
+    });
+
+    env.clock.advance(1_000);
+    expect(
+      await env.store.claimEvent({
+        channelId: "slack",
+        eventId: input.eventId,
+        correlationId,
+        receivedAt: env.clock.currentTimeMs(),
+        claimToken: "replacement-worker",
+        leaseMs: 1_000,
+      }),
+    ).toBe("claimed");
+    await expect(
+      env.store.completeEvent({
+        channelId: "slack",
+        eventId: input.eventId,
+        claimToken: "dead-worker",
+        status: "invoked",
+        completedAt: env.clock.currentTimeMs(),
+        runId: "stale-run",
+      }),
+    ).rejects.toThrow("claim is no longer owned");
+    await env.store.releaseEvent({
+      channelId: "slack",
+      eventId: input.eventId,
+      claimToken: "replacement-worker",
+      status: "invoke_failed",
+      releasedAt: env.clock.currentTimeMs(),
+    });
+    expect(await env.runtime.handle(input)).toMatchObject({ kind: "accepted" });
   });
 
   it("fails closed on authorization or audit failure and stores no failure payload", async () => {
@@ -238,14 +301,20 @@ describe("CoreChannelRuntime", () => {
     expect(JSON.stringify(failedAudit.store.event("slack", "evt-audit"))).not.toContain("payload");
   });
 
-  it("records a stable payload-free status when invocation fails", async () => {
-    const env = environment({ invokeFails: true });
+  it("releases a payload-free invocation failure so the provider can retry", async () => {
+    const env = environment({ invokeFailures: 1 });
     expect(await env.runtime.handle(event("evt-failed"))).toMatchObject({
       kind: "failed",
       reason: "invoke_failed",
     });
-    expect(env.store.event("slack", "evt-failed")).toMatchObject({ status: "invoke_failed" });
-    expect(JSON.stringify(env.store.event("slack", "evt-failed"))).not.toContain("sensitive");
+    const failed = env.store.event("slack", "evt-failed");
+    expect(failed).toMatchObject({
+      lastFailureStatus: "invoke_failed",
+    });
+    expect(failed?.status).toBeUndefined();
+    expect(failed?.claimToken).toBeUndefined();
+    expect(JSON.stringify(failed)).not.toContain("sensitive");
+    expect(await env.runtime.handle(event("evt-failed"))).toMatchObject({ kind: "accepted" });
   });
 
   it("terminates identity and authorization dependency failures without their payload", async () => {
@@ -256,7 +325,7 @@ describe("CoreChannelRuntime", () => {
         reason: "security_failed",
       });
       expect(env.invocations).toHaveLength(0);
-      expect(env.store.event("slack", `evt-${failure}`)?.status).toBe("security_failed");
+      expect(env.store.event("slack", `evt-${failure}`)?.lastFailureStatus).toBe("security_failed");
       expect(JSON.stringify(env.store.event("slack", `evt-${failure}`))).not.toContain("secret");
     }
   });

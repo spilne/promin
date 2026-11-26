@@ -484,6 +484,17 @@ describe("namespace and knowledge access", () => {
     ).toEqual({ allowed: false, reason: "permission_denied" });
   });
 
+  it("rejects duplicate static service-account credentials at startup", () => {
+    expect(() =>
+      environment({
+        serviceAccounts: [
+          { id: "automation-a", token: "shared-static-token" },
+          { id: "automation-b", token: "shared-static-token", canActFor: true },
+        ],
+      }),
+    ).toThrow('duplicate service account credential for "automation-b"');
+  });
+
   it("revalidates the actor and its current act-for authority", async () => {
     const account = {
       id: "channel",
@@ -790,6 +801,43 @@ describe("namespace and knowledge access", () => {
       reason: "permission_denied",
     });
     expect(await authorize(auditor, { resource: "run", action: "read" })).toEqual({
+      allowed: false,
+      reason: "permission_denied",
+    });
+  });
+
+  it("does not advertise schedule mutations without a service-account assignment grant", async () => {
+    const env = environment();
+    const managerUser = await createUser({
+      env,
+      email: "schedule-manager@example.com",
+      bindings: [{ namespaceId: "team-a", accessRole: "agent-manager" }],
+    });
+    const manager = await principal(env, managerUser);
+    const authorize = (permission: AuthorizationRequest["permission"], namespaceId: string) =>
+      env.security.authorize({
+        context: { actor: manager, effective: principalRef(manager) },
+        permission,
+        resource: {
+          kind: permission.resource,
+          namespaceId,
+          id: permission.resource === "service-account" ? "scheduler" : "nightly",
+        } as never,
+      } as AuthorizationRequest);
+
+    expect(await authorize({ resource: "schedule", action: "read" }, "team-a")).toEqual({
+      allowed: true,
+      reason: "access_role_allow",
+    });
+    expect(await authorize({ resource: "schedule", action: "create" }, "team-a")).toEqual({
+      allowed: false,
+      reason: "permission_denied",
+    });
+    expect(await authorize({ resource: "schedule", action: "update" }, "team-a")).toEqual({
+      allowed: false,
+      reason: "permission_denied",
+    });
+    expect(await authorize({ resource: "service-account", action: "use" }, "team-a")).toEqual({
       allowed: false,
       reason: "permission_denied",
     });

@@ -91,7 +91,7 @@ AS $$
   SELECT CASE resource
     WHEN 'namespace' THEN action = ANY (ARRAY['read','create','update','archive'])
     WHEN 'user' THEN action = ANY (ARRAY['read','disable','bind'])
-    WHEN 'service-account' THEN action = ANY (ARRAY['read','create','rotate','delete'])
+    WHEN 'service-account' THEN action = ANY (ARRAY['read','create','use','rotate','delete'])
     WHEN 'agent' THEN action = ANY (ARRAY['read','create','update','promote','rollback','disable','invoke'])
     WHEN 'agent-role' THEN action = ANY (ARRAY['read','create','update','disable'])
     WHEN 'skill' THEN action = ANY (ARRAY['read','create','update','disable'])

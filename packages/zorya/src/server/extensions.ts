@@ -70,6 +70,9 @@ export function mountExtensionRoutes(
       if (typeof source.method !== "string" || typeof source.path !== "string") {
         throw new TypeError("Extension route requires a method and path");
       }
+      if (!source.path.startsWith("/api/")) {
+        throw new TypeError("Extension routes must use the authenticated /api/ path prefix");
+      }
       if (router.hasRoute(source.method, source.path)) {
         throw new Error(
           `Extension route conflicts with an existing route: ${source.method.toUpperCase()} ${source.path}`,
