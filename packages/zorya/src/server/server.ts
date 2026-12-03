@@ -47,6 +47,7 @@ import type { ZoryaDags } from "./services/dags/index.ts";
 import type { ZoryaEvals } from "./services/evals/index.ts";
 import type { ZoryaFragments } from "./services/fragments/index.ts";
 import type { ZoryaKnowledgeBases } from "./services/knowledge/index.ts";
+import type { ZoryaMcpEndpoints } from "./services/mcp-endpoints/index.ts";
 import type { ZoryaMcpServers } from "./services/mcp/index.ts";
 import type { ZoryaScheduler } from "./services/scheduler/index.ts";
 import type { ZoryaSkills } from "./services/skills/index.ts";
@@ -62,7 +63,12 @@ import {
   type ZoryaCluster,
 } from "./services/workflows/index.ts";
 import { mountAgents } from "./mount/mount-agents.ts";
-import { AuthPlanes, isOperatorApiPath, isProbePath } from "./mount/mount-auth.ts";
+import {
+  AuthPlanes,
+  isMcpEndpointPath,
+  isOperatorApiPath,
+  isProbePath,
+} from "./mount/mount-auth.ts";
 import { mountRemoteDeployments, mountWebhooks } from "./mount/mount-ingress.ts";
 import {
   InFlightRequests,
@@ -80,6 +86,7 @@ import {
 } from "./mount/mount-registries.ts";
 import { adoptStoredNamespaces, mountNamespaces } from "./mount/mount-namespaces.ts";
 import { mountEvals } from "./mount/mount-evals.ts";
+import { mountMcpEndpoints } from "./mount/mount-mcp-endpoints.ts";
 import { mountRpc } from "./mount/mount-rpc.ts";
 import { mountRuns } from "./mount/mount-runs.ts";
 import { mountSchedules } from "./mount/mount-schedules.ts";
@@ -115,6 +122,8 @@ export class ZoryaServer {
   readonly knowledgeBases?: ZoryaKnowledgeBases;
   /** The operator's MCP allowlist and client pool (`ZoryaServerConfig.mcp`). */
   readonly mcp?: ZoryaMcpServers;
+  /** MCP endpoints this server publishes (`ZoryaServerConfig.mcpEndpoints`). */
+  readonly mcpEndpoints?: ZoryaMcpEndpoints;
   /** The visual workflow builder, when configured (`/api/workflow-builder/*`). */
   readonly workflowBuilder?: ZoryaWorkflowBuilder;
   /**
@@ -206,6 +215,7 @@ export class ZoryaServer {
     if (config.evals) this.evals = config.evals;
     if (config.knowledgeBases) this.knowledgeBases = config.knowledgeBases;
     if (config.mcp) this.mcp = config.mcp;
+    if (config.mcpEndpoints) this.mcpEndpoints = config.mcpEndpoints;
     if (config.workflowBuilder) this.workflowBuilder = config.workflowBuilder;
     if (config.secrets) this.secrets = config.secrets;
     if (config.namespaces) this.namespaces = config.namespaces;
@@ -354,6 +364,7 @@ export class ZoryaServer {
         knowledgeBases: this.knowledgeBases,
         evals: this.evals,
         mcp: this.mcp,
+        mcpEndpoints: this.mcpEndpoints,
         workflowBuilder: this.workflowBuilder,
         retention: this.retention,
         namespaces: namespaces && {
@@ -529,6 +540,15 @@ export class ZoryaServer {
         namespaces,
       });
     }
+    if (this.mcpEndpoints) {
+      mountMcpEndpoints({
+        router,
+        endpoints: this.mcpEndpoints,
+        security: this.security,
+        namespaces,
+        authorizeScope: this.agents?.authorizeScope,
+      });
+    }
     mountSchedules({ router, scheduler: this.scheduler, storage, clock, namespaces });
     if (config.remoteWorkers) {
       mountRpc({
@@ -569,7 +589,7 @@ export class ZoryaServer {
     const path = new URL(req.url).pathname;
     if (this.stopping && !isProbePath(path)) return jsonError(503, "shutting_down");
 
-    if (isOperatorApiPath({ method: req.method, path })) {
+    if (isOperatorApiPath({ method: req.method, path }) || isMcpEndpointPath(path)) {
       const principal = await this.security.authenticate({ request: req, plane: "operator" });
       if (!principal) return jsonError(401, "unauthorized");
       setRequestPrincipal({ req, principal });
