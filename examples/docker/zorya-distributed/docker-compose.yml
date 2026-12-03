@@ -40,7 +40,7 @@ services:
     <<: *app
     command: ["bun", "--conditions=@promin/source", "run", "central.ts"]
     ports:
-      - "${ZORYA_PORT:-4100}:4100"
+      - "127.0.0.1:${ZORYA_PORT:-4100}:4100"
     environment:
       PORT: "4100"
       ZORYA_DB: /data/zorya.db
@@ -97,7 +97,7 @@ services:
     volumes:
       - agent-one-data:/data
     ports:
-      - "${AGENT_ONE_PORT:-4201}:4200"
+      - "127.0.0.1:${AGENT_ONE_PORT:-4201}:4200"
 
   agent-two:
     <<: *agent
@@ -110,7 +110,7 @@ services:
     volumes:
       - agent-two-data:/data
     ports:
-      - "${AGENT_TWO_PORT:-4202}:4200"
+      - "127.0.0.1:${AGENT_TWO_PORT:-4202}:4200"
 
   smoke:
     <<: *app
