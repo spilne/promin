@@ -45,13 +45,25 @@ describe("Zorya extensions", () => {
     ).toThrow("protected action and resource");
     expect(() =>
       mountExtensionRoutes(router, [(routes) => routes.route(protectedAgentRoute("/ext/helper"))]),
-    ).toThrow("authenticated /api/ path prefix");
+    ).toThrow("operator-authenticated API path");
     expect(() =>
       mountExtensionRoutes(router, [(routes) => routes.route(protectedAgentRoute("/api/core"))]),
     ).toThrow("conflicts with an existing route");
     expect(() => mountExtensionRoutes(router, [(() => Promise.resolve()) as never])).toThrow(
       "must be synchronous",
     );
+  });
+
+  it.each([
+    ["GET", "/api/worker-protocol/custom"],
+    ["POST", "/api/advertisements/custom"],
+    ["get", "/api/signal-tokens/:token/describe"],
+  ])("rejects %s %s outside the operator plane", (method, path) => {
+    expect(() =>
+      mountExtensionRoutes(new Router(), [
+        (routes) => routes.route({ ...protectedAgentRoute(path), method }),
+      ]),
+    ).toThrow("operator-authenticated API path");
   });
 
   it("registers external retrievers without replacing existing rows", () => {
