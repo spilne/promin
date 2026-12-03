@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import type { NamespaceRegistry } from "@promin/workflow";
-import type { Router } from "../router.ts";
+import { jsonError, type Handler, type Router } from "../router.ts";
 import type { ScopeAuthorizer } from "../routes/agent-gateway-kit.ts";
 import {
   createMcpEndpoint,
@@ -30,18 +30,31 @@ export function mountMcpEndpoints(params: {
 }): void {
   const { router, endpoints } = params;
   const deps = { endpoints };
+  const operatorOnly =
+    (handler: Handler): Handler =>
+    async (req, routeParams) => {
+      if (
+        params.authorizeScope &&
+        !(await params.authorizeScope({
+          req,
+          scope: { kind: "operator", resource: "mcp-endpoint-admin" },
+        }))
+      )
+        return jsonError(403, "scope_forbidden");
+      return handler(req, routeParams);
+    };
   router
-    .get("/api/mcp-endpoints", listMcpEndpoints(deps))
-    .post("/api/mcp-endpoints", createMcpEndpoint(deps))
+    .get("/api/mcp-endpoints", operatorOnly(listMcpEndpoints(deps)))
+    .post("/api/mcp-endpoints", operatorOnly(createMcpEndpoint(deps)))
     // `_sources` before `:id` (ids starting with `_` are rejected).
-    .get("/api/mcp-endpoints/_sources", listMcpEndpointSources(deps))
-    .get("/api/mcp-endpoints/_catalog", getMcpEndpointCatalog(deps))
-    .get("/api/mcp-endpoints/:id", getMcpEndpoint(deps))
-    .patch("/api/mcp-endpoints/:id", updateMcpEndpoint(deps))
-    .delete("/api/mcp-endpoints/:id", deleteMcpEndpoint(deps))
-    .get("/api/mcp-endpoints/:id/versions", listMcpEndpointVersions(deps))
-    .post("/api/mcp-endpoints/:id/promote", promoteMcpEndpoint(deps))
-    .get("/api/mcp-endpoints/:id/tools", listMcpEndpointTools(deps));
+    .get("/api/mcp-endpoints/_sources", operatorOnly(listMcpEndpointSources(deps)))
+    .get("/api/mcp-endpoints/_catalog", operatorOnly(getMcpEndpointCatalog(deps)))
+    .get("/api/mcp-endpoints/:id", operatorOnly(getMcpEndpoint(deps)))
+    .patch("/api/mcp-endpoints/:id", operatorOnly(updateMcpEndpoint(deps)))
+    .delete("/api/mcp-endpoints/:id", operatorOnly(deleteMcpEndpoint(deps)))
+    .get("/api/mcp-endpoints/:id/versions", operatorOnly(listMcpEndpointVersions(deps)))
+    .post("/api/mcp-endpoints/:id/promote", operatorOnly(promoteMcpEndpoint(deps)))
+    .get("/api/mcp-endpoints/:id/tools", operatorOnly(listMcpEndpointTools(deps)));
 
   const serveDeps = {
     endpoints,

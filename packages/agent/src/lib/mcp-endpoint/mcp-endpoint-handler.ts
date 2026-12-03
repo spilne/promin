@@ -112,7 +112,7 @@ function createEndpointServer(params: HandleMcpEndpointRequestParams): Server {
       ...params,
       entry,
       args: request.params.arguments ?? {},
-      signal: extra.signal,
+      signal: AbortSignal.any([params.req.signal, extra.signal]),
     });
   });
   return server;
@@ -144,6 +144,7 @@ async function callTool(
         (params.scopeHint !== undefined ? ` ${params.scopeHint}` : ""),
     );
   }
+  if (params.signal.aborted) return errorResult(asError(params.signal.reason).message);
   const parsed = tool.parameters.safeParse(params.args);
   if (!parsed.success) {
     const issues = parsed.error.issues
@@ -202,7 +203,7 @@ function successResult(tool: AgentTool<any, any>, output: unknown): CallToolResu
         : (JSON.stringify(output) ?? "");
   return {
     content: [{ type: "text", text }],
-    ...(isPlainObject(output) && { structuredContent: output }),
+    ...(tool.toModelOutput === undefined && isPlainObject(output) && { structuredContent: output }),
   };
 }
 

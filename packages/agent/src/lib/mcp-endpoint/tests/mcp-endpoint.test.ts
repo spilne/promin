@@ -75,12 +75,16 @@ async function connect(params: {
   shared: Record<string, AgentTool<any, any>>;
   scope?: { namespaceId?: string; resourceId?: string };
   clock?: FakeWallClock;
+  requestSignal?: AbortSignal;
 }): Promise<Client> {
   const tools = resolveMcpEndpointTools({ endpoint: params.endpoint, shared: params.shared });
   const transport = new StreamableHTTPClientTransport(new URL("http://zorya.test/mcp/demo"), {
     fetch: (url, init) =>
       handleMcpEndpointRequest({
-        req: new Request(String(url), init),
+        req: new Request(String(url), {
+          ...init,
+          ...(params.requestSignal && { signal: params.requestSignal }),
+        }),
         endpoint: params.endpoint,
         tools,
         scope: params.scope ?? {},
@@ -278,6 +282,24 @@ describe("handleMcpEndpointRequest", () => {
     await client.close();
   });
 
+  it("returns only the model projection when a formatter is provided", async () => {
+    const receipt = tool({
+      name: "receipt",
+      description: "Read a receipt.",
+      parameters: z.object({}),
+      execute: async () => ({ status: "paid", internalReference: "private" }),
+      toModelOutput: (output) => output.status,
+    });
+    const client = await connect({
+      endpoint: registered({ tools: [{ tool: "receipt" }] }),
+      shared: { receipt },
+    });
+    const result = await client.callTool({ name: "receipt", arguments: {} });
+    expect(result.content).toEqual([{ type: "text", text: "paid" }]);
+    expect(result.structuredContent).toBeUndefined();
+    await client.close();
+  });
+
   it("runs scoped tools in the caller's scope", async () => {
     const client = await connect({
       endpoint: registered({ tools: [{ tool: "whoami" }] }),
@@ -301,6 +323,30 @@ describe("handleMcpEndpointRequest", () => {
     expect(thrown).toMatchObject({ isError: true, content: [{ type: "text", text: "kaboom" }] });
     const unknown = await client.callTool({ name: "nope", arguments: {} });
     expect(unknown.isError).toBe(true);
+    await client.close();
+  });
+
+  it("aborts running tools when the HTTP caller disconnects", async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const untilDisconnect = tool({
+      ...hang,
+      execute: async (input, ctx) => {
+        started.resolve();
+        return hang.execute(input, ctx);
+      },
+    });
+    const client = await connect({
+      endpoint: registered({ tools: [{ tool: "hang" }] }),
+      shared: { hang: untilDisconnect },
+      requestSignal: controller.signal,
+    });
+    const pending = client.callTool({ name: "hang", arguments: {} });
+    await started.promise;
+    controller.abort(new Error("caller disconnected"));
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: "caller disconnected" }]);
     await client.close();
   });
 

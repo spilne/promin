@@ -135,7 +135,7 @@ export function McpEndpointsPage() {
                       {e.namespaces === null ? (
                         <span class="text-base-content/50 font-sans">all</span>
                       ) : (
-                        e.namespaces.join(", ")
+                        e.namespaces.join(", ") || "none"
                       )}
                     </td>
                     <td>
