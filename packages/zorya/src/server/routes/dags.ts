@@ -37,6 +37,8 @@
 import {
   admitTurn,
   DagValidationError,
+  MAX_DAG_DEPTH,
+  readStoredRecipe,
   tightenBudget,
   TurnBudgetSchema,
   type AgentBudgets,
@@ -44,7 +46,9 @@ import {
   type AgentRegistry,
   type DagRecipe,
   type DagRegistry,
+  type DecisionModelRef,
   type DurableDagInput,
+  type InMemoryDecisionModelCatalog,
   type RegisteredDag,
 } from "@promin/agent";
 import type { NamespaceRegistry } from "@promin/workflow";
@@ -75,9 +79,11 @@ export interface DagGatewayDeps {
   readonly workflowName: string;
   /** Agent recipes the DAG nodes reference — checked before a run starts. */
   readonly agents: AgentRegistry;
+  /** Decision models referenced by `decide` nodes — checked before a run starts. */
+  readonly decisionModels?: InMemoryDecisionModelCatalog;
   /**
-   * Binds a run's scope to the caller, once per node agent (403
-   * `scope_forbidden`). See `ScopeAuthorizer`.
+   * Binds the run scope to the caller for each target agent and, for work
+   * without an agent, for the tenant scope itself (403 `scope_forbidden`).
    */
   readonly authorizeScope?: ScopeAuthorizer;
   /**
@@ -138,6 +144,72 @@ export function listDags(deps: DagGatewayDeps) {
 
 function dagNotFound(id: string): Response {
   return jsonError(404, "dag_not_found", `DAG "${id}" not registered.`);
+}
+
+/** Collect every agent and decision model a run may reach through enabled sub-DAGs. */
+export async function collectRunTargets(params: {
+  readonly registry: DagRegistry;
+  readonly dag: RegisteredDag;
+}): Promise<
+  | {
+      readonly agentIds: Set<string>;
+      readonly needsTenantScope: boolean;
+      readonly decisionModels: Array<DecisionModelRef>;
+    }
+  | Response
+> {
+  const agentIds = new Set<string>();
+  let needsTenantScope = false;
+  const decisionModels: DecisionModelRef[] = [];
+  const decisionModelKeys = new Set<string>();
+  const visitedAtDepth = new Map<string, number>();
+
+  async function visit(dag: RegisteredDag, depth: number): Promise<Response | undefined> {
+    const key = JSON.stringify([dag.id, dag.version]);
+    const priorDepth = visitedAtDepth.get(key);
+    if (priorDepth !== undefined && priorDepth <= depth) return undefined;
+    visitedAtDepth.set(key, depth);
+
+    const { nodes } = readStoredRecipe(dag).dag;
+    if (nodes.length === 0) needsTenantScope = true;
+    for (const node of nodes) {
+      if (node.kind === "agent") {
+        agentIds.add(node.agentId);
+        continue;
+      }
+      if (node.kind !== "dag") needsTenantScope = true;
+      if (node.kind === "decide") {
+        const key = JSON.stringify([node.model.provider, node.model.id, node.model.credentialRef]);
+        if (!decisionModelKeys.has(key)) {
+          decisionModelKeys.add(key);
+          decisionModels.push(node.model);
+        }
+        continue;
+      }
+      if (node.kind !== "dag" || depth >= MAX_DAG_DEPTH) continue;
+      const child = await params.registry.get({ id: node.dagId, version: node.version });
+      if (!child) return dagNotFound(node.dagId);
+      if (!child.enabled) {
+        return jsonError(
+          410,
+          "dag_disabled",
+          `DAG "${node.dagId}" is disabled. Re-enable it before running.`,
+        );
+      }
+      const refusal = await visit(child, depth + 1);
+      if (refusal) return refusal;
+    }
+    return undefined;
+  }
+
+  const refusal = await visit(params.dag, 0);
+  return (
+    refusal ?? {
+      agentIds,
+      decisionModels,
+      needsTenantScope: needsTenantScope || agentIds.size === 0,
+    }
+  );
 }
 
 export function getDag(deps: DagGatewayDeps) {
@@ -285,7 +357,25 @@ export function runDag(deps: DagGatewayDeps) {
     // Every node runs in the caller's scope, so the caller must be allowed
     // to invoke each node's agent there — the same checks as a direct
     // invocation. Nodes are re-checked for the kill switch as they run.
-    for (const agentId of new Set(dag.nodes.map((n) => n.agentId))) {
+    const targets = await collectRunTargets({ registry: deps.registry, dag });
+    if (targets instanceof Response) return targets;
+    if (
+      targets.needsTenantScope &&
+      deps.authorizeScope &&
+      !(await deps.authorizeScope({ req, scope }))
+    ) {
+      return jsonError(403, "scope_forbidden");
+    }
+    for (const model of targets.decisionModels) {
+      if (deps.decisionModels?.get(model.provider, model.id) === undefined) {
+        return jsonError(
+          400,
+          "decision_model_not_found",
+          `Decision model "${model.provider}/${model.id}" is not configured.`,
+        );
+      }
+    }
+    for (const agentId of targets.agentIds) {
       const recipe = await deps.agents.get({ id: agentId });
       if (!recipe) return agentNotFound(agentId);
       const disabled = disabled410(recipe);
