@@ -268,6 +268,27 @@ async function startWaitingRun(params: {
 }
 
 describe("createDagWorkflow — approval nodes", () => {
+  it("replays the completed attempt when a later approval outlives its deadline", async () => {
+    const clock = FakeWallClock.create(0);
+    const workflowId = "approval-after-deadline";
+    const run = await suspendedRun({
+      workflowId,
+      clock,
+      resolver: makeResolver({ draft: stubAgent(() => "done"), publish: stubAgent() }),
+      dag: {
+        ...routingDag,
+        nodes: routingDag.nodes.map((node) =>
+          node.id === "draft" ? { ...node, timeoutMs: 1_000 } : node,
+        ),
+      },
+    });
+    clock.advance(10_000);
+    const result = await resume({ ...run, workflowId, payload: { approved: true } });
+    expect(result.ok).toBe(true);
+    expect(result.nodeOutputs.draft).toBe("done");
+    expect(result.skipped).toContain("revise");
+  });
+
   it("lets an independent agent finish while an approval branch is suspended", async () => {
     const storage = new InMemoryWorkflowStorage();
     const registry = new InMemoryDagRegistry();

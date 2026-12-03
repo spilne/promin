@@ -4,6 +4,7 @@ import { conditionDepth, MAX_CONDITION_DEPTH } from "./conditions.ts";
 import { compileOutputSchema, OutputSchemaError } from "./output-schema.ts";
 import type { DecisionQuestion } from "../decision/types.ts";
 import type {
+  AgenticDagRecipe,
   Condition,
   DagNode,
   DagRecipe,
@@ -259,7 +260,7 @@ const DagEdgeSchema = z
   })
   .strict();
 
-export const DagRecipeSchema: z.ZodType<DagRecipe> = z
+const RecipeShape = z
   .object({
     nodes: z.array(DagNodeSchema),
     edges: z.array(DagEdgeSchema),
@@ -274,6 +275,45 @@ export const DagRecipeSchema: z.ZodType<DagRecipe> = z
       .optional(),
   })
   .strict();
+
+// Only used when reading stored versions. Registration still requires an explicit kind.
+const LegacyNodesSchema = z.array(
+  z
+    .object({
+      id: z.string(),
+      agentId: z.string(),
+      inputs: z.record(z.string(), NodeInputSourceSchema),
+      outputPath: z.string().optional(),
+      onError: z.enum(["abort", "skip"]).optional(),
+    })
+    .strict(),
+);
+
+export const DagRecipeSchema: z.ZodType<DagRecipe> = RecipeShape;
+const LegacyRecipeSchema = RecipeShape.extend({ nodes: LegacyNodesSchema });
+
+export function readStoredRecipe(stored: AgenticDagRecipe): {
+  dag: AgenticDagRecipe;
+  legacyProjections?: Map<string, string>;
+} {
+  const { id, version, ...recipe } = stored;
+  if (
+    !Array.isArray(recipe.nodes) ||
+    recipe.nodes.some((node) => !node || typeof node !== "object" || "kind" in node)
+  ) {
+    const issues = recipeIssues(recipe);
+    if (issues.length > 0) throw new Error(`dag_invalid: ${issues.join("; ")}`);
+    return { dag: stored };
+  }
+  const legacy = LegacyRecipeSchema.safeParse(recipe);
+  if (!legacy.success) throw new Error(`dag_invalid: ${legacy.error.message}`);
+  const legacyProjections = new Map<string, string>();
+  const nodes = legacy.data.nodes.map(({ outputPath, ...node }) => {
+    if (outputPath !== undefined) legacyProjections.set(node.id, outputPath);
+    return { ...node, kind: "agent" as const };
+  });
+  return { dag: { ...legacy.data, id, version, nodes }, legacyProjections };
+}
 
 function issuePath(path: ReadonlyArray<PropertyKey>): string {
   let formatted = "";

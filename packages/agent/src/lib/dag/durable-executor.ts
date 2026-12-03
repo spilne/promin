@@ -68,9 +68,14 @@ import {
 } from "../budget/budget.ts";
 import type { AgentInstanceRegistry } from "../instance/types.ts";
 import type { DecisionResolver } from "../decision/decision-model-catalog.ts";
-import { checkBlockers, resolveNodeInputs, resolveNodeInputSource } from "./dag-helpers.ts";
+import {
+  checkBlockers,
+  pickPath,
+  resolveNodeInputs,
+  resolveNodeInputSource,
+} from "./dag-helpers.ts";
 import { emptyDimension, startShare, waitingWeight } from "./node-budget.ts";
-import { recipeIssues } from "./recipe-schema.ts";
+import { readStoredRecipe } from "./recipe-schema.ts";
 import { runAgentAttempt } from "./runners/agent-attempt.ts";
 import { runApproval } from "./runners/approval.ts";
 import { withAttempts } from "./runners/attempts.ts";
@@ -276,9 +281,9 @@ export function buildDagWorkflow(
 
   return workflow<DurableDagInput>({ name, type })
     .journaled("execute-dag", function* (ctx, input) {
-      const dag = yield* ctx.activity(
+      const loaded: { recipe: AgenticDagRecipe } | AgenticDagRecipe = yield* ctx.activity(
         "load-dag",
-        async (): Promise<AgenticDagRecipe> => {
+        async () => {
           const found = await registry.get({
             id: input.dagId,
             version: input.version,
@@ -286,18 +291,16 @@ export function buildDagWorkflow(
           if (!found) {
             throw new Error(`dag_not_found: DAG "${input.dagId}" version ${input.version}`);
           }
-          return recipeOf(found);
+          return { recipe: recipeOf(found) };
         },
         { idempotent: true },
       );
-      const issues = recipeIssues({
-        nodes: dag.nodes,
-        edges: dag.edges,
-        entry: dag.entry,
-        terminals: dag.terminals,
-        ...(dag.metadata !== undefined && { metadata: dag.metadata }),
-      });
-      if (issues.length > 0) throw new Error(`dag_invalid: ${issues.join("; ")}`);
+      // Before graph patterns, load-dag journaled the recipe directly. Its branches
+      // have no child-run claim or settlement slots, which replay must preserve.
+      const { dag, legacyProjections } = readStoredRecipe(
+        "recipe" in loaded ? loaded.recipe : loaded,
+      );
+      const oldJournal = !("recipe" in loaded) && legacyProjections !== undefined;
       // Validation + ordering are pure; safe to re-run on every replay.
       validateDag({ dag, dagId: dag.id });
       const order = topologicalOrder(dag);
@@ -392,18 +395,19 @@ export function buildDagWorkflow(
         stats?: SettlementStats;
       }): Generator<ActivityYield, void, any> {
         const { node, state } = params;
-        const settlement = yield* ctx.activity(
-          `${nodeKey(node.id)}-settle`,
-          async (): Promise<NodeSettlement> => ({
-            state: state.kind,
-            ...(state.kind === "error" && { error: state.error }),
-            spend: params.spend ?? EMPTY_USAGE,
-            startedAt: params.startedAt,
-            endedAt: clock.currentTimeMs(),
-            ...(params.stats && { stats: params.stats }),
-          }),
-          { idempotent: true },
-        );
+        const summarize = (): NodeSettlement => ({
+          state: state.kind,
+          ...(state.kind === "error" && { error: state.error }),
+          spend: params.spend ?? EMPTY_USAGE,
+          startedAt: params.startedAt,
+          endedAt: oldJournal ? 0 : clock.currentTimeMs(),
+          ...(params.stats && { stats: params.stats }),
+        });
+        const settlement = oldJournal
+          ? summarize()
+          : yield* ctx.activity(`${nodeKey(node.id)}-settle`, async () => summarize(), {
+              idempotent: true,
+            });
         settlements.set(node.id, settlement);
         states.set(node.id, state);
         spent = addUsage(spent, settlement.spend);
@@ -531,7 +535,7 @@ export function buildDagWorkflow(
             }),
             { idempotent: true },
           );
-          childRunsAvailable += proposedGrantTotal - start.childGrant.total;
+          if (!oldJournal) childRunsAvailable += proposedGrantTotal - start.childGrant.total;
           if (!start.start) {
             return yield* settleNode({
               node,
@@ -547,6 +551,7 @@ export function buildDagWorkflow(
           }
           const share = start.budget ?? undefined;
           const empty =
+            !oldJournal &&
             weight > 0 &&
             share &&
             !((node.kind === "agent" || node.kind === "dag") && node.repeat !== undefined)
@@ -560,7 +565,7 @@ export function buildDagWorkflow(
                 kind: "error",
                 error: `budget_exceeded: no ${empty} left for node "${node.id}"`,
               },
-              startedAt: start.startedAt,
+              startedAt: start.startedAt ?? null,
             });
           }
           if (share) held.set(node.id, share);
@@ -574,6 +579,10 @@ export function buildDagWorkflow(
               return yield* runAgentAttempt(attemptEnv, {
                 ...attemptParams,
                 claimChildRun: function* () {
+                  if (oldJournal) {
+                    childRuns++;
+                    return true;
+                  }
                   return yield* claimChildRun(attemptParams.key);
                 },
               });
@@ -714,13 +723,20 @@ export function buildDagWorkflow(
           }
           held.delete(node.id);
           releaseUnusedSubDagGrants(node.id);
+          const projection = legacyProjections?.get(node.id);
           yield* settleNode({
             node,
             state: outcome.ok
-              ? { kind: "output", value: outcome.output }
+              ? {
+                  kind: "output",
+                  value:
+                    projection === undefined
+                      ? outcome.output
+                      : pickPath({ text: outcome.output, ...nodeInput }, projection),
+                }
               : { kind: "error", error: outcome.error },
             spend: outcome.spend,
-            startedAt: start.startedAt,
+            startedAt: start.startedAt ?? null,
             ...(stats && { stats }),
           });
         } catch (err) {

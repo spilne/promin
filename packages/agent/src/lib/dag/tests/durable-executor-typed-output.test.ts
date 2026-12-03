@@ -51,6 +51,26 @@ function typedDag(withConsumer = false): AgenticDagRecipe {
 }
 
 describe("createDagWorkflow — typed agent output", () => {
+  for (const finishReason of ["cancelled", "budget_exceeded"] as const) {
+    it(`does not retry typed agents that report ${finishReason}`, async () => {
+      let calls = 0;
+      const agent = invokeAgent(async () => {
+        calls++;
+        return { ...textOnly("stopped"), finishReason: Promise.resolve(finishReason) };
+      });
+      const dag = typedDag();
+      const { result } = await runDag({
+        dag: {
+          ...dag,
+          nodes: dag.nodes.map((node) => ({ ...node, retry: { maxAttempts: 3 } })),
+        },
+        resolver: makeResolver({ planner: agent }),
+      });
+      expect(result.errors.plan).toContain(finishReason);
+      expect(calls).toBe(1);
+    });
+  }
+
   it("a turn agent's node output is the validated object", async () => {
     const llm = scriptedLLM([
       {
