@@ -41,7 +41,7 @@ import {
 import { NAMESPACE_ID_PATTERN, type NamespaceRegistry } from "@promin/workflow";
 import { z } from "zod";
 import { requireActiveNamespace } from "../namespace-guard.ts";
-import { json, jsonError, parseIntParam, readJson } from "../router.ts";
+import { HttpError, json, jsonError, parseIntParam, readJson } from "../router.ts";
 import type { ZoryaMcpEndpoints } from "../services/mcp-endpoints/index.ts";
 import type { ScopeAuthorizer } from "./agent-gateway-kit.ts";
 import {
@@ -366,6 +366,15 @@ export interface ServeMcpEndpointDeps extends McpEndpointGatewayDeps {
   readonly authorizeScope?: ScopeAuthorizer;
 }
 
+/** Read the same resource for route authorization and tool dispatch. */
+export function mcpResourceId(request: Request): string | undefined {
+  const id = request.headers.get(MCP_RESOURCE_HEADER);
+  if (id && id.length > MAX_RESOURCE_ID_LENGTH) {
+    throw new HttpError({ status: 400, code: "invalid_resource" });
+  }
+  return id || undefined;
+}
+
 /** `/ns/:namespace/mcp/:id` (tenant) or, with `global`, `/mcp/:id`. */
 export function serveMcpEndpoint(deps: ServeMcpEndpointDeps & { readonly global: boolean }) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
@@ -375,11 +384,7 @@ export function serveMcpEndpoint(deps: ServeMcpEndpointDeps & { readonly global:
     if (!deps.global && (namespaceId === undefined || !NAMESPACE_ID_PATTERN.test(namespaceId))) {
       return jsonError(400, "invalid_namespace");
     }
-    const rawResource = req.headers.get(MCP_RESOURCE_HEADER);
-    const resourceId = rawResource !== null && rawResource.length > 0 ? rawResource : undefined;
-    if (resourceId !== undefined && resourceId.length > MAX_RESOURCE_ID_LENGTH) {
-      return jsonError(400, "invalid_resource");
-    }
+    const resourceId = mcpResourceId(req);
 
     // Authorize before looking anything up: a caller learns nothing about
     // endpoints in a scope it may not act in.

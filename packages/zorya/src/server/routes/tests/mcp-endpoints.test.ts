@@ -10,6 +10,7 @@ import { describe, expect, it } from "bun:test";
 import {
   createScopedTool,
   InMemoryAgentRegistry,
+  InMemoryPendingApprovalStore,
   InMemoryMcpEndpointRegistry,
   McpEndpoint,
   tool,
@@ -59,6 +60,7 @@ async function boot() {
   });
   const agents = new ZoryaAgents({
     registry: new InMemoryAgentRegistry(),
+    approvals: new InMemoryPendingApprovalStore(),
     resolve: () => {
       throw new Error("no agents in this test");
     },

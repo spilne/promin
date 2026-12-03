@@ -4,9 +4,10 @@
 // ---------------------------------------------------------------------------
 
 import type { NamespaceRegistry } from "@promin/workflow";
-import { jsonError, type Handler, type Router } from "../router.ts";
+import { HttpError, jsonError, type Handler, type Router } from "../router.ts";
 import type { ScopeAuthorizer } from "../routes/agent-gateway-kit.ts";
 import {
+  mcpResourceId,
   createMcpEndpoint,
   deleteMcpEndpoint,
   getMcpEndpoint,
@@ -20,9 +21,18 @@ import {
   updateMcpEndpoint,
 } from "../routes/mcp-endpoints.ts";
 import type { ZoryaMcpEndpoints } from "../services/mcp-endpoints/index.ts";
+import {
+  ORG_WIDE_NAMESPACE,
+  requestPrincipal,
+  setRequestSecurityContext,
+  type SecurityAction,
+  type ZoryaSecurity,
+} from "../security/index.ts";
+import { orgTarget, protectedAccess } from "./route-security.ts";
 
 export function mountMcpEndpoints(params: {
   readonly router: Router;
+  readonly security: ZoryaSecurity;
   readonly endpoints: ZoryaMcpEndpoints;
   readonly namespaces: NamespaceRegistry | undefined;
   /** The agents service's scope authorizer, applied to every MCP call. */
@@ -43,28 +53,76 @@ export function mountMcpEndpoints(params: {
         return jsonError(403, "scope_forbidden");
       return handler(req, routeParams);
     };
-  router
-    .get("/api/mcp-endpoints", operatorOnly(listMcpEndpoints(deps)))
-    .post("/api/mcp-endpoints", operatorOnly(createMcpEndpoint(deps)))
-    // `_sources` before `:id` (ids starting with `_` are rejected).
-    .get("/api/mcp-endpoints/_sources", operatorOnly(listMcpEndpointSources(deps)))
-    .get("/api/mcp-endpoints/_catalog", operatorOnly(getMcpEndpointCatalog(deps)))
-    .get("/api/mcp-endpoints/:id", operatorOnly(getMcpEndpoint(deps)))
-    .patch("/api/mcp-endpoints/:id", operatorOnly(updateMcpEndpoint(deps)))
-    .delete("/api/mcp-endpoints/:id", operatorOnly(deleteMcpEndpoint(deps)))
-    .get("/api/mcp-endpoints/:id/versions", operatorOnly(listMcpEndpointVersions(deps)))
-    .post("/api/mcp-endpoints/:id/promote", operatorOnly(promoteMcpEndpoint(deps)))
-    .get("/api/mcp-endpoints/:id/tools", operatorOnly(listMcpEndpointTools(deps)));
+  const managementRoute = (
+    method: string,
+    path: string,
+    action: SecurityAction<"mcp-endpoint">,
+    handler: Handler,
+  ) =>
+    router.route({
+      method,
+      path,
+      access: protectedAccess({
+        resource: "mcp-endpoint",
+        action,
+        target: orgTarget({ kind: "mcp-endpoint", idParam: "id" }),
+      }),
+      handler: operatorOnly(handler),
+    });
+  managementRoute("GET", "/api/mcp-endpoints", "read", listMcpEndpoints(deps));
+  managementRoute("POST", "/api/mcp-endpoints", "create", createMcpEndpoint(deps));
+  managementRoute("GET", "/api/mcp-endpoints/_sources", "read", listMcpEndpointSources(deps));
+  managementRoute("GET", "/api/mcp-endpoints/_catalog", "read", getMcpEndpointCatalog(deps));
+  managementRoute("GET", "/api/mcp-endpoints/:id", "read", getMcpEndpoint(deps));
+  managementRoute("PATCH", "/api/mcp-endpoints/:id", "update", updateMcpEndpoint(deps));
+  managementRoute("DELETE", "/api/mcp-endpoints/:id", "delete", deleteMcpEndpoint(deps));
+  managementRoute("GET", "/api/mcp-endpoints/:id/versions", "read", listMcpEndpointVersions(deps));
+  managementRoute("POST", "/api/mcp-endpoints/:id/promote", "promote", promoteMcpEndpoint(deps));
+  managementRoute("GET", "/api/mcp-endpoints/:id/tools", "read", listMcpEndpointTools(deps));
 
   const serveDeps = {
     endpoints,
     ...(params.namespaces !== undefined && { namespaces: params.namespaces }),
     ...(params.authorizeScope !== undefined && { authorizeScope: params.authorizeScope }),
   };
+  const access = protectedAccess({
+    resource: "mcp-endpoint",
+    action: "invoke",
+    target: async ({ request, params: route }) => {
+      const actor = requestPrincipal(request);
+      const resourceId = mcpResourceId(request);
+      if (resourceId) {
+        if (!actor || (!actor.canActFor && resourceId !== actor.id)) {
+          throw new HttpError({ status: 403, code: "identity_forbidden" });
+        }
+        if (actor.canActFor) {
+          const context = await params.security.resolveIdentity({
+            actor,
+            asserted: { kind: "user", id: resourceId },
+          });
+          if (
+            !context ||
+            context.actor.kind !== actor.kind ||
+            context.actor.id !== actor.id ||
+            context.effective.kind !== "user" ||
+            context.effective.id !== resourceId
+          ) {
+            throw new HttpError({ status: 403, code: "identity_forbidden" });
+          }
+          setRequestSecurityContext({ req: request, context });
+        }
+      }
+      return {
+        kind: "mcp-endpoint",
+        namespaceId: route.namespace ?? ORG_WIDE_NAMESPACE,
+        ...(route.id !== undefined && { id: route.id }),
+      };
+    },
+  });
   const tenant = serveMcpEndpoint({ ...serveDeps, global: false });
   const global = serveMcpEndpoint({ ...serveDeps, global: true });
   for (const method of ["POST", "GET", "DELETE"]) {
-    router.add(method, "/ns/:namespace/mcp/:id", tenant);
-    router.add(method, "/mcp/:id", global);
+    router.route({ method, path: "/ns/:namespace/mcp/:id", access, handler: tenant });
+    router.route({ method, path: "/mcp/:id", access, handler: global });
   }
 }

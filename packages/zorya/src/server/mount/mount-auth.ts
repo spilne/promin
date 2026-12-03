@@ -140,6 +140,6 @@ function isWorkerPath(path: string): boolean {
 }
 
 /** MCP endpoint serving paths: `/mcp/:id` and `/ns/:namespace/mcp/:id`. */
-function isMcpEndpointPath(path: string): boolean {
+export function isMcpEndpointPath(path: string): boolean {
   return path.startsWith("/mcp/") || path.startsWith("/ns/");
 }

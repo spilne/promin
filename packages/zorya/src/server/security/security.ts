@@ -41,6 +41,7 @@ export const SECURITY_ACTIONS = deepFreezeActions({
   skill: ["read", "create", "update", "disable"],
   fragment: ["read", "create", "update", "disable"],
   toolset: ["read", "create", "promote", "rollback"],
+  "mcp-endpoint": ["read", "create", "update", "delete", "promote", "invoke"],
   thread: ["read", "send", "rename", "archive", "view-trace"],
   memory: ["read", "write", "erase"],
   approval: ["decide", "decide-elevated"],

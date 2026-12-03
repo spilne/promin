@@ -63,7 +63,12 @@ import {
   type ZoryaCluster,
 } from "./services/workflows/index.ts";
 import { mountAgents } from "./mount/mount-agents.ts";
-import { AuthPlanes, isOperatorApiPath, isProbePath } from "./mount/mount-auth.ts";
+import {
+  AuthPlanes,
+  isMcpEndpointPath,
+  isOperatorApiPath,
+  isProbePath,
+} from "./mount/mount-auth.ts";
 import { mountRemoteDeployments, mountWebhooks } from "./mount/mount-ingress.ts";
 import {
   InFlightRequests,
@@ -539,6 +544,7 @@ export class ZoryaServer {
       mountMcpEndpoints({
         router,
         endpoints: this.mcpEndpoints,
+        security: this.security,
         namespaces,
         authorizeScope: this.agents?.authorizeScope,
       });
@@ -583,7 +589,7 @@ export class ZoryaServer {
     const path = new URL(req.url).pathname;
     if (this.stopping && !isProbePath(path)) return jsonError(503, "shutting_down");
 
-    if (isOperatorApiPath({ method: req.method, path })) {
+    if (isOperatorApiPath({ method: req.method, path }) || isMcpEndpointPath(path)) {
       const principal = await this.security.authenticate({ request: req, plane: "operator" });
       if (!principal) return jsonError(401, "unauthorized");
       setRequestPrincipal({ req, principal });
