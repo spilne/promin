@@ -94,34 +94,57 @@ describe("createDagWorkflow — node stats and settlement", () => {
     });
   });
 
-  it("fails cleanly on a stored recipe that no longer matches the schema", async () => {
-    const legacyKindlessRecipe = {
-      id: "old",
-      version: "v1",
-      createdAt: 0,
-      active: true,
-      enabled: true,
-      trust: "trusted",
-      nodes: [{ id: "n1", agentId: "writer", inputs: {} }],
-      edges: [],
-      entry: ["n1"],
-      terminals: ["n1"],
-    };
-    const stale = {
-      get: async () => ({ ...legacyKindlessRecipe }),
-    } as unknown as DagRegistry;
-
-    await expect(
-      createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }).run({
-        workflow: createDagWorkflow({ registry: stale, resolver: makeResolver({}) }),
-        workflowId: "stale-1",
-        input: {
-          dagId: "old",
-          version: "v1",
-          initialInput: {},
-          scope: SCOPE,
-        },
-      }),
-    ).rejects.toThrow("dag_invalid");
-  });
+  for (const resume of [false, true]) {
+    it(`${resume ? "resumes" : "starts"} a kindless recipe with its legacy output projection`, async () => {
+      const recipe = {
+        id: "old",
+        version: "v1",
+        nodes: [
+          {
+            id: "old.node",
+            agentId: "writer",
+            inputs: { x: { kind: "literal", value: 42 } },
+            outputPath: "x",
+          },
+        ],
+        edges: [],
+        entry: ["old.node"],
+        terminals: ["old.node"],
+      };
+      const registry = { get: async () => recipe } as unknown as DagRegistry;
+      const storage = new InMemoryWorkflowStorage();
+      const workflowId = "legacy-run";
+      const journal = { workflowId, stepName: "execute-dag" };
+      if (resume) {
+        await storage.appendEntry({
+          ...journal,
+          activityIndex: 0,
+          branchPath: "",
+          activityName: "load-dag",
+          exit: { tag: "Success", value: recipe },
+        });
+        await storage.appendEntry({
+          ...journal,
+          activityIndex: 1,
+          branchPath: "/0.0",
+          activityName: "node-old.node-start",
+          exit: { tag: "Success", value: { start: true, budget: null } },
+        });
+      }
+      const result = await createWorkflowRunner({ storage }).run({
+        workflow: createDagWorkflow({ registry, resolver: makeResolver({ writer: stubAgent() }) }),
+        workflowId,
+        input: { dagId: "old", version: "v1", initialInput: {}, scope: SCOPE },
+      });
+      expect(result.outputs).toEqual({ "old.node": 42 });
+      if (resume) {
+        expect((await storage.loadJournal(journal)).map((entry) => entry.activityName)).toEqual([
+          "load-dag",
+          "node-old.node-start",
+          "node-old.node-route",
+          "node-old.node",
+        ]);
+      }
+    });
+  }
 });

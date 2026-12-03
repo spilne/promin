@@ -170,6 +170,22 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
   }
 
   const spend = childSpend(result);
+  if (result.finishReason === "cancelled") {
+    return {
+      ok: false,
+      error: `node "${node.id}" was cancelled`,
+      retryable: false,
+      spend,
+    };
+  }
+  if (result.finishReason === "budget_exceeded") {
+    return {
+      ok: false,
+      error: `budget_exceeded: node "${node.id}" ran out of budget`,
+      retryable: false,
+      spend,
+    };
+  }
   const retryable = !followedRejectedApproval(result);
   if (node.output !== undefined) {
     if (routed.kind === "turn") {
@@ -221,22 +237,6 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
         spend,
       };
     }
-  }
-  if (result.finishReason === "cancelled") {
-    return {
-      ok: false,
-      error: `node "${node.id}" was cancelled`,
-      retryable: false,
-      spend,
-    };
-  }
-  if (result.finishReason === "budget_exceeded") {
-    return {
-      ok: false,
-      error: `budget_exceeded: node "${node.id}" ran out of budget`,
-      retryable: false,
-      spend,
-    };
   }
   return { ok: true, output: result.answer, spend };
 };

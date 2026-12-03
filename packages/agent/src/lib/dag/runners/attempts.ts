@@ -100,7 +100,12 @@ function* runTimedAttempt<N extends AgentNode | SubDagNode>(
       ...input.params,
       signal: controller.signal,
     });
-    if (!timedOut) return outcome;
+    const expired = yield* env.ctx.activity(
+      `${input.params.key}-deadline-result`,
+      async () => timedOut,
+      { idempotent: true },
+    );
+    if (!expired) return outcome;
     return {
       ok: false,
       error: `node_timeout: node "${input.params.node.id}" ran past ${timeoutMs}ms`,
