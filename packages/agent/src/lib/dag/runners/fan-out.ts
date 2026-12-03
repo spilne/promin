@@ -1,4 +1,4 @@
-import type { ActivityYield } from "@promin/workflow";
+import { WorkflowSuspendedError, type ActivityYield } from "@promin/workflow";
 
 import { addUsage, EMPTY_USAGE, type BudgetUsage } from "../../budget/budget.ts";
 import { splitShare } from "../node-budget.ts";
@@ -56,6 +56,7 @@ export function* runFanOut<N extends DagNode>(
   const gates = params.items.map(() => gate());
   for (let index = 0; index < concurrency; index++) gates[index]!.resolve();
   const queued = gates.slice(concurrency);
+  let suspended: WorkflowSuspendedError | undefined;
   controller.signal.addEventListener(
     "abort",
     () => {
@@ -76,7 +77,7 @@ export function* runFanOut<N extends DagNode>(
           promise: gates[index]!.promise,
         };
       }
-      if (controller.signal.aborted) return cancelled(params.node.id, index);
+      if (suspended || controller.signal.aborted) return cancelled(params.node.id, index);
       try {
         const outcome = yield* params.attempt(env, {
           node: params.node,
@@ -91,8 +92,14 @@ export function* runFanOut<N extends DagNode>(
         });
         if (!outcome.ok && (params.forEach.onItemError ?? "null") === "fail") abort();
         return outcome;
+      } catch (error) {
+        if (!(error instanceof WorkflowSuspendedError)) throw error;
+        // Let active siblings persist their results before parking the parent.
+        suspended ??= error;
+        for (const waiting of queued) waiting.resolve();
+        return cancelled(params.node.id, index);
       } finally {
-        if (!controller.signal.aborted) queued.shift()?.resolve();
+        if (!suspended && !controller.signal.aborted) queued.shift()?.resolve();
       }
     })();
 
@@ -105,6 +112,8 @@ export function* runFanOut<N extends DagNode>(
   } finally {
     env.runSignal.removeEventListener("abort", abort);
   }
+
+  if (suspended) throw suspended;
 
   let spend: BudgetUsage = EMPTY_USAGE;
   let attempts = 0;
