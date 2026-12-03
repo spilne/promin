@@ -22,21 +22,28 @@
 //   node-<id>         the agent's turn as a child workflow with id
 //                     `<dag run id>.node-<id>`, linked to the DAG run
 //
-// Node turns never suspend on approvals — nobody could decide them inside a
-// DAG run — so an approval-gated tool call is refused (the model gets
-// "Rejected: requires approval; not available in DAG runs").
+// An agent node refuses approval-gated tool calls by default (the model
+// gets "Rejected: requires approval; not available in DAG runs"); with
+// `approvals: "wait"` its turn parks on the approval instead. Approval
+// nodes park the run on an operator decision. A run with parked nodes
+// suspends only once every other node has finished or parked, so
+// independent paths keep running while a decision is pending; the run's
+// step records every parked wait and wakes on any of them.
 //
 // A node failing with `onError: "abort"` aborts the DAG: nodes that have
 // not started never start, and running ones are stopped (their turns end
-// as cancelled). Waiting on upstream nodes is not journaled — it only
-// orders the branches; every decision that depends on timing is.
+// as cancelled). A run that aborts while nodes are parked ends instead of
+// suspending: the parked nodes are cancelled with their child runs.
+// Waiting on upstream nodes is not journaled — it only orders the
+// branches; every decision that depends on timing is.
 //
 // Budget: a run started with `budget` shares it between its nodes. A node
 // starting gets an equal share of what is free — the budget minus what
 // settled nodes spent and what running nodes hold — among itself and the
 // nodes that have not started yet; a settled node gives back what it did
-// not spend. So the nodes together never get more than the run's budget,
-// and an early node's leftovers flow to later ones. A node that runs out
+// not spend. A share is held from the moment it is computed, so nodes
+// starting together never get more than the run's budget, and an early
+// node's leftovers flow to later ones. A node that runs out
 // fails with `budget_exceeded`. The run reports what its nodes spent and,
 // with a `usageRecorder`, records it (journaled `record-usage`; also when
 // the run fails after its nodes spent).
@@ -50,6 +57,7 @@
 // ---------------------------------------------------------------------------
 
 import {
+  ChildWorkflowGoneError,
   SystemWallClock,
   workflow,
   type ActivityYield,
@@ -80,7 +88,14 @@ import { runAgentAttempt } from "./runners/agent-attempt.ts";
 import { runApproval } from "./runners/approval.ts";
 import { withAttempts } from "./runners/attempts.ts";
 import { runDecide } from "./runners/decide.ts";
-import { childRunId, nodeKey, type AttemptOutcome, type NodeRunEnv } from "./runners/env.ts";
+import {
+  childRunId,
+  MAX_CHILD_RUNS,
+  nodeKey,
+  type AttemptOutcome,
+  type ChildRunClaim,
+  type NodeRunEnv,
+} from "./runners/env.ts";
 import { runFanOut } from "./runners/fan-out.ts";
 import { runRepeat } from "./runners/repeat.ts";
 import { runSubDagAttempt } from "./runners/sub-dag-attempt.ts";
@@ -94,7 +109,6 @@ import {
   type DagNodeStats,
   type DagParentFrame,
   type DagRunScope,
-  type SubDagNode,
 } from "./types.ts";
 import { topologicalOrder, validateDag } from "./validate.ts";
 
@@ -106,8 +120,7 @@ export const DAG_WORKFLOW_NAME = "agentic-dag";
 /** Maximum nesting depth below a root DAG run. */
 export const MAX_DAG_DEPTH = 4;
 
-/** Maximum child workflows a root DAG run and all descendants may start. */
-export const MAX_CHILD_RUNS = 500;
+export { MAX_CHILD_RUNS } from "./runners/env.ts";
 
 /** The child run id of a node: DAG run id + node id. */
 export function dagNodeRunId(params: {
@@ -242,6 +255,10 @@ function subtractUsage(params: {
   };
 }
 
+function isSuspension(err: unknown): boolean {
+  return (err as { _tag?: unknown } | null)?._tag === "WorkflowSuspendedError";
+}
+
 /**
  * Build the workflow that durably executes registered DAGs. Register it
  * once at boot (it carries the resolver, which can't be serialized), then
@@ -299,6 +316,8 @@ export function buildDagWorkflow(
 
       const states = new Map<string, NodeState>();
       const settlements = new Map<string, NodeSettlement>();
+      /** Nodes whose start was journaled as started. */
+      const started = new Set<string>();
       const fanOutErrors = new Map<string, Readonly<Record<number, string>>>();
       const settles = new Map<string, Settled>(order.map((id) => [id, settled()]));
       // Live abort: set when a node fails with onError "abort". It only
@@ -310,12 +329,14 @@ export function buildDagWorkflow(
         options.signal?.addEventListener("abort", abortFromParent, {
           once: true,
         });
+      const openChildren = new Set<string>();
       const env: NodeRunEnv = {
         ctx,
         input,
         config,
         clock,
         runSignal: abort.signal,
+        openChildren,
       };
 
       // Run budget: what settled nodes spent, and the shares running nodes hold.
@@ -323,33 +344,50 @@ export function buildDagWorkflow(
       let spent: BudgetUsage = EMPTY_USAGE;
       let subDagSpend: BudgetUsage = EMPTY_USAGE;
       const held = new Map<string, TurnBudget>();
+      // Child runs this run (and its sub-graphs) may still start. Each child
+      // claims one when it starts (journaled). Every child still to start
+      // has an equal part of what is free: an agent child uses one, a
+      // sub-DAG child keeps the rest of its part as the allowance for its own
+      // descendants and returns what it did not use when it ends.
       let childRunsAvailable = input.parent?.childRunsAllowed ?? MAX_CHILD_RUNS;
       let childRuns = 0;
-      interface SubDagReservation {
-        readonly perRun: number;
-        readonly total: number;
-        readonly slots: number;
-        readonly claimed: Set<string>;
-      }
-      const subDagReservations = new Map<string, SubDagReservation>();
+      /** Children each started agent or `dag` node may still start, by node. */
+      const childrenAhead = new Map<string, number>();
+      const childrenWaiting = (): number => {
+        let waiting = 0;
+        for (const id of order) {
+          const node = nodeById.get(id)!;
+          if ((node.kind !== "agent" && node.kind !== "dag") || states.has(id)) continue;
+          waiting += childrenAhead.get(id) ?? 1;
+        }
+        return Math.max(1, waiting);
+      };
 
-      function* claimChildRun(key: string): Generator<ActivityYield, boolean, any> {
-        const provisional = childRunsAvailable > 0;
-        if (provisional) childRunsAvailable--;
-        const recorded = yield* ctx.activity(`${key}-child-run`, async () => provisional, {
+      function* claimChildRun(params: {
+        readonly key: string;
+        readonly nodeId: string;
+        readonly subDag: boolean;
+      }): Generator<ActivityYield, ChildRunClaim, any> {
+        const allowed = childRunsAvailable > 0;
+        const grant =
+          allowed && params.subDag
+            ? Math.max(0, Math.floor(childRunsAvailable / childrenWaiting()) - 1)
+            : 0;
+        const proposed: ChildRunClaim = { allowed, grant };
+        if (allowed) childRunsAvailable -= 1 + grant;
+        const recorded = yield* ctx.activity(`${params.key}-child-run`, async () => proposed, {
           idempotent: true,
         });
-        if (provisional !== recorded) childRunsAvailable += provisional ? 1 : -1;
-        if (recorded) childRuns++;
+        if (allowed) childRunsAvailable += 1 + grant;
+        if (recorded.allowed) {
+          childRunsAvailable -= 1 + recorded.grant;
+          childRuns++;
+        }
+        const ahead = childrenAhead.get(params.nodeId) ?? 1;
+        childrenAhead.set(params.nodeId, Math.max(0, ahead - 1));
         return recorded;
       }
 
-      const releaseUnusedSubDagGrants = (nodeId: string): void => {
-        const reservation = subDagReservations.get(nodeId);
-        if (!reservation) return;
-        childRunsAvailable += reservation.total - reservation.claimed.size * reservation.perRun;
-        subDagReservations.delete(nodeId);
-      };
       /** A starting node's share: what is free, split with the nodes not started yet. */
       const shareFor = (node: DagNode, weight = waitingWeight(node)): TurnBudget | null => {
         if (!runBudget) return null;
@@ -361,13 +399,15 @@ export function buildDagWorkflow(
         return startShare({ free, weight, othersWaiting });
       };
 
+      // Keyed by node id: null-prototype records, so no node id reads an
+      // inherited member.
       const outputs = (): Record<string, unknown> => {
-        const out: Record<string, unknown> = {};
+        const out: Record<string, unknown> = Object.create(null);
         for (const [id, s] of states) if (s.kind === "output") out[id] = s.value;
         return out;
       };
       const errors = (): Record<string, string> => {
-        const out: Record<string, string> = {};
+        const out: Record<string, string> = Object.create(null);
         for (const [id, s] of states) if (s.kind === "error") out[id] = s.error;
         return out;
       };
@@ -400,6 +440,44 @@ export function buildDagWorkflow(
         spent = addUsage(spent, settlement.spend);
         if (state.kind === "error" && (node.onError ?? "abort") === "abort") abort.abort();
         settles.get(node.id)!.resolve(state);
+      }
+
+      /**
+       * End the nodes an aborted run left parked: cancel the child runs they
+       * wait on (a lazily loaded child whose `load` reports it gone is
+       * cancelled with its descendants), then settle each as cancelled.
+       */
+      function* cancelParked(): Generator<ActivityYield, void, any> {
+        for (const workflowId of [...openChildren].sort()) {
+          try {
+            yield* ctx.child<unknown>(
+              {
+                name: "cancel-parked-node",
+                load: async () => {
+                  throw new ChildWorkflowGoneError({
+                    message: `run "${workflowId}" was cancelled: its DAG run aborted`,
+                  });
+                },
+              },
+              { workflowId },
+            );
+          } catch {
+            // The cancellation is the outcome.
+          }
+          openChildren.delete(workflowId);
+        }
+        for (const id of order) {
+          if (states.has(id)) continue;
+          const node = nodeById.get(id)!;
+          held.delete(id);
+          yield* settleNode({
+            node,
+            state: started.has(id)
+              ? { kind: "error", error: `node "${id}" was cancelled` }
+              : { kind: "not-started" },
+            startedAt: settlements.get(id)?.startedAt ?? null,
+          });
+        }
       }
 
       function* nodeBranch(node: DagNode): Generator<ActivityYield, void, any> {
@@ -488,52 +566,36 @@ export function buildDagWorkflow(
             weight = resolved.length;
           }
           const key = nodeKey(node.id);
-          const attemptsPerRun =
-            node.kind === "agent" || node.kind === "dag" ? (node.retry?.maxAttempts ?? 1) : 1;
-          const subDagSlots =
-            node.kind !== "dag"
-              ? 0
-              : node.forEach !== undefined
-                ? (fanOutItems?.length ?? 0) * attemptsPerRun
-                : node.repeat !== undefined
-                  ? node.repeat.maxIterations * attemptsPerRun
-                  : attemptsPerRun;
-          const proposedStart = abort.signal.aborted;
-          const proposedGrantPerRun =
-            !proposedStart && subDagSlots > 0
-              ? Math.floor(Math.floor(childRunsAvailable / 2) / subDagSlots)
-              : 0;
-          const proposedGrantTotal = proposedGrantPerRun * subDagSlots;
-          childRunsAvailable -= proposedGrantTotal;
+          if (node.kind === "agent" || node.kind === "dag") {
+            childrenAhead.set(node.id, fanOutItems?.length ?? 1);
+          }
+          const proposedStart = !abort.signal.aborted;
+          // The share is held as soon as it is computed, so a sibling
+          // starting in the same tick sees it; the journaled value wins.
+          const proposedShare =
+            proposedStart && node.kind !== "transform" && weight > 0
+              ? shareFor(node, weight)
+              : null;
+          if (proposedShare) held.set(node.id, proposedShare);
           const start = yield* ctx.activity(
             `${key}-start`,
             async () => ({
-              start: !proposedStart,
-              budget:
-                !proposedStart && node.kind !== "transform" && weight > 0
-                  ? shareFor(node, weight)
-                  : null,
+              start: proposedStart,
+              budget: proposedShare,
               startedAt: clock.currentTimeMs(),
-              childGrant: {
-                perRun: proposedGrantPerRun,
-                total: proposedGrantTotal,
-                slots: subDagSlots,
-              },
             }),
             { idempotent: true },
           );
-          if (!oldJournal) childRunsAvailable += proposedGrantTotal - start.childGrant.total;
+          if (start.budget) held.set(node.id, start.budget);
+          else held.delete(node.id);
+          started.add(node.id);
           if (!start.start) {
+            held.delete(node.id);
+            started.delete(node.id);
             return yield* settleNode({
               node,
               state: { kind: "not-started" },
               startedAt: null,
-            });
-          }
-          if (node.kind === "dag") {
-            subDagReservations.set(node.id, {
-              ...start.childGrant,
-              claimed: new Set(),
             });
           }
           const share = start.budget ?? undefined;
@@ -545,7 +607,7 @@ export function buildDagWorkflow(
               ? emptyDimension(share)
               : undefined;
           if (empty) {
-            releaseUnusedSubDagGrants(node.id);
+            held.delete(node.id);
             return yield* settleNode({
               node,
               state: {
@@ -555,7 +617,6 @@ export function buildDagWorkflow(
               startedAt: start.startedAt ?? null,
             });
           }
-          if (share) held.set(node.id, share);
           let outcome: AttemptOutcome;
           let stats: SettlementStats | undefined;
           if (node.kind === "agent") {
@@ -566,11 +627,16 @@ export function buildDagWorkflow(
               return yield* runAgentAttempt(attemptEnv, {
                 ...attemptParams,
                 claimChildRun: function* () {
+                  // Runs journaled before child-run claims start their children unclaimed.
                   if (oldJournal) {
                     childRuns++;
-                    return true;
+                    return { allowed: true, grant: 0 };
                   }
-                  return yield* claimChildRun(attemptParams.key);
+                  return yield* claimChildRun({
+                    key: attemptParams.key,
+                    nodeId: node.id,
+                    subDag: false,
+                  });
                 },
               });
             });
@@ -612,30 +678,26 @@ export function buildDagWorkflow(
           } else if (node.kind === "dag") {
             const attempt = withAttempts(function* (
               attemptEnv: NodeRunEnv,
-              attemptParams: {
-                readonly node: SubDagNode;
-                readonly nodeInput: Record<string, unknown>;
-                readonly key: string;
-                readonly budget?: TurnBudget;
-                readonly signal: AbortSignal;
-              },
+              attemptParams: Parameters<typeof runSubDagAttempt>[1],
             ): Generator<ActivityYield, AttemptOutcome, any> {
-              const reservation = subDagReservations.get(node.id)!;
-              const claimed = function* (): Generator<ActivityYield, boolean, any> {
-                const allowed = yield* claimChildRun(attemptParams.key);
-                if (allowed) reservation.claimed.add(attemptParams.key);
-                return allowed;
-              };
+              let grant = 0;
               const result = yield* runSubDagAttempt(attemptEnv, {
                 ...attemptParams,
-                claimChildRun: claimed,
-                childRunsAllowed: reservation.perRun,
+                claimChildRun: function* () {
+                  const claim = yield* claimChildRun({
+                    key: attemptParams.key,
+                    nodeId: node.id,
+                    subDag: true,
+                  });
+                  if (claim.allowed) grant = claim.grant;
+                  return claim;
+                },
               });
-              if (reservation.claimed.has(attemptParams.key)) {
-                const nested = result.childRuns ?? 0;
-                childRuns += nested;
-                childRunsAvailable += Math.max(0, reservation.perRun - nested);
-              }
+              // The child's descendants count toward this run; what it did not
+              // use of its allowance is free again.
+              const nested = result.childRuns ?? 0;
+              childRuns += nested;
+              childRunsAvailable += Math.max(0, grant - nested);
               return result;
             });
             if (node.forEach !== undefined && fanOutItems !== undefined) {
@@ -709,7 +771,6 @@ export function buildDagWorkflow(
             stats = { ...stats, attempts: outcome.attempts };
           }
           held.delete(node.id);
-          releaseUnusedSubDagGrants(node.id);
           const projection = legacyProjections?.get(node.id);
           yield* settleNode({
             node,
@@ -734,7 +795,15 @@ export function buildDagWorkflow(
       }
 
       try {
-        yield* ctx.parallel(order.map((id) => nodeBranch(nodeById.get(id)!)));
+        try {
+          yield* ctx.parallel(order.map((id) => nodeBranch(nodeById.get(id)!)));
+        } catch (err) {
+          // Every other node has finished or parked by now. An aborted run
+          // has nothing left to wait for: it ends, and its parked nodes are
+          // cancelled with their child runs.
+          if (!isSuspension(err) || !abort.signal.aborted) throw err;
+          yield* cancelParked();
+        }
       } catch (err) {
         if (isEngineControl(err) || !usageRecorder) throw err;
         // What the nodes spent before the run failed still counts. Recorded
@@ -810,7 +879,7 @@ export function buildDagWorkflow(
       }
       const finalOutputs: Record<string, unknown> = {};
       for (const id of dag.terminals) {
-        if (id in nodeOutputs) finalOutputs[id] = nodeOutputs[id];
+        if (Object.hasOwn(nodeOutputs, id)) finalOutputs[id] = nodeOutputs[id];
       }
       return {
         outputs: finalOutputs,

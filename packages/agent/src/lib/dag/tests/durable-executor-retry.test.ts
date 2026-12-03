@@ -192,6 +192,64 @@ describe("createDagWorkflow — per-node retry", () => {
     expect(await childIds(storage, "no-retry-budget")).toHaveLength(1);
   });
 
+  it("retries a crashed attempt under a run budget, charging only the final failure", async () => {
+    let calls = 0;
+    const { result } = await runDag({
+      dag: retryDag({ id: "retry-crash-budget", retry: { maxAttempts: 3 } }),
+      resolver: makeResolver({
+        worker: customAgent(async () => {
+          calls++;
+          if (calls < 3) throw new Error("provider 503");
+          return output({ text: "ok" });
+        }),
+      }),
+      workflowId: "retry-crash-budget",
+      budget: { maxLlmCalls: 50 },
+    });
+
+    expect(calls).toBe(3);
+    expect(result.nodeOutputs.n1).toBe("ok");
+    expect(result.spend.llmCalls).toBe(0);
+    expect(result.nodeStats.n1?.attempts).toBe(3);
+  });
+
+  it("charges a node whose every attempt crashed its whole share", async () => {
+    const { result } = await runDag({
+      dag: retryDag({ id: "retry-crash-spent", retry: { maxAttempts: 2 } }),
+      resolver: makeResolver({
+        worker: customAgent(async () => {
+          throw new Error("provider 503");
+        }),
+      }),
+      workflowId: "retry-crash-spent",
+      budget: { maxLlmCalls: 50 },
+    });
+
+    expect(result.errors.n1).toBe("provider 503");
+    expect(result.spend.llmCalls).toBe(50);
+  });
+
+  it("does not retry a typed-output turn that spent its budget", async () => {
+    let calls = 0;
+    const { result } = await runDag({
+      dag: retryDag({
+        id: "no-retry-typed-budget",
+        retry: { maxAttempts: 3 },
+        outputSchema: { type: "object", properties: { v: { type: "string" } }, required: ["v"] },
+      }),
+      resolver: makeResolver({
+        worker: customAgent(async () => {
+          calls++;
+          return output({ text: "spent", finishReason: "budget_exceeded" });
+        }),
+      }),
+      workflowId: "no-retry-typed-budget",
+    });
+
+    expect(calls).toBe(1);
+    expect(result.errors.n1).toBe('budget_exceeded: node "n1" ran out of budget');
+  });
+
   it("subtracts earlier spend from every later attempt budget", async () => {
     let calls = 0;
     const schema = {

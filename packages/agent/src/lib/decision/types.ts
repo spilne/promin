@@ -39,18 +39,44 @@ export interface DecisionRequest {
   readonly signal?: AbortSignal;
 }
 
+/** Tokens one decision call used, as the provider reported them. */
+export interface DecisionUsage {
+  readonly inputTokens: number;
+  readonly outputTokens?: number;
+}
+
 export interface DecisionResult {
   readonly answers: Readonly<Record<string, DecisionAnswer>>;
   readonly model: string;
-  readonly usage?: { readonly inputTokens: number; readonly outputTokens?: number };
+  readonly usage?: DecisionUsage;
 }
 
 export interface DecisionProvider {
   decide(request: DecisionRequest): Promise<DecisionResult>;
 }
 
+/**
+ * The provider answered, but not with valid answers. Never retried: the
+ * same request gets the same kind of answer. `usage` is what the rejected
+ * call spent, when the provider reported it.
+ */
 export class DecisionAnswerError extends Error {
   readonly _tag = "DecisionAnswerError";
+  readonly usage?: DecisionUsage;
+
+  constructor(message: string, options?: { readonly usage?: DecisionUsage }) {
+    super(message);
+    this.name = "DecisionAnswerError";
+    if (options?.usage !== undefined) this.usage = options.usage;
+  }
+}
+
+/** A score's position from 0 to 1; a single-level scale is always 0. */
+export function normalizedScore(params: {
+  readonly score: number;
+  readonly levels: number;
+}): number {
+  return params.levels > 1 ? params.score / (params.levels - 1) : 0;
 }
 
 function invalid(question: string, reason: string): never {
@@ -144,7 +170,7 @@ function checkScore(params: {
   ) {
     invalid(params.name, "score is outside the level range");
   }
-  const expected = answer.score / (params.question.levels.length - 1);
+  const expected = normalizedScore({ score: answer.score, levels: params.question.levels.length });
   if (
     typeof answer.normalized !== "number" ||
     !Number.isFinite(answer.normalized) ||

@@ -7,6 +7,7 @@ import {
   InMemoryWorkflowStorage,
   completeSignal,
   createWorkflowRunner,
+  isCancelledRun,
 } from "@promin/workflow";
 import { z } from "zod";
 
@@ -289,11 +290,12 @@ describe("createDagWorkflow — approval nodes", () => {
     expect(result.skipped).toContain("revise");
   });
 
-  it("lets an independent agent finish while an approval branch is suspended", async () => {
+  it("lets an independent agent finish before the run parks on an approval", async () => {
     const storage = new InMemoryWorkflowStorage();
     const registry = new InMemoryDagRegistry();
     const runner = createWorkflowRunner({ storage });
     const releaseSide = deferred();
+    let sideStarted = false;
     let sideFinished = false;
     const dag: AgenticDagRecipe = {
       id: "approval-parallel",
@@ -321,6 +323,7 @@ describe("createDagWorkflow — approval nodes", () => {
       registry,
       resolver: makeResolver({
         side: invokeAgent(async () => {
+          sideStarted = true;
           await releaseSide.promise;
           sideFinished = true;
           return textOnly("side done");
@@ -328,7 +331,7 @@ describe("createDagWorkflow — approval nodes", () => {
       }),
     });
 
-    const suspended = await runner.runSafe({
+    const suspended = runner.runSafe({
       workflow,
       workflowId: "approval-parallel",
       input: {
@@ -338,14 +341,76 @@ describe("createDagWorkflow — approval nodes", () => {
         scope: SCOPE,
       },
     });
-    expect(suspended.error).toBeTruthy();
-    expect((await storage.loadWorkflow("approval-parallel"))?.status).toBe("suspended");
+    // The gate has parked; the run does not suspend while the side runs.
+    await until(() => sideStarted);
+    expect((await storage.loadWorkflow("approval-parallel"))?.status).not.toBe("suspended");
 
     releaseSide.resolve();
-    await until(() => sideFinished);
+    expect((await suspended).error).toBeTruthy();
 
     expect(sideFinished).toBe(true);
     expect((await storage.loadWorkflow("approval-parallel"))?.status).toBe("suspended");
+    expect((await storage.loadWorkflow("approval-parallel.node-side"))?.status).toBe("completed");
+  });
+
+  it("runs work downstream of an independent branch while an approval waits", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const registry = new InMemoryDagRegistry();
+    const runner = createWorkflowRunner({ storage });
+    const releaseA = deferred();
+    let bRuns = 0;
+    const dag: AgenticDagRecipe = {
+      id: "approval-downstream",
+      version: "v1",
+      nodes: [
+        { id: "gate", kind: "approval", inputs: {} },
+        { id: "a", kind: "agent", agentId: "a", inputs: {} },
+        { id: "b", kind: "agent", agentId: "b", inputs: {} },
+      ],
+      edges: [{ from: "a", to: "b" }],
+      entry: ["gate", "a"],
+      terminals: ["gate", "b"],
+    };
+    await registry.register(dag);
+    const workflow = createDagWorkflow({
+      registry,
+      resolver: makeResolver({
+        a: invokeAgent(async () => {
+          await releaseA.promise;
+          return textOnly("a done");
+        }),
+        b: invokeAgent(async () => {
+          bRuns++;
+          return textOnly("b done");
+        }),
+      }),
+    });
+
+    const first = runner.runSafe({
+      workflow,
+      workflowId: "approval-downstream",
+      input: { dagId: dag.id, version: dag.version, initialInput: {}, scope: SCOPE },
+    });
+    releaseA.resolve();
+    expect((await first).error).toBeTruthy();
+    expect(bRuns).toBe(1);
+
+    await completeSignal({
+      storage,
+      workflowId: "approval-downstream",
+      stepName: "execute-dag",
+      signalName: "approve:gate",
+      value: { approved: true },
+    });
+    const result = await runner.run({
+      workflow,
+      workflowId: "approval-downstream",
+      input: undefined,
+      useStoredInput: true,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.nodeOutputs.b).toBe("b done");
+    expect(bRuns).toBe(1);
   });
 
   it("continues through an approved gate", async () => {
@@ -486,7 +551,7 @@ describe("createDagWorkflow — approval nodes", () => {
     expect(result.errors.gate).toMatch(/^approval_timeout/);
   });
 
-  it("does not produce a gate output when an independent sibling aborts before resume", async () => {
+  it("ends the run instead of parking when a sibling aborts while a gate waits", async () => {
     const dag: AgenticDagRecipe = {
       id: "approval-abort",
       version: "v1",
@@ -524,22 +589,67 @@ describe("createDagWorkflow — approval nodes", () => {
       },
     });
 
-    expect(run.error).toBeTruthy();
+    expect(run.error).toBeNull();
+    expect(run.data?.ok).toBe(false);
+    expect(run.data?.nodeOutputs.gate).toBeUndefined();
+    expect(run.data?.errors.gate).toBe('node "gate" was cancelled');
+    expect((await storage.loadWorkflow("approval-abort"))?.status).toBe("completed");
+  });
+
+  it("does not run gated work when an agent sibling fails while the gate waits", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const registry = new InMemoryDagRegistry();
+    const runner = createWorkflowRunner({ storage });
+    const failSlow = deferred();
+    let published = 0;
+    const dag: AgenticDagRecipe = {
+      id: "approval-agent-abort",
+      version: "v1",
+      nodes: [
+        { id: "gate", kind: "approval", inputs: {} },
+        { id: "publish", kind: "agent", agentId: "publish", inputs: {} },
+        { id: "slow", kind: "agent", agentId: "slow", inputs: {} },
+      ],
+      edges: [{ from: "gate", to: "publish" }],
+      entry: ["gate", "slow"],
+      terminals: ["publish", "slow"],
+    };
+    await registry.register(dag);
+    const workflow = createDagWorkflow({
+      registry,
+      resolver: makeResolver({
+        publish: invokeAgent(async () => {
+          published++;
+          return textOnly("published");
+        }),
+        slow: invokeAgent(async () => {
+          await failSlow.promise;
+          throw new Error("slow failed");
+        }),
+      }),
+    });
+
+    const run = runner.runSafe({
+      workflow,
+      workflowId: "approval-agent-abort",
+      input: { dagId: dag.id, version: dag.version, initialInput: {}, scope: SCOPE },
+    });
+    failSlow.resolve();
+    const outcome = await run;
+
+    expect(outcome.data?.ok).toBe(false);
+    expect(outcome.data?.errors.slow).toBe("slow failed");
+    expect(published).toBe(0);
+    // A late decision changes nothing: the run has ended.
     await completeSignal({
       storage,
-      workflowId: "approval-abort",
+      workflowId: "approval-agent-abort",
       stepName: "execute-dag",
       signalName: "approve:gate",
       value: { approved: true },
     });
-    const result = await runner.run({
-      workflow,
-      workflowId: "approval-abort",
-      input: undefined,
-      useStoredInput: true,
-    });
-    expect(result.ok).toBe(false);
-    expect(result.nodeOutputs.gate).toBeUndefined();
+    expect((await storage.loadWorkflow("approval-agent-abort"))?.status).toBe("completed");
+    expect(published).toBe(0);
   });
 
   it("does not change a timed-out run when a decision arrives late", async () => {
@@ -787,6 +897,10 @@ describe("createDagWorkflow — agent tool approvals", () => {
       clock,
     });
 
+    // The run parks on the node's child, and wakes at the node's deadline.
+    const step = (await run.storage.loadWorkflow("agent-approval-timeout"))?.steps["execute-dag"];
+    expect(step?.signalTimeoutAt?.getTime()).toBe(60_000);
+
     clock.advance(60_000);
     const result = await run.runner.run({
       workflow: run.workflow,
@@ -796,6 +910,75 @@ describe("createDagWorkflow — agent tool approvals", () => {
     });
 
     expect(result.errors.n1).toMatch(/^node_timeout/);
+    const child = await run.storage.loadWorkflow("agent-approval-timeout.node-n1");
+    expect(child !== null && isCancelledRun(child)).toBe(true);
+  });
+
+  it("lists every approval of a run waiting on several, and arms the earliest timeout", async () => {
+    const dag: AgenticDagRecipe = {
+      id: "two-gates",
+      version: "v1",
+      nodes: [
+        { id: "g1", kind: "approval", inputs: {} },
+        { id: "g2", kind: "approval", inputs: {}, timeoutMs: 60_000 },
+      ],
+      edges: [],
+      entry: ["g1", "g2"],
+      terminals: ["g1", "g2"],
+    };
+    const clock = FakeWallClock.create(0);
+    const run = await suspendedRun({ dag, workflowId: "two-gates", clock });
+
+    const listed = (await listPendingSignals(run.storage))
+      .filter((signal) => signal.workflowId === "two-gates")
+      .map((signal) => signal.signalName)
+      .sort();
+    expect(listed).toEqual(["approve:g1", "approve:g2"]);
+    const step = (await run.storage.loadWorkflow("two-gates"))?.steps["execute-dag"];
+    expect(step?.signalName).toBe("approve:g2");
+    expect(step?.signalTimeoutAt?.getTime()).toBe(60_000);
+  });
+
+  it("arms a retry backoff that waits next to a pending gate", async () => {
+    let calls = 0;
+    const dag: AgenticDagRecipe = {
+      id: "gate-and-backoff",
+      version: "v1",
+      nodes: [
+        {
+          id: "n1",
+          kind: "agent",
+          agentId: "flaky",
+          inputs: {},
+          retry: { maxAttempts: 2, backoffMs: 5_000 },
+        },
+        { id: "gate", kind: "approval", inputs: {} },
+      ],
+      edges: [],
+      entry: ["n1", "gate"],
+      terminals: ["n1", "gate"],
+    };
+    const clock = FakeWallClock.create(0);
+    const run = await suspendedRun({
+      dag,
+      workflowId: "gate-and-backoff",
+      clock,
+      resolver: makeResolver({
+        flaky: invokeAgent(async () => {
+          calls++;
+          if (calls === 1) throw new Error("provider 503");
+          return textOnly("ok");
+        }),
+      }),
+    });
+
+    const step = (await run.storage.loadWorkflow("gate-and-backoff"))?.steps["execute-dag"];
+    expect(step?.status).toBe("sleeping");
+    expect(step?.wakeAt?.getTime()).toBe(5_000);
+    expect(step?.waits?.map((wait) => wait.signalName ?? wait.status)).toEqual([
+      "approve:gate",
+      "sleeping",
+    ]);
   });
 
   it("does not retry a failed turn after its approval was rejected", async () => {

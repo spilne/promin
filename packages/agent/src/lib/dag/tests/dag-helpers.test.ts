@@ -58,3 +58,11 @@ describe("DAG routing helpers", () => {
     ).toEqual({ fromB: null });
   });
 });
+
+describe("pickPath — own properties", () => {
+  it("never reads an inherited member", () => {
+    expect(pickPath({}, "constructor")).toBeUndefined();
+    expect(pickPath({ a: {} }, "a.toString")).toBeUndefined();
+    expect(pickPath({ constructor: "mine" }, "constructor")).toBe("mine");
+  });
+});

@@ -408,6 +408,55 @@ describe("createDagWorkflow — sub-DAG nodes", () => {
     expect(result.errors.sub).toMatch(/too_many_child_runs/);
   });
 
+  it("lets a wide sub-DAG fan-out with retries start every child's agents", async () => {
+    const child: AgenticDagRecipe = {
+      id: "three-agents",
+      version: "v1",
+      nodes: [
+        { id: "a", kind: "agent", agentId: "worker", inputs: {} },
+        { id: "b", kind: "agent", agentId: "worker", inputs: {} },
+        { id: "c", kind: "agent", agentId: "worker", inputs: {} },
+      ],
+      edges: [],
+      entry: ["a", "b", "c"],
+      terminals: ["a", "b", "c"],
+    };
+    const dag: AgenticDagRecipe = {
+      id: "wide-fan",
+      version: "v1",
+      nodes: [
+        {
+          id: "sub",
+          kind: "dag",
+          dagId: child.id,
+          version: child.version,
+          inputs: {},
+          forEach: {
+            items: { kind: "initial", path: "items" },
+            as: "item",
+            maxItems: 100,
+            concurrency: 16,
+          },
+          retry: { maxAttempts: 3 },
+        },
+      ],
+      edges: [],
+      entry: ["sub"],
+      terminals: ["sub"],
+    };
+
+    const { result } = await runDag({
+      dag,
+      extraDags: [child],
+      resolver: makeResolver({ worker: echo }),
+      initialInput: { items: Array.from({ length: 100 }, (_, i) => i) },
+    });
+
+    expect(result.errors).toEqual({});
+    expect(result.ok).toBe(true);
+    expect(result.childRuns).toBe(400);
+  });
+
   it("supports forEach over a sub-DAG", async () => {
     const parent = parentDag({
       id: "foreach-parent",

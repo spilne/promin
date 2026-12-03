@@ -3,6 +3,9 @@ import type { BudgetUsage, TurnBudget } from "../../budget/budget.ts";
 import type { CreateDagWorkflowConfig, DurableDagInput } from "../durable-executor.ts";
 import type { DagNode } from "../types.ts";
 
+/** Maximum child workflows a root DAG run and all descendants may start. */
+export const MAX_CHILD_RUNS = 500;
+
 /** What every runner needs from the DAG run it belongs to. */
 export interface NodeRunEnv {
   readonly ctx: JournaledContext<DurableDagInput, unknown>;
@@ -11,24 +14,33 @@ export interface NodeRunEnv {
   readonly clock: WallClock;
   /** Aborts when the run aborts. */
   readonly runSignal: AbortSignal;
+  /**
+   * Child runs started by this run and not settled yet. A child that parks
+   * stays here; the run cancels what is left when it ends without them.
+   */
+  readonly openChildren: Set<string>;
+}
+
+interface OutcomeBase {
+  readonly spend: BudgetUsage;
+  readonly childRuns?: number;
+  readonly attempts?: number;
 }
 
 export type AttemptOutcome =
-  | {
-      readonly ok: true;
-      readonly output: unknown;
-      readonly spend: BudgetUsage;
-      readonly childRuns?: number;
-      readonly attempts?: number;
-    }
-  | {
+  | (OutcomeBase & { readonly ok: true; readonly output: unknown })
+  | (OutcomeBase & {
       readonly ok: false;
       readonly error: string;
       readonly retryable: boolean;
-      readonly spend: BudgetUsage;
-      readonly childRuns?: number;
-      readonly attempts?: number;
-    };
+      /** The attempt was stopped by an abort (the run's, or a sibling item's), not by its own failure. */
+      readonly cancelled?: boolean;
+      /**
+       * The child failed without reporting what it spent. A retry is not
+       * charged for it; the node's final failure is charged its whole share.
+       */
+      readonly spendUnknown?: boolean;
+    });
 
 export interface AttemptParams<N extends DagNode = DagNode> {
   readonly node: N;
@@ -37,10 +49,17 @@ export interface AttemptParams<N extends DagNode = DagNode> {
   readonly key: string;
   readonly budget?: TurnBudget;
   readonly signal: AbortSignal;
-  /** Allow this attempt to create its child workflow. */
-  readonly claimChildRun?: () => Generator<ActivityYield, boolean, any>;
-  /** Descendant-run allowance handed to a sub-DAG child. */
-  readonly childRunsAllowed?: number;
+  /** Wake the run by this time while the attempt's child is parked (its deadline). */
+  readonly wakeBy?: Date;
+  /** Allow this attempt to create its child workflow; a sub-DAG child also gets its allowance. */
+  readonly claimChildRun?: () => Generator<ActivityYield, ChildRunClaim, any>;
+}
+
+/** Whether an attempt may start its child run, and what the child may start in turn. */
+export interface ChildRunClaim {
+  readonly allowed: boolean;
+  /** Descendant runs a sub-DAG child may start. */
+  readonly grant: number;
 }
 
 export type RunAttempt<N extends DagNode> = (
@@ -56,4 +75,9 @@ export function nodeKey(nodeId: string): string {
 /** The child run id for one node attempt. */
 export function childRunId(params: { readonly runId: string; readonly key: string }): string {
   return `${params.runId}.${params.key}`;
+}
+
+/** The error of an attempt refused a child run. */
+export function childRunsExhausted(): string {
+  return `too_many_child_runs: this run's child-run allowance is used up (a root DAG run and its sub-graphs may start ${MAX_CHILD_RUNS})`;
 }

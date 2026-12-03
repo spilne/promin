@@ -41,7 +41,7 @@ export function compileOutputSchema(schema: unknown): z.ZodType {
     throw new OutputSchemaError(`schema exceeds ${MAX_OUTPUT_SCHEMA_BYTES} bytes`);
   }
 
-  assertTypeKeywords(schema, "$", new Set<object>());
+  assertSchemaKeywords({ schema, path: "$", seen: new Set<object>() });
   try {
     return z.fromJSONSchema(schema as JSONSchema.JSONSchema);
   } catch (error) {
@@ -68,35 +68,95 @@ export function schemaInstruction(schema: Record<string, unknown>): string {
   );
 }
 
-function assertTypeKeywords(value: unknown, path: string, seen: Set<object>): void {
-  if (value === null || typeof value !== "object") return;
-  if (seen.has(value)) {
-    throw new OutputSchemaError(`schema contains a cycle at ${path}`);
-  }
-  seen.add(value);
+/** Keywords whose value is a map of subschemas. */
+const SCHEMA_MAP_KEYWORDS = ["properties", "$defs", "definitions", "dependentSchemas"] as const;
+/** Keywords whose value is one subschema. */
+const SCHEMA_KEYWORDS = [
+  "additionalProperties",
+  "additionalItems",
+  "contains",
+  "not",
+  "if",
+  "then",
+  "else",
+  "propertyNames",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+] as const;
+/** Keywords whose value is a list of subschemas. */
+const SCHEMA_LIST_KEYWORDS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
+/**
+ * Keywords validated with a regular expression built from the schema.
+ * JavaScript regexes backtrack, so a recipe could make validating model
+ * output take seconds to hours (`^(a+)+$`); they are refused.
+ */
+const REGEX_KEYWORDS = ["pattern", "patternProperties"] as const;
 
-  if (Array.isArray(value)) {
-    for (const [index, item] of value.entries()) {
-      assertTypeKeywords(item, `${path}[${index}]`, seen);
+/**
+ * Check every schema position of `schema`: `type` keywords name JSON
+ * Schema types, and no regex-backed keyword appears. Walks keyword
+ * positions only, so property names and data (`default`, `const`, `enum`,
+ * `examples`) are never read as keywords.
+ */
+function assertSchemaKeywords(params: {
+  readonly schema: unknown;
+  readonly path: string;
+  readonly seen: Set<object>;
+}): void {
+  const { schema, path, seen } = params;
+  if (typeof schema === "boolean") return;
+  if (!isPlainObject(schema)) {
+    throw new OutputSchemaError(`${path} must be a schema object or boolean`);
+  }
+  if (seen.has(schema)) throw new OutputSchemaError(`schema contains a cycle at ${path}`);
+  seen.add(schema);
+
+  if ("type" in schema) assertTypeKeyword({ value: schema.type, path: `${path}.type` });
+  for (const keyword of REGEX_KEYWORDS) {
+    if (keyword in schema) {
+      throw new OutputSchemaError(`${path}.${keyword} is not supported (regular expressions)`);
     }
-    seen.delete(value);
-    return;
   }
-
-  for (const [key, child] of Object.entries(value)) {
-    if (key === "type") assertTypeKeyword(child, `${path}.type`);
-    assertTypeKeywords(child, `${path}.${key}`, seen);
+  const visit = (child: unknown, childPath: string): void =>
+    assertSchemaKeywords({ schema: child, path: childPath, seen });
+  for (const keyword of SCHEMA_MAP_KEYWORDS) {
+    const map = schema[keyword];
+    if (map === undefined) continue;
+    if (!isPlainObject(map)) throw new OutputSchemaError(`${path}.${keyword} must be an object`);
+    for (const [name, child] of Object.entries(map)) visit(child, `${path}.${keyword}.${name}`);
   }
-  seen.delete(value);
+  for (const keyword of SCHEMA_KEYWORDS) {
+    if (schema[keyword] !== undefined) visit(schema[keyword], `${path}.${keyword}`);
+  }
+  for (const keyword of SCHEMA_LIST_KEYWORDS) {
+    const list = schema[keyword];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) throw new OutputSchemaError(`${path}.${keyword} must be an array`);
+    list.forEach((child, index) => visit(child, `${path}.${keyword}[${index}]`));
+  }
+  if (Array.isArray(schema.items)) {
+    schema.items.forEach((child, index) => visit(child, `${path}.items[${index}]`));
+  } else if (schema.items !== undefined) {
+    visit(schema.items, `${path}.items`);
+  }
+  if (schema.required !== undefined) {
+    if (
+      !Array.isArray(schema.required) ||
+      schema.required.some((name) => typeof name !== "string")
+    ) {
+      throw new OutputSchemaError(`${path}.required must be an array of property names`);
+    }
+  }
+  seen.delete(schema);
 }
 
-function assertTypeKeyword(value: unknown, path: string): void {
-  const types = Array.isArray(value) ? value : [value];
+function assertTypeKeyword(params: { readonly value: unknown; readonly path: string }): void {
+  const types = Array.isArray(params.value) ? params.value : [params.value];
   if (
     types.length === 0 ||
     types.some((type) => typeof type !== "string" || !JSON_SCHEMA_TYPES.has(type))
   ) {
-    throw new OutputSchemaError(`${path} contains an unknown JSON Schema type`);
+    throw new OutputSchemaError(`${params.path} contains an unknown JSON Schema type`);
   }
 }
 

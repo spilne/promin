@@ -346,10 +346,16 @@ export interface JournaledContext<Input, Prev> {
    * Nesting is supported: a branch can itself be `ctx.parallel([...])`.
    * `ctx.sleep`, `ctx.signal` and `ctx.child` inside a branch take their
    * journal slot from the branch, so a slot depends only on the branch's
-   * own control flow, never on how fast sibling branches complete. A
-   * branch that suspends rejects the whole parallel with
-   * `WorkflowSuspendedError`; the step resumes from the journal later.
-   * See `journal-format.ts` for the branch-path grammar.
+   * own control flow, never on how fast sibling branches complete.
+   *
+   * A branch that parks (on a sleep, signal, event or suspended child) does
+   * not stop its siblings: the parallel waits until every other branch has
+   * completed, failed or parked, then rejects with `WorkflowSuspendedError`
+   * and parks the step on all its branches' waits at once. The step row
+   * keeps the wait with the earliest deadline in its own fields and lists
+   * every wait in `waits`, so the step wakes at the first deadline or on
+   * any of its signals, and resumes from the journal. See
+   * `journal-format.ts` for the branch-path grammar.
    *
    * ```ts
    * const [user, perms] = yield* ctx.parallel([
@@ -358,9 +364,9 @@ export interface JournaledContext<Input, Prev> {
    * ]);
    * ```
    *
-   * Failure today uses Promise.all semantics: the first branch failure
-   * rejects the whole parallel; still-running branches complete in the
-   * background. Structured cancellation is planned as a follow-up.
+   * A branch failure rejects the whole parallel at once; still-running
+   * branches complete in the background. Structured cancellation is planned
+   * as a follow-up.
    */
   parallel<T>(
     branches: ReadonlyArray<Generator<ActivityYield, T, T>>,
@@ -402,13 +408,23 @@ export interface JournaledContext<Input, Prev> {
    * other error is transient — not journaled — and the step parks on the
    * child, to load it again `CHILD_LOAD_RETRY_MS` later.
    *
+   * `wakeBy` bounds how long a parked parent waits: the step wakes at the
+   * child's own wake time, the child's end, or `wakeBy`, whichever comes
+   * first. Waking does not end the child; the next run of the parent calls
+   * `ctx.child` again, so a deadline is enforced by the caller (a lazy
+   * child's `load` throwing `ChildWorkflowGoneError` cancels it).
+   *
    * Requires the runner to supply a `runChild` callback to `runJournaledStep`.
    * Throws a clear error if invoked without one (e.g. in a unit test that
    * drives `runJournaledStep` directly without the callback).
    */
   child<Output>(
     workflow: Workflow<unknown, Output> | LazyChildWorkflow<Output>,
-    options?: { readonly input?: unknown; readonly workflowId?: string },
+    options?: {
+      readonly input?: unknown;
+      readonly workflowId?: string;
+      readonly wakeBy?: Date;
+    },
   ): Generator<ActivityYield, Output, Output>;
 
   /**

@@ -75,7 +75,7 @@ describe("checkAnswers", () => {
 
 describe("scriptedDecisionProvider", () => {
   it("records requests and returns checked scripted answers", async () => {
-    const provider = scriptedDecisionProvider(() => good, { model: "scripted-v2" });
+    const provider = scriptedDecisionProvider({ answer: () => good, model: "scripted-v2" });
     const request = { state: { ticket: "charged twice" }, questions };
 
     await expect(provider.decide(request)).resolves.toEqual({

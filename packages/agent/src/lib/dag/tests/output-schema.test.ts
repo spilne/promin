@@ -44,3 +44,46 @@ describe("output schema", () => {
     );
   });
 });
+
+describe("compileOutputSchema — keyword positions", () => {
+  it("accepts a property named type and data that looks like a type keyword", () => {
+    const validator = compileOutputSchema({
+      type: "object",
+      properties: {
+        type: { type: "string", enum: ["bug", "feature"] },
+        shape: { type: "object", default: { type: "circle" } },
+      },
+      required: ["type"],
+    });
+
+    expect(validator.safeParse({ type: "bug" }).success).toBe(true);
+    expect(validator.safeParse({ type: "other" }).success).toBe(false);
+  });
+
+  it("still checks type keywords inside nested schemas", () => {
+    expect(() =>
+      compileOutputSchema({
+        type: "object",
+        properties: { items: { type: "array", items: { type: "date" } } },
+      }),
+    ).toThrow("$.properties.items.items.type contains an unknown JSON Schema type");
+  });
+
+  it("refuses regex-backed keywords, which could stall validation of model output", () => {
+    expect(() =>
+      compileOutputSchema({
+        type: "object",
+        properties: { s: { type: "string", pattern: "^(a+)+$" } },
+      }),
+    ).toThrow("$.properties.s.pattern is not supported");
+    expect(() =>
+      compileOutputSchema({ type: "object", patternProperties: { "^x": { type: "string" } } }),
+    ).toThrow("$.patternProperties is not supported");
+  });
+
+  it("refuses a required list that is not property names", () => {
+    expect(() => compileOutputSchema({ type: "object", required: "a" })).toThrow(
+      "$.required must be an array of property names",
+    );
+  });
+});

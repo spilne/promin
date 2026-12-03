@@ -181,9 +181,9 @@ describe("sub-agent approvals — judged by the root turn", () => {
   });
 
   it("finishes two parallel sub-agent approvals decided back to back", async () => {
-    // Child A, once approved, holds its final answer: the first resume
-    // returns while A's run is still going, and the second resume reaches
-    // the root before A has ended.
+    // Child A, once approved, holds its final answer. The root does not park
+    // while A is still running: the first resume returns only once A has
+    // ended and the root waits on B alone, so A's end is never lost.
     const gate = deferred();
     let holding = false;
     const h = setup({
@@ -201,23 +201,18 @@ describe("sub-agent approvals — judged by the root turn", () => {
     const rows = await thread.pendingApprovals!();
     expect(rows).toHaveLength(2);
 
-    await expect(thread.resume!(rows[0]!.toolCallId, { approved: true })).rejects.toThrow(
-      /waiting/,
-    );
+    let firstSettled = false;
+    const first = thread.resume!(rows[0]!.toolCallId, { approved: true }).finally(() => {
+      firstSettled = true;
+    });
+    for (let i = 0; i < 1_000 && !holding; i++) await new Promise((r) => setTimeout(r, 0));
     expect(holding).toBe(true);
-    const second = thread.resume!(rows[1]!.toolCallId, { approved: false, reason: "no" });
-    // Let A finish once the second resume has parked the root on it.
-    const root = rows[0]!.workflowId.split(".")[0]!;
-    for (let i = 0; i < 1_000; i++) {
-      const wf = await h.storage.loadWorkflow(root);
-      const parked = Object.values(wf?.steps ?? {}).some((s) =>
-        s.signalName?.includes(rows[0]!.workflowId),
-      );
-      if (parked && wf?.status === "suspended") break;
-      await new Promise((r) => setTimeout(r, 0));
-    }
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(firstSettled).toBe(false);
+
     gate.resolve();
-    const out = await second;
+    await expect(first).rejects.toThrow(/waiting/);
+    const out = await thread.resume!(rows[1]!.toolCallId, { approved: false, reason: "no" });
 
     expect(await out.text).toBe("lead: helper: ran A | helper: Rejected: no");
     expect(await thread.pendingApprovals!()).toEqual([]);

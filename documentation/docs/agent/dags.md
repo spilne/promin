@@ -19,6 +19,10 @@ Every node has a required `kind`:
   agent child.
 - `transform` applies deterministic operations such as `pick`, `compact`, `filter`, `sort` and
   `take` without an LLM call.
+- `approval` waits for a human decision.
+
+Node ids are letters, digits, `_` and `-`; names an object inherits, such as `constructor`, are
+reserved. A recipe has 1 to 200 nodes and at most 1,000 edges.
 
 Each node maps named `inputs` from the run's `initialInput`, an upstream node's output, or a literal.
 Edges define ordering and routing; `entry` and `terminals` name the graph boundaries.
@@ -36,8 +40,10 @@ dot-separated `path` from the value it evaluates.
 ## Typed output
 
 An agent node's `output.schema` is a JSON Schema with an object root. The recipe is rejected if the
-schema is unusable. At runtime the agent must return a matching structured object; that validated
-object becomes the node output and can be addressed safely by downstream inputs.
+schema is unusable. Regex-backed keywords (`pattern`, `patternProperties`) are not supported: a
+backtracking pattern could stall validation of model output. At runtime the agent must return a
+matching structured object; that validated object becomes the node output and can be addressed
+safely by downstream inputs.
 
 ## Decisions
 
@@ -229,8 +235,9 @@ repeat: {
 }
 ```
 
-Exhausting the iteration or budget limit normally produces `repeat_exhausted`. With
-`onExhausted: "continue"`, the last completed output is used instead.
+Exhausting the iteration limit, or the budget after the first iteration, normally produces
+`repeat_exhausted`. With `onExhausted: "continue"`, the last completed output is used instead. A
+node with no budget left for its first iteration fails with `budget_exceeded`.
 
 ## Timeouts and retries
 
@@ -250,13 +257,18 @@ already applies its own transient retry policy.
 ```
 
 A timeout is measured separately for every plain, fan-out, or repeat attempt. Its start is
-journaled, so recovery does not grant a fresh deadline. Timing out cancels the child and reports
-`node_timeout`. The allowed range is 1 second through 24 hours.
+journaled, so recovery does not grant a fresh deadline, and whether it fired is journaled, so an
+attempt that finished in time stays finished however late the run resumes. A run parked on a
+node's child (an agent waiting on a tool approval) wakes at the node's deadline. Timing out cancels
+the child and reports `node_timeout`, for decision nodes too. The allowed range is 1 second through
+24 hours.
 
 Retries use a distinct durable child run for every attempt. They apply to child failures, timeouts,
 and output-schema mismatches, but not to missing or disabled agents, exhausted budgets, child-run
-limits, unrelated cancellation, or rejected approvals. Later attempts receive the node budget
-minus all earlier spend. `maxAttempts` is 2 through 5, and `backoffMs` is a durable wait between 0
+limits, unrelated cancellation, or rejected approvals, for typed and untyped nodes alike. Later
+attempts receive the node budget minus all earlier spend. A child that crashed without reporting
+its spend is not charged while a retry remains; a node whose last attempt crashed is charged its
+whole share. `maxAttempts` is 2 through 5, and `backoffMs` is a durable wait between 0
 and 60 seconds. With `forEach` or `repeat`, each item or iteration owns its retry sequence.
 
 ## Approvals
@@ -265,7 +277,17 @@ An `approval` node pauses the graph for a human decision without consuming an ag
 Its resolved inputs and optional prompt appear in the signals inbox as `approve:<node-id>`. The node
 outputs `{ approved, reason?, decidedBy?, timedOut }`, which downstream edge conditions can route
 on. Approval timeouts range from one minute to 30 days and reject by default; set
-`onTimeout: "fail"` to fail the node instead.
+`onTimeout: "fail"` to fail the node instead (`onTimeout` needs `timeoutMs`). The decision records
+the authenticated caller who made it as `decidedBy`.
+
+While an approval waits, the rest of the graph keeps running: independent nodes, and nodes
+downstream of them, run to completion before the run parks. A run with several pending approvals
+lists each in the inbox and wakes at the earliest of their deadlines. If another node fails with
+`onError: "abort"` while an approval waits, the run ends instead of parking, and the pending
+approval is cancelled, so a late decision cannot release downstream work.
+
+A rejected or timed-out approval is still an output. An edge from an approval node without a
+`condition` runs its target either way; route on `approved` to gate it.
 
 ```ts
 {
@@ -279,9 +301,10 @@ on. Approval timeouts range from one minute to 30 days and reject by default; se
 
 Agent nodes still refuse approval-gated tools by default. Set `approvals: "wait"` when the agent's
 turn should suspend instead. That approval is listed under the agent node's child run, such as
-`<dag-run>.node-writer`, and is decided from the same signals inbox. Approval wait time counts
-toward the node's duration and `timeoutMs`; fan-out items and sub-graphs remain durably parked while
-they wait.
+`<dag-run>.node-writer`, and is decided from the same signals inbox; delivering it resumes the DAG
+run, which re-attaches to the child. Approval wait time counts toward the node's duration and
+`timeoutMs`. A fan-out item that waits keeps its concurrency slot while the other slots keep
+starting queued items; the run parks once every slot is waiting.
 
 ## Sub-graphs
 
@@ -300,7 +323,9 @@ same scope and shared budget. Sub-graphs can use `forEach` and `repeat` just lik
 ```
 
 Nesting is limited to four levels. Ancestor cycles, missing or disabled graphs, and runs beyond the
-global 500-child ceiling fail before the child starts. The run route also checks every reachable
+global 500-child ceiling fail before the child starts. The ceiling is shared as children start:
+every child still to start has an equal part of what is free, and a sub-graph keeps the rest of
+its part for its own children and returns what it did not use. The run route also checks every reachable
 agent's enabled state and scope authorization, and every reachable decision model, before starting
 the root graph.
 

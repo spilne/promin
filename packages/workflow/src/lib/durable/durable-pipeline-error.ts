@@ -1,3 +1,4 @@
+import type { StepWait } from "./step-waits.ts";
 import { TaggedError } from "@spilne/perfect-core";
 
 /**
@@ -135,6 +136,11 @@ export class WorkflowSuspendedError extends TaggedError("WorkflowSuspendedError"
   /** The awaited event, for `reason: "event"`. */
   readonly eventName?: string;
   readonly eventKey?: string;
+  /**
+   * What the step is parked on. Set by journaled suspends; a `ctx.parallel`
+   * collects its branches' waits from here to write the step row once.
+   */
+  readonly waits?: ReadonlyArray<StepWait>;
   readonly message: string;
 }>() {}
 

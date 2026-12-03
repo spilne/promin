@@ -14,7 +14,7 @@ import { createDagWorkflow, dagNodeRunId } from "../durable-executor.ts";
 import { createRegistryAgentResolver } from "../registry-agent-resolver.ts";
 import { InMemoryDagRegistry } from "../../versioned-registry/in-memory-registries.ts";
 import type { AgenticDagRecipe } from "../types.ts";
-import { SCOPE } from "./dag-test-kit.ts";
+import { SCOPE, localAgents, runDag } from "./dag-test-kit.ts";
 
 const diamond: AgenticDagRecipe = {
   id: "diamond-budget",
@@ -181,5 +181,48 @@ describe("createDagWorkflow — run budget", () => {
     expect(result.ok).toBe(false);
     expect(result.errors.n1).toContain("budget_exceeded");
     expect(llm.calls).toHaveLength(0);
+  });
+
+  it("never grants nodes starting together more than the run budget", async () => {
+    const llm = reactiveLLM(() => ({ content: "ok", finishReason: "stop" }));
+    const agents = await localAgents({ llms: { worker: llm } });
+    const dag: AgenticDagRecipe = {
+      id: "together-budget",
+      version: "v1",
+      nodes: [
+        {
+          id: "fan",
+          kind: "agent",
+          agentId: "worker",
+          inputs: {},
+          forEach: { items: { kind: "initial", path: "items" }, as: "item", maxItems: 10 },
+        },
+        { id: "solo", kind: "agent", agentId: "worker", inputs: {} },
+      ],
+      edges: [],
+      entry: ["fan", "solo"],
+      terminals: ["fan", "solo"],
+    };
+
+    const { storage } = await runDag({
+      dag,
+      resolver: agents.boot().resolver,
+      storage: agents.storage,
+      initialInput: { items: Array.from({ length: 10 }, (_, i) => i) },
+      budget: { maxLlmCalls: 12 },
+      workflowId: "together-budget",
+    });
+
+    const journal = await storage.loadJournal({
+      workflowId: "together-budget",
+      stepName: "execute-dag",
+    });
+    const shares = journal
+      .filter((entry) => entry.activityName.endsWith("-start"))
+      .map((entry) => {
+        const exit = entry.exit as { value?: { budget?: { maxLlmCalls?: number } | null } };
+        return exit.value?.budget?.maxLlmCalls ?? 0;
+      });
+    expect(shares.reduce((sum, share) => sum + share, 0)).toBeLessThanOrEqual(12);
   });
 });

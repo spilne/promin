@@ -6,6 +6,7 @@
 import { APPROVAL_NAME_PREFIX } from "../signals/define-signal.ts";
 import { childOfEndedSignal } from "./child-wake.ts";
 import { eventOfWakeSignal } from "./wait-for-event.ts";
+import type { StepWait } from "./step-waits.ts";
 import type { StepState, StoredStepProgress, WorkflowState } from "./workflow-state.ts";
 
 /**
@@ -80,40 +81,55 @@ export function deriveWaitingOn(state: WorkflowState): WorkflowWait[] {
     if (step === undefined) continue;
     const since = step.startedAt ?? state.updatedAt;
     const common = { stepName: step.stepName, since, attempt: step.attempt };
-    if (step.status === "sleeping") {
-      waits.push({
-        kind: "sleep",
-        ...common,
-        ...(step.wakeAt && { until: step.wakeAt }),
-      });
-    } else if (step.status === "waiting_for_signal") {
-      const signalName = step.signalName;
-      const until = step.signalTimeoutAt && { until: step.signalTimeoutAt };
-      const childWorkflowId = signalName === undefined ? undefined : childOfEndedSignal(signalName);
-      const event = signalName === undefined ? undefined : eventOfWakeSignal(signalName);
-      if (event !== undefined) {
-        waits.push({
-          kind: "event",
-          ...common,
-          eventName: event.name,
-          ...(event.key !== undefined && { eventKey: event.key }),
-          ...until,
-        });
-      } else if (childWorkflowId !== undefined) {
-        waits.push({ kind: "child", ...common, childWorkflowId, ...until });
-      } else if (signalName?.startsWith(APPROVAL_NAME_PREFIX)) {
-        waits.push({ kind: "approval", ...common, signalName, ...until });
-      } else {
-        waits.push({
-          kind: "signal",
-          ...common,
-          ...(signalName !== undefined && { signalName }),
-          ...until,
-        });
-      }
-    }
+    if (step.status !== "sleeping" && step.status !== "waiting_for_signal") continue;
+    const parked: ReadonlyArray<StepWait> =
+      step.waits !== undefined && step.waits.length > 0
+        ? step.waits
+        : [
+            {
+              status: step.status,
+              ...(step.wakeAt && { wakeAt: step.wakeAt }),
+              ...(step.signalName !== undefined && { signalName: step.signalName }),
+              ...(step.signalTimeoutAt && { signalTimeoutAt: step.signalTimeoutAt }),
+            },
+          ];
+    for (const wait of parked) waits.push(waitOf({ wait, common }));
   }
   return sortWaits(waits);
+}
+
+/** The `WorkflowWait` of one wait of a parked step. */
+function waitOf(params: {
+  readonly wait: StepWait;
+  readonly common: { readonly stepName: string; readonly since: Date; readonly attempt: number };
+}): WorkflowWait {
+  const { wait, common } = params;
+  if (wait.status === "sleeping") {
+    return { kind: "sleep", ...common, ...(wait.wakeAt && { until: wait.wakeAt }) };
+  }
+  const signalName = wait.signalName;
+  const until = wait.signalTimeoutAt && { until: wait.signalTimeoutAt };
+  const childWorkflowId = signalName === undefined ? undefined : childOfEndedSignal(signalName);
+  const event = signalName === undefined ? undefined : eventOfWakeSignal(signalName);
+  if (event !== undefined) {
+    return {
+      kind: "event",
+      ...common,
+      eventName: event.name,
+      ...(event.key !== undefined && { eventKey: event.key }),
+      ...until,
+    };
+  }
+  if (childWorkflowId !== undefined) return { kind: "child", ...common, childWorkflowId, ...until };
+  if (signalName?.startsWith(APPROVAL_NAME_PREFIX)) {
+    return { kind: "approval", ...common, signalName, ...until };
+  }
+  return {
+    kind: "signal",
+    ...common,
+    ...(signalName !== undefined && { signalName }),
+    ...until,
+  };
 }
 
 /**

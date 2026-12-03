@@ -46,7 +46,7 @@ export function makeChild(env: JournaledCtxEnv): JournaledContext<unknown, unkno
   async function suspendForChild(params: {
     childWorkflowId: string;
     childError: unknown;
-    retryAt?: Date;
+    retryAt?: Date | undefined;
     detail?: string;
   }): Promise<WorkflowSuspendedError> {
     const { childWorkflowId, childError } = params;
@@ -73,8 +73,12 @@ export function makeChild(env: JournaledCtxEnv): JournaledContext<unknown, unkno
 
   return function* child<Output>(
     workflow: Workflow<unknown, Output> | LazyChildWorkflow<Output>,
-    options?: { readonly input?: unknown; readonly workflowId?: string },
+    options?: { readonly input?: unknown; readonly workflowId?: string; readonly wakeBy?: Date },
   ): Generator<ActivityYield, Output, Output> {
+    const wakeBy = options?.wakeBy;
+    /** The earlier of `at` and the caller's `wakeBy`. */
+    const wakeNoLaterThan = (at?: Date): Date | undefined =>
+      wakeBy === undefined || (at !== undefined && at.getTime() < wakeBy.getTime()) ? at : wakeBy;
     const slot = cursor.allocateSlot();
     const { activityIndex, branchPath } = slot;
     // Inside a parallel branch the default id also carries the branch path
@@ -164,7 +168,7 @@ export function makeChild(env: JournaledCtxEnv): JournaledContext<unknown, unkno
             throw await suspendForChild({
               childWorkflowId,
               childError: { reason: "sleep" },
-              retryAt: new Date(clock.currentTimeMs() + CHILD_LOAD_RETRY_MS),
+              retryAt: wakeNoLaterThan(new Date(clock.currentTimeMs() + CHILD_LOAD_RETRY_MS)),
               detail: `its definition could not be loaded (${describe(err.cause)}); retrying`,
             });
           }
@@ -173,13 +177,21 @@ export function makeChild(env: JournaledCtxEnv): JournaledContext<unknown, unkno
             // The child is parked on a sleep or signal: not an outcome. The
             // entry stays pending, so the parent's next run calls runChild
             // again, which resumes the child.
-            throw await suspendForChild({ childWorkflowId, childError: err });
+            throw await suspendForChild({
+              childWorkflowId,
+              childError: err,
+              retryAt: wakeNoLaterThan(),
+            });
           }
           // Another driver holds the child (a wake-up resumed it on its
           // own): park on it like on a suspended child — its end wakes
           // this run. Nothing happened that the journal should remember.
           if (tag === "WorkflowLockError") {
-            throw await suspendForChild({ childWorkflowId, childError: err });
+            throw await suspendForChild({
+              childWorkflowId,
+              childError: err,
+              retryAt: wakeNoLaterThan(),
+            });
           }
           if (tag === "FenceTokenMismatchError") throw err;
         },

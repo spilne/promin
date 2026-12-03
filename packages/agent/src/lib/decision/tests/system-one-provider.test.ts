@@ -3,7 +3,7 @@ import { FakeWallClock } from "@promin/workflow";
 
 import { LLMTimeoutError } from "../../adapters/llm-http.ts";
 import { fakeFetch, hangingResponse, jsonResponse } from "../../adapters/tests/fake-fetch.ts";
-import { decideWithRetry } from "../decide-with-retry.ts";
+import { decideWithRetry, DecisionFailedError } from "../decide-with-retry.ts";
 import { createSystemOneDecisionProvider, type SystemOneOptions } from "../system-one-provider.ts";
 import { DecisionAnswerError, type DecisionProvider, type DecisionRequest } from "../types.ts";
 
@@ -144,6 +144,56 @@ describe("System One decision provider", () => {
     ).rejects.toBeInstanceOf(DecisionAnswerError);
   });
 
+  it("rejects usage that is not a token count instead of spending NaN", async () => {
+    for (const usage of [{}, { prompt_tokens: 42 }, { input_tokens: "42" }, { input_tokens: -1 }]) {
+      const { fetch } = fakeFetch(() => jsonResponse({ ...wireResponse, usage }));
+
+      await expect(
+        createSystemOneDecisionProvider(providerOptions(fetch)).decide(request),
+      ).rejects.toBeInstanceOf(DecisionAnswerError);
+    }
+  });
+
+  it("names a missing answer as an invalid answer", async () => {
+    const { urgency: _omitted, ...answers } = wireResponse.answers;
+    const { fetch } = fakeFetch(() => jsonResponse({ ...wireResponse, answers }));
+
+    const error = await createSystemOneDecisionProvider(providerOptions(fetch))
+      .decide(request)
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(DecisionAnswerError);
+    expect(String(error)).toContain('"urgency"');
+    expect((error as DecisionAnswerError).usage).toEqual({ inputTokens: 42, outputTokens: 0 });
+  });
+
+  it("rejects an answer of the wrong type for its question", async () => {
+    const answers = { ...wireResponse.answers, refund: { type: "score", score: 1 } };
+    const { fetch } = fakeFetch(() => jsonResponse({ ...wireResponse, answers }));
+
+    await expect(
+      createSystemOneDecisionProvider(providerOptions(fetch)).decide(request),
+    ).rejects.toThrow('question "refund": expected a noul answer, got score');
+  });
+
+  it("keeps credentials in the server URL out of error messages", async () => {
+    const { fetch } = fakeFetch(() => {
+      throw new TypeError("fetch failed");
+    });
+
+    const error = await createSystemOneDecisionProvider({
+      baseUrl: "http://user:secret@decisions.example?token=t0ken",
+      model: "tev1",
+      fetch,
+    })
+      .decide(request)
+      .catch((caught: unknown) => caught);
+
+    expect(String(error)).toContain("decisions.example");
+    expect(String(error)).not.toContain("secret");
+    expect(String(error)).not.toContain("t0ken");
+  });
+
   it("times out a server that never answers", async () => {
     const clock = FakeWallClock.create(0);
     const { fetch } = fakeFetch(hangingResponse);
@@ -161,6 +211,12 @@ describe("System One decision provider", () => {
     expect(await pending).toBeInstanceOf(LLMTimeoutError);
   });
 });
+
+/** A valid result for `request`, as System One would map it. */
+async function scriptedAnswer() {
+  const { fetch } = fakeFetch(() => jsonResponse(wireResponse));
+  return createSystemOneDecisionProvider(providerOptions(fetch)).decide(request);
+}
 
 describe("decideWithRetry", () => {
   it("retries a transient failure, then gives up naming the server", async () => {
@@ -225,22 +281,153 @@ describe("decideWithRetry", () => {
       calls += 1;
       throw new TypeError("fetch failed");
     });
-    const provider = createSystemOneDecisionProvider({
+    const inner = createSystemOneDecisionProvider({
       baseUrl: "http://localhost:11434",
       model: "tev1",
       fetch,
       clock,
     });
+    let failures = 0;
+    const provider: DecisionProvider = {
+      async decide(nextRequest) {
+        try {
+          return await inner.decide(nextRequest);
+        } catch (error) {
+          failures += 1;
+          throw error;
+        }
+      },
+    };
     const pending = decideWithRetry({
       provider,
       request: { ...request, signal: abort.signal },
       clock,
     });
 
-    await waitUntil(() => clock.pendingCount() > 0);
+    // Parked in the backoff wait after the first failure.
+    await waitUntil(() => failures === 1 && clock.pendingCount() === 1);
     abort.abort(new Error("cancelled"));
 
     await expect(pending).rejects.toThrow("cancelled");
     expect(calls).toBe(1);
+    expect(clock.pendingCount()).toBe(0);
+  });
+
+  it("makes no call when the request is already aborted", async () => {
+    const clock = FakeWallClock.create(0);
+    const abort = new AbortController();
+    abort.abort(new Error("cancelled"));
+    let calls = 0;
+    const provider: DecisionProvider = {
+      async decide() {
+        calls += 1;
+        throw new Error("unreachable");
+      },
+    };
+
+    await expect(
+      decideWithRetry({ provider, request: { ...request, signal: abort.signal }, clock }),
+    ).rejects.toThrow("cancelled");
+    expect(calls).toBe(0);
+  });
+
+  it("calls once when no retries are allowed", async () => {
+    const clock = FakeWallClock.create(0);
+    let calls = 0;
+    const provider: DecisionProvider = {
+      async decide() {
+        calls += 1;
+        throw new TypeError("fetch failed");
+      },
+    };
+
+    await expect(decideWithRetry({ provider, request, clock, attempts: 0 })).rejects.toThrow(
+      "fetch failed",
+    );
+    expect(calls).toBe(1);
+  });
+
+  it("never retries an invalid answer, whatever its question is named", async () => {
+    const clock = FakeWallClock.create(0);
+    let calls = 0;
+    const provider: DecisionProvider = {
+      async decide() {
+        calls += 1;
+        throw new DecisionAnswerError('Invalid answer for question "quota_ok": is_overloaded');
+      },
+    };
+
+    await expect(decideWithRetry({ provider, request, clock })).rejects.toBeInstanceOf(
+      DecisionFailedError,
+    );
+    expect(calls).toBe(1);
+  });
+
+  it("waits as long as a rate limit's Retry-After asks", async () => {
+    const clock = FakeWallClock.create(0);
+    let calls = 0;
+    const { fetch } = fakeFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ detail: "slow down" }, { status: 429, headers: { "retry-after": "30" } })
+        : jsonResponse(wireResponse);
+    });
+    const inner = createSystemOneDecisionProvider({
+      baseUrl: "http://localhost:11434",
+      model: "tev1",
+      fetch,
+      clock,
+    });
+    let failures = 0;
+    const provider: DecisionProvider = {
+      async decide(nextRequest) {
+        try {
+          return await inner.decide(nextRequest);
+        } catch (error) {
+          failures += 1;
+          throw error;
+        }
+      },
+    };
+    const pending = decideWithRetry({ provider, request, clock });
+
+    await waitUntil(() => failures === 1 && clock.pendingCount() === 1);
+    clock.advance(29_999);
+    expect(calls).toBe(1);
+    clock.advance(1);
+    const result = await pending;
+
+    expect(calls).toBe(2);
+    expect(result.calls).toBe(2);
+  });
+
+  it("reports every call and the tokens rejected answers spent", async () => {
+    const clock = FakeWallClock.create(0);
+    let calls = 0;
+    const provider: DecisionProvider = {
+      async decide() {
+        calls += 1;
+        if (calls === 1) throw new TypeError("fetch failed");
+        return { ...(await scriptedAnswer()), usage: { inputTokens: 10, outputTokens: 2 } };
+      },
+    };
+    const pending = decideWithRetry({ provider, request, clock });
+    await waitUntil(() => calls === 1 && clock.pendingCount() === 1);
+    clock.advance(250);
+    const result = await pending;
+    expect(result.calls).toBe(2);
+    expect(result.usage).toEqual({ inputTokens: 10, outputTokens: 2 });
+
+    const rejecting: DecisionProvider = {
+      async decide() {
+        throw new DecisionAnswerError("bad", { usage: { inputTokens: 1200, outputTokens: 30 } });
+      },
+    };
+    const error = await decideWithRetry({ provider: rejecting, request, clock }).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(DecisionFailedError);
+    expect((error as DecisionFailedError).calls).toBe(1);
+    expect((error as DecisionFailedError).usage).toEqual({ inputTokens: 1200, outputTokens: 30 });
   });
 });

@@ -19,11 +19,20 @@ function arrayValue(params: { op: TransformOp["op"]; value: unknown }): Readonly
   return params.value;
 }
 
+/**
+ * `values` without repeats, first occurrence kept. With `by`, items are
+ * compared by the value at that path; an item without one is kept as it is,
+ * never merged with another item that lacks it.
+ */
 function dedupe(params: { values: ReadonlyArray<unknown>; by?: string }): ReadonlyArray<unknown> {
   const seen = new Set<string>();
   const result: unknown[] = [];
   for (const value of params.values) {
     const key = params.by === undefined ? value : pickPath(value, params.by);
+    if (params.by !== undefined && key === undefined) {
+      result.push(value);
+      continue;
+    }
     const encoded = canonicalJson(key);
     if (seen.has(encoded)) continue;
     seen.add(encoded);
@@ -34,9 +43,11 @@ function dedupe(params: { values: ReadonlyArray<unknown>; by?: string }): Readon
 
 type SortKey = string | number | null;
 
+/** An item's sort key; a missing key (or a `null` item) sorts like `null`, last. */
 function sortKey(params: { value: unknown; path: string }): SortKey {
   const key = pickPath(params.value, params.path);
-  if (key === null || typeof key === "string" || typeof key === "number") return key;
+  if (key === undefined || key === null) return null;
+  if (typeof key === "string" || typeof key === "number") return key;
   throw new Error(`sort key at "${params.path}" must be a string, number, or null`);
 }
 

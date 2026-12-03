@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { conditionDepth, MAX_CONDITION_DEPTH } from "./conditions.ts";
+import { MAX_CONDITION_DEPTH } from "./conditions.ts";
 import { compileOutputSchema, OutputSchemaError } from "./output-schema.ts";
 import type { DecisionQuestion } from "../decision/types.ts";
 import type {
@@ -18,61 +18,80 @@ import type {
 
 export const NODE_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+/** Most nodes and edges one recipe may have. */
+export const MAX_DAG_NODES = 200;
+export const MAX_DAG_EDGES = 1_000;
+
+/** Names an object inherits; a node id may not be one, so no lookup reads an inherited member. */
+const RESERVED_NODE_IDS = new Set(["__proto__", ...Object.getOwnPropertyNames(Object.prototype)]);
+
+const NodeIdSchema = z
+  .string()
+  .regex(NODE_ID_PATTERN)
+  .refine((id) => !RESERVED_NODE_IDS.has(id), { message: "is a reserved name" });
+
+/** A non-empty name: an agent, DAG, version or model id. */
+const NameSchema = z.string().min(1);
+
 const NodeInputSourceSchema: z.ZodType<NodeInputSource> = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("initial"), path: z.string() }).strict(),
   z.object({ kind: z.literal("node"), nodeId: z.string(), path: z.string() }).strict(),
   z.object({ kind: z.literal("literal"), value: z.unknown() }).strict(),
 ]);
 
-const ConditionSchema: z.ZodType<Condition> = z
-  .lazy(() =>
-    z.discriminatedUnion("kind", [
-      z
-        .object({
-          kind: z.literal("equals"),
-          path: z.string(),
-          value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal("in"),
-          path: z.string(),
-          values: z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])),
-        })
-        .strict(),
-      z.object({ kind: z.literal("exists"), path: z.string() }).strict(),
-      z
-        .object({
-          kind: z.literal("compare"),
-          path: z.string(),
-          op: z.enum(["gt", "gte", "lt", "lte"]),
-          value: z.number(),
-        })
-        .strict(),
-      z.object({ kind: z.literal("and"), all: z.array(ConditionSchema) }).strict(),
-      z.object({ kind: z.literal("or"), any: z.array(ConditionSchema) }).strict(),
-      z.object({ kind: z.literal("not"), of: ConditionSchema }).strict(),
-    ]),
-  )
-  .superRefine((condition, ctx) => {
-    if (conditionDepth(condition) > MAX_CONDITION_DEPTH) {
-      ctx.addIssue({
-        code: "custom",
-        message: `condition nesting exceeds ${MAX_CONDITION_DEPTH}`,
-      });
-    }
-  });
+const ConditionSchema: z.ZodType<Condition> = z.lazy(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("equals"),
+        path: z.string(),
+        value: z.union([z.string(), z.number(), z.boolean(), z.null()]),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("in"),
+        path: z.string(),
+        values: z.array(z.union([z.string(), z.number(), z.boolean(), z.null()])),
+      })
+      .strict(),
+    z.object({ kind: z.literal("exists"), path: z.string() }).strict(),
+    z
+      .object({
+        kind: z.literal("compare"),
+        path: z.string(),
+        op: z.enum(["gt", "gte", "lt", "lte"]),
+        value: z.number(),
+      })
+      .strict(),
+    z.object({ kind: z.literal("and"), all: z.array(ConditionSchema).min(1) }).strict(),
+    z.object({ kind: z.literal("or"), any: z.array(ConditionSchema).min(1) }).strict(),
+    z.object({ kind: z.literal("not"), of: ConditionSchema }).strict(),
+  ]),
+);
 
 const ForEachSchema: z.ZodType<ForEach> = z
   .object({
     items: NodeInputSourceSchema,
-    as: z.string(),
+    as: NameSchema,
     maxItems: z.number().int().min(1).max(100),
     concurrency: z.number().int().min(1).max(16).optional(),
     onItemError: z.enum(["null", "fail"]).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((forEach, ctx) => {
+    if (forEach.items.kind !== "literal") return;
+    const items = forEach.items.value;
+    if (!Array.isArray(items)) {
+      ctx.addIssue({ code: "custom", path: ["items"], message: "a literal must be an array" });
+    } else if (items.length > forEach.maxItems) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["items"],
+        message: `a literal has ${items.length} items, more than maxItems ${forEach.maxItems}`,
+      });
+    }
+  });
 
 const RepeatSchema: z.ZodType<Repeat> = z
   .object({
@@ -91,9 +110,9 @@ const RetrySchema: z.ZodType<Retry> = z
 
 const AgentNodeSchema = z
   .object({
-    id: z.string().regex(NODE_ID_PATTERN),
+    id: NodeIdSchema,
     kind: z.literal("agent"),
-    agentId: z.string(),
+    agentId: NameSchema,
     approvals: z.enum(["refuse", "wait"]).optional(),
     inputs: z.record(z.string(), NodeInputSourceSchema),
     output: z
@@ -129,7 +148,7 @@ const TransformOpSchema: z.ZodType<TransformOp> = z.discriminatedUnion("op", [
 
 const TransformNodeSchema = z
   .object({
-    id: z.string().regex(NODE_ID_PATTERN),
+    id: NodeIdSchema,
     kind: z.literal("transform"),
     inputs: z.record(z.string(), NodeInputSourceSchema),
     join: z.enum(["all", "any"]).optional(),
@@ -141,10 +160,10 @@ const TransformNodeSchema = z
 
 const SubDagNodeSchema = z
   .object({
-    id: z.string().regex(NODE_ID_PATTERN),
+    id: NodeIdSchema,
     kind: z.literal("dag"),
-    dagId: z.string(),
-    version: z.string(),
+    dagId: NameSchema,
+    version: NameSchema,
     inputs: z.record(z.string(), NodeInputSourceSchema),
     forEach: ForEachSchema.optional(),
     repeat: RepeatSchema.optional(),
@@ -157,9 +176,9 @@ const SubDagNodeSchema = z
 
 const DecisionModelRefSchema: z.ZodType<DecisionModelRef> = z
   .object({
-    provider: z.string(),
-    id: z.string(),
-    credentialRef: z.string().optional(),
+    provider: NameSchema,
+    id: NameSchema,
+    credentialRef: NameSchema.optional(),
   })
   .strict();
 
@@ -220,7 +239,7 @@ const DecisionQuestionsSchema = z
 
 const DecideNodeSchema = z
   .object({
-    id: z.string().regex(NODE_ID_PATTERN),
+    id: NodeIdSchema,
     kind: z.literal("decide"),
     model: DecisionModelRefSchema,
     questions: DecisionQuestionsSchema,
@@ -233,7 +252,7 @@ const DecideNodeSchema = z
 
 const ApprovalNodeSchema = z
   .object({
-    id: z.string().regex(NODE_ID_PATTERN),
+    id: NodeIdSchema,
     kind: z.literal("approval"),
     prompt: z.string().optional(),
     timeoutMs: z.number().int().min(60_000).max(2_592_000_000).optional(),
@@ -242,7 +261,16 @@ const ApprovalNodeSchema = z
     join: z.enum(["all", "any"]).optional(),
     onError: z.enum(["abort", "skip"]).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((node, ctx) => {
+    if (node.onTimeout !== undefined && node.timeoutMs === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["onTimeout"],
+        message: "onTimeout needs timeoutMs",
+      });
+    }
+  });
 
 const DagNodeSchema: z.ZodType<DagNode> = z.discriminatedUnion("kind", [
   AgentNodeSchema,
@@ -262,8 +290,8 @@ const DagEdgeSchema = z
 
 const RecipeShape = z
   .object({
-    nodes: z.array(DagNodeSchema),
-    edges: z.array(DagEdgeSchema),
+    nodes: z.array(DagNodeSchema).min(1).max(MAX_DAG_NODES),
+    edges: z.array(DagEdgeSchema).max(MAX_DAG_EDGES),
     entry: z.array(z.string()),
     terminals: z.array(z.string()),
     metadata: z
@@ -337,7 +365,68 @@ function issuePath(path: ReadonlyArray<PropertyKey>): string {
   return formatted || "<root>";
 }
 
+/**
+ * Conditions nested deeper than `MAX_CONDITION_DEPTH`, found on the raw
+ * input before it is parsed: a parse of an arbitrarily deep condition costs
+ * far more than the walk, which stops one level past the limit.
+ */
+function conditionNestingIssues(input: unknown): string[] {
+  const issues: string[] = [];
+  const check = (condition: unknown, path: string): void => {
+    if (exceedsDepth({ condition, budget: MAX_CONDITION_DEPTH })) {
+      issues.push(`${path}: condition nesting exceeds ${MAX_CONDITION_DEPTH}`);
+    }
+  };
+  const record = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : []);
+  const recipe = record(input);
+  if (recipe === undefined) return issues;
+  list(recipe.edges).forEach((edge, index) => {
+    const condition = record(edge)?.condition;
+    if (condition !== undefined) check(condition, `edges[${index}].condition`);
+  });
+  list(recipe.nodes).forEach((raw, index) => {
+    const node = record(raw);
+    const until = record(node?.repeat)?.until;
+    if (until !== undefined) check(until, `nodes[${index}].repeat.until`);
+    list(node?.ops).forEach((op, opIndex) => {
+      const where = record(op)?.where;
+      if (where !== undefined) check(where, `nodes[${index}].ops[${opIndex}].where`);
+    });
+  });
+  return issues;
+}
+
+/** Whether `condition` nests deeper than `budget` levels; stops at the first branch that does. */
+function exceedsDepth(params: { readonly condition: unknown; readonly budget: number }): boolean {
+  const stack: Array<{ readonly value: unknown; readonly depth: number }> = [
+    { value: params.condition, depth: 1 },
+  ];
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    if (value === null || typeof value !== "object") continue;
+    if (depth > params.budget) return true;
+    const node = value as Record<string, unknown>;
+    const children =
+      node.kind === "and"
+        ? node.all
+        : node.kind === "or"
+          ? node.any
+          : node.kind === "not"
+            ? [node.of]
+            : [];
+    if (!Array.isArray(children)) continue;
+    for (const child of children) stack.push({ value: child, depth: depth + 1 });
+  }
+  return false;
+}
+
 export function recipeIssues(input: unknown): string[] {
+  const nesting = conditionNestingIssues(input);
+  if (nesting.length > 0) return nesting;
   const parsed = DagRecipeSchema.safeParse(input);
   if (!parsed.success) {
     return parsed.error.issues.map((issue) => `${issuePath(issue.path)}: ${issue.message}`);

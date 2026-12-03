@@ -20,6 +20,7 @@ import { LocalWorkflows, QueuedWorkflows } from "../../services/workflows/index.
 import { InMemoryWorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
 import { InMemoryWorkflowStartQueue } from "@promin/workflow/distributed";
 import { invoke } from "./invoke-handler.ts";
+import { OPERATOR_PRINCIPAL, setRequestPrincipal } from "../../security/index.ts";
 
 /** Yield to the event loop until `predicate` holds, bounded by iterations. */
 async function until(predicate: () => boolean | Promise<boolean>): Promise<void> {
@@ -651,6 +652,31 @@ describe("POST /api/runs/:id/signal", () => {
     expect(retried.status).toBe(202);
     expect((await storage.loadSignals("signal-auth-outage")).map((s) => s.payload)).toEqual([
       "retry",
+    ]);
+  });
+
+  it("records the authenticated caller as an approval's decider, not the payload's by", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({ workflowId: "gate-run", workflowName: "gated", input: null });
+    const handler = sendSignal({ storage });
+    const request = new Request("http://x/api/runs/gate-run/signal", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        signalName: "approve:gate",
+        payload: { approved: true, by: "someone-else" },
+      }),
+    });
+    setRequestPrincipal({
+      req: request,
+      principal: { ...OPERATOR_PRINCIPAL, kind: "user", id: "alice" },
+    });
+
+    const response = await handler(request, { id: "gate-run" });
+
+    expect(response.status).toBe(202);
+    expect((await storage.loadSignals("gate-run")).map((s) => s.payload)).toEqual([
+      { approved: true, by: "alice" },
     ]);
   });
 

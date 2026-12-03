@@ -82,6 +82,7 @@ import {
   CANCELLED_ERROR_TAG,
   encodeRunSource,
   decodeRunSource,
+  reviveWaits,
   sameSignalTokenCreate,
   sameStoredValue,
   normalizeRunSecurityContext,
@@ -340,6 +341,7 @@ export class PostgresWorkflowStorage
       signalName: row.signalName ?? undefined,
       signalTimeoutAt: row.signalTimeoutAt ?? undefined,
       signalJsonSchema: row.signalJsonSchema ?? undefined,
+      waits: reviveWaits(row.waits),
       metadata: (row.metadata as Record<string, unknown> | null) ?? undefined,
       ...(row.compensationStatus != null && {
         compensationStatus: row.compensationStatus as StepCompensationOutcome,
@@ -402,19 +404,20 @@ export class PostgresWorkflowStorage
           NULL::timestamptz AS signal_timeout_at, NULL::jsonb AS signal_json_schema,
           NULL::text AS compensation_status, NULL::text AS compensation_error,
           NULL::timestamptz AS compensated_at, NULL::int AS task_index,
-          w.compensation_origin, w.step_progress
+          w.compensation_origin, w.step_progress, NULL::jsonb AS waits
         FROM w
         UNION ALL
         SELECT 1, s.step_name, NULL, NULL, NULL, NULL, NULL, NULL, s.run, s.status_id, NULL,
           s.metadata, NULL::jsonb, s.result, s.error, s.error_tag, NULL, NULL, s.started_at, NULL,
           s.completed_at, s.step_type_id, s.depends_on, s.duration_ms::float8, s.attempt,
           s.wake_at, s.signal_name, s.signal_timeout_at, s.signal_json_schema,
-          s.compensation_status, s.compensation_error, s.compensated_at, NULL, NULL, NULL
+          s.compensation_status, s.compensation_error, s.compensated_at, NULL, NULL, NULL, s.waits
         FROM wf_workflow_steps s JOIN w ON s.workflow_id = w.workflow_id AND s.run = w.run
         UNION ALL
         SELECT 2, t.step_name, NULL, NULL, NULL, NULL, NULL, NULL, t.run, t.status_id, t.input,
           NULL, NULL::jsonb, t.result, t.error, NULL, NULL, NULL, t.started_at, NULL, t.completed_at, NULL,
-          NULL, NULL, t.attempt, NULL, NULL, NULL, NULL, NULL, NULL, NULL, t.task_index, NULL, NULL
+          NULL, NULL, t.attempt, NULL, NULL, NULL, NULL, NULL, NULL, NULL, t.task_index, NULL, NULL,
+          NULL
         FROM wf_workflow_step_tasks t JOIN w ON t.workflow_id = w.workflow_id AND t.run = w.run`,
     );
 
@@ -462,6 +465,7 @@ export class PostgresWorkflowStorage
           signalName: row.signal_name,
           signalTimeoutAt: timestampOf(row.signal_timeout_at),
           signalJsonSchema: row.signal_json_schema,
+          waits: row.waits,
           metadata: row.metadata,
           compensationStatus: row.compensation_status,
           compensationError: row.compensation_error,
@@ -1279,19 +1283,28 @@ export class PostgresWorkflowStorage
     if (stepUpdate.stepType) {
       fields.push(["step_type_id", sql`${StepTypeIds.toId(stepUpdate.stepType as StepType)}::int`]);
     }
+    // A field the update names with no value is cleared, so a step that
+    // parks again never keeps a deadline or signal from its last park.
     if (stepUpdate.wakeAt != null)
       fields.push(["wake_at", timestampParam(stepUpdate.wakeAt as Date)]);
+    else if ("wakeAt" in stepUpdate) fields.push(["wake_at", sql`NULL::timestamptz`]);
     if (stepUpdate.signalName != null) {
       fields.push(["signal_name", sql`${stepUpdate.signalName as string}::text`]);
-    }
+    } else if ("signalName" in stepUpdate) fields.push(["signal_name", sql`NULL::text`]);
     if (stepUpdate.signalTimeoutAt != null) {
       fields.push(["signal_timeout_at", timestampParam(stepUpdate.signalTimeoutAt as Date)]);
+    } else if ("signalTimeoutAt" in stepUpdate) {
+      fields.push(["signal_timeout_at", sql`NULL::timestamptz`]);
     }
     // Schema snapshot for `ctx.validatedSignal` / `ctx.approval` suspends.
     // Absent for plain `ctx.signal()` — those keep the pass-through path.
     if (stepUpdate.signalJsonSchema != null) {
       fields.push(["signal_json_schema", jsonbParam(stepUpdate.signalJsonSchema)]);
+    } else if ("signalJsonSchema" in stepUpdate) {
+      fields.push(["signal_json_schema", sql`NULL::jsonb`]);
     }
+    if (stepUpdate.waits != null) fields.push(["waits", jsonbParam(stepUpdate.waits)]);
+    else if ("waits" in stepUpdate) fields.push(["waits", sql`NULL::jsonb`]);
     const columns = sql.raw(fields.map(([c]) => c).join(", "));
     const updates = sql.raw(fields.map(([c]) => `${c} = EXCLUDED.${c}`).join(", "));
 
@@ -1859,7 +1872,7 @@ export class PostgresWorkflowStorage
       sql`
       SELECT DISTINCT ON (s.workflow_id)
         s.workflow_id, w.workflow_name, w.version, w.input::text AS input_json,
-        s.step_name, s.signal_name, g.payload::text AS payload_json
+        s.step_name, g.signal_name AS delivered_signal_name, g.payload::text AS payload_json
       FROM wf_workflow_steps s
       JOIN wf_workflows w
         ON w.workflow_id = s.workflow_id
@@ -1867,8 +1880,12 @@ export class PostgresWorkflowStorage
        AND w.status_id = ${WorkflowStatusIds.id.suspended}${this.namespaceScope()}
       JOIN wf_workflow_signals g
         ON g.workflow_id = s.workflow_id
-       AND g.signal_name = s.signal_name
-      WHERE s.status_id = ${StepStatusIds.id.waiting_for_signal}${after}
+       AND (
+         (s.status_id = ${StepStatusIds.id.waiting_for_signal} AND g.signal_name = s.signal_name)
+         OR (s.waits IS NOT NULL AND s.waits @> jsonb_build_array(
+           jsonb_build_object('status', 'waiting_for_signal', 'signalName', g.signal_name)))
+       )
+      WHERE s.status_id IN (${StepStatusIds.id.waiting_for_signal}, ${StepStatusIds.id.sleeping})${after}
       ORDER BY s.workflow_id, s.step_name
       LIMIT ${Math.max(0, Math.trunc(params.limit))}
     `,
@@ -1880,7 +1897,7 @@ export class PostgresWorkflowStorage
       input: parseJsonText(r.input_json),
       stepName: r.step_name,
       reason: "signal" as const,
-      signalName: r.signal_name,
+      signalName: r.delivered_signal_name,
       signalPayload: parseJsonText(r.payload_json),
     }));
   }

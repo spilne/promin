@@ -386,9 +386,11 @@ describe("demo e2e — DAG gateway + Designer UI catalog endpoints", () => {
       expect(ended.result?.nodeOutputs.round).toMatchObject({
         review: { verdict: "pass" },
       });
+      // The decider is the authenticated caller (the dev server's operator),
+      // not the `by` the request names.
       expect(ended.result?.nodeOutputs["sign-off"]).toMatchObject({
         approved: true,
-        decidedBy: "e2e",
+        decidedBy: "operator",
       });
       expect(ended.result?.outputs.published).toBe(
         (ended.result?.nodeOutputs.round as { writer?: unknown } | undefined)?.writer,

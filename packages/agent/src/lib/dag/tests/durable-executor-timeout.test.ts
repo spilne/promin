@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { FakeWallClock, InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
+import {
+  FakeWallClock,
+  InMemoryWorkflowStorage,
+  completeSignal,
+  createWorkflowRunner,
+} from "@promin/workflow";
 
 import type { Agent, AgentInput, AgentInvokeOpts, AgentRunOutput } from "../../agent/types.ts";
 import type { DecisionProvider } from "../../decision/types.ts";
@@ -255,7 +260,7 @@ describe("createDagWorkflow — per-attempt timeout", () => {
     await waitUntil(() => calls === 1 && clock.pendingCount() === 1);
     clock.advance(1_000);
     const { result } = await pending;
-    expect(result.errors.pick).toMatch(/^decision_failed:/);
+    expect(result.errors.pick).toBe('node_timeout: node "pick" ran past 1000ms');
   });
 
   it("does not report a timeout when a sibling aborts first", async () => {
@@ -294,5 +299,120 @@ describe("createDagWorkflow — per-attempt timeout", () => {
     expect(result.errors.wait).toContain("cancelled");
     expect(result.errors.wait).not.toContain("node_timeout");
     expect(clock.pendingCount()).toBe(0);
+  });
+
+  it("keeps a node that finished in time when the run resumes after its deadline", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const registry = new InMemoryDagRegistry();
+    const runner = createWorkflowRunner({ storage, clock });
+    const dag: AgenticDagRecipe = {
+      id: "timeout-then-gate",
+      version: "v1",
+      nodes: [
+        { id: "a", kind: "agent", agentId: "worker", inputs: {}, timeoutMs: 60_000 },
+        { id: "gate", kind: "approval", inputs: {} },
+        { id: "b", kind: "agent", agentId: "publish", inputs: {} },
+      ],
+      edges: [
+        { from: "a", to: "gate" },
+        { from: "gate", to: "b" },
+      ],
+      entry: ["a"],
+      terminals: ["b"],
+    };
+    await registry.register(dag);
+    const workflow = createDagWorkflow({
+      registry,
+      resolver: makeResolver({
+        worker: stubAgent(() => "a done"),
+        publish: stubAgent(() => "published"),
+      }),
+      clock,
+    });
+    await runner.runSafe({
+      workflow,
+      workflowId: "timeout-then-gate",
+      input: { dagId: dag.id, version: dag.version, initialInput: {}, scope: SCOPE },
+    });
+
+    clock.advance(120_000);
+    await completeSignal({
+      storage,
+      workflowId: "timeout-then-gate",
+      stepName: "execute-dag",
+      signalName: "approve:gate",
+      value: { approved: true },
+    });
+    const result = await runner.run({
+      workflow,
+      workflowId: "timeout-then-gate",
+      input: undefined,
+      useStoredInput: true,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.nodeOutputs.a).toBe("a done");
+    expect(result.nodeOutputs.b).toBe("published");
+  });
+
+  it("keeps a fan-out item that finished in time while a sibling waits out a retry", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const registry = new InMemoryDagRegistry();
+    const runner = createWorkflowRunner({ storage, clock });
+    const calls: Record<string, number> = {};
+    const dag: AgenticDagRecipe = {
+      id: "timeout-retry-items",
+      version: "v1",
+      nodes: [
+        {
+          id: "n1",
+          kind: "agent",
+          agentId: "worker",
+          inputs: {},
+          forEach: { items: { kind: "initial", path: "items" }, as: "item", maxItems: 2 },
+          retry: { maxAttempts: 2, backoffMs: 10_000 },
+          timeoutMs: 5_000,
+        },
+      ],
+      edges: [],
+      entry: ["n1"],
+      terminals: ["n1"],
+    };
+    await registry.register(dag);
+    const workflow = createDagWorkflow({
+      registry,
+      resolver: makeResolver({
+        worker: customAgent(async (input) => {
+          const index = /"index"\s*:\s*(\d+)/.exec(input.task)?.[1] ?? "?";
+          calls[index] = (calls[index] ?? 0) + 1;
+          if (index === "1" && calls[index] === 1) throw new Error("provider 503");
+          return textOnly(`ok ${index}`);
+        }),
+      }),
+      clock,
+    });
+    await runner.runSafe({
+      workflow,
+      workflowId: "timeout-retry-items",
+      input: {
+        dagId: dag.id,
+        version: dag.version,
+        initialInput: { items: ["a", "b"] },
+        scope: SCOPE,
+      },
+    });
+
+    clock.advance(10_000);
+    const result = await runner.run({
+      workflow,
+      workflowId: "timeout-retry-items",
+      input: undefined,
+      useStoredInput: true,
+    });
+
+    expect(result.nodeOutputs.n1).toEqual(["ok 0", "ok 1"]);
+    expect(calls).toEqual({ "0": 1, "1": 2 });
   });
 });

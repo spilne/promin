@@ -11,6 +11,7 @@
 
 import type { JournalExit } from "./activity-journal.ts";
 import { WorkflowSuspendedError } from "./durable-pipeline-error.ts";
+import { parkStep } from "./step-waits.ts";
 import {
   decodeSignalExitValue,
   rehydrateFailure,
@@ -147,10 +148,11 @@ export function makeWaitForEvent(
           continue;
         }
 
-        await storage.suspendWorkflow({
+        const waits = await parkStep({
+          storage,
           workflowId,
           stepName,
-          stepUpdate: {
+          wait: {
             status: "waiting_for_signal",
             signalName: wakeName,
             ...(wakeAt && { signalTimeoutAt: wakeAt }),
@@ -171,6 +173,7 @@ export function makeWaitForEvent(
           workflowId,
           stepName,
           reason: "event",
+          waits,
           eventName: name,
           ...(options?.key !== undefined && { eventKey: options.key }),
           message: `waiting for event "${name}"${

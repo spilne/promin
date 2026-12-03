@@ -84,9 +84,11 @@ async function waitUntil(condition: () => boolean): Promise<void> {
 
 describe("decide nodes", () => {
   it("routes on a yes/no probability", async () => {
-    const provider = scriptedDecisionProvider(() => ({
-      refund: { yes: 0.97, probabilitySource: "model" },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        refund: { yes: 0.97, probabilitySource: "model" },
+      }),
+    });
     const { result } = await runDag({
       dag: refundDag(),
       resolver: makeResolver({ refunds: stubAgent(), other: stubAgent() }),
@@ -102,9 +104,11 @@ describe("decide nodes", () => {
   });
 
   it("routes an unsure band through an agent and any-join merge", async () => {
-    const provider = scriptedDecisionProvider(() => ({
-      refund: { yes: 0.5, probabilitySource: "model" },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        refund: { yes: 0.5, probabilitySource: "model" },
+      }),
+    });
     const base = refundDag(true);
     const ask = routeAgent("ask-llm", {
       kind: "and",
@@ -172,20 +176,22 @@ describe("decide nodes", () => {
         levels: ["low", "medium", "high"],
       },
     } as const;
-    const provider = scriptedDecisionProvider(() => ({
-      team: {
-        choice: "billing",
-        probability: 0.9,
-        probabilities: { billing: 0.9, technical: 0.1 },
-        probabilitySource: "model",
-      },
-      urgency: {
-        score: 1.5,
-        normalized: 0.75,
-        probabilities: [0.1, 0.3, 0.6],
-        probabilitySource: "model",
-      },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        team: {
+          choice: "billing",
+          probability: 0.9,
+          probabilities: { billing: 0.9, technical: 0.1 },
+          probabilitySource: "model",
+        },
+        urgency: {
+          score: 1.5,
+          normalized: 0.75,
+          probabilities: [0.1, 0.3, 0.6],
+          probabilitySource: "model",
+        },
+      }),
+    });
     const billing = routeAgent("billing", {
       kind: "equals",
       path: "team.choice",
@@ -220,9 +226,11 @@ describe("decide nodes", () => {
   });
 
   it("passes the resolved node inputs as state", async () => {
-    const provider = scriptedDecisionProvider(() => ({
-      refund: { yes: 0.97, probabilitySource: "model" },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        refund: { yes: 0.97, probabilitySource: "model" },
+      }),
+    });
     await runDag({
       dag: refundDag(),
       resolver: makeResolver({ refunds: stubAgent(), other: stubAgent() }),
@@ -235,9 +243,11 @@ describe("decide nodes", () => {
 
   it("replays the journaled decision", async () => {
     const storage = new InMemoryWorkflowStorage();
-    const provider = scriptedDecisionProvider(() => ({
-      refund: { yes: 0.97, probabilitySource: "model" },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        refund: { yes: 0.97, probabilitySource: "model" },
+      }),
+    });
     const params = {
       dag: refundDag(),
       resolver: makeResolver({ refunds: stubAgent(), other: stubAgent() }),
@@ -262,7 +272,7 @@ describe("decide nodes", () => {
         probabilitySource: "model",
       },
     };
-    const provider = scriptedDecisionProvider(() => malformed);
+    const provider = scriptedDecisionProvider({ answer: () => malformed });
     const dag: AgenticDagRecipe = {
       id: "malformed-decision",
       version: "v1",
@@ -401,9 +411,11 @@ describe("decide nodes", () => {
   });
 
   it("counts a decision and an agent call against the run budget", async () => {
-    const provider = scriptedDecisionProvider(() => ({
-      refund: { yes: 0.97, probabilitySource: "model" },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        refund: { yes: 0.97, probabilitySource: "model" },
+      }),
+    });
     const llm = mockLLM([
       {
         content: "refunds",
@@ -433,9 +445,11 @@ describe("decide nodes", () => {
   });
 
   it("refuses an unpriced decision model under a cost limit", async () => {
-    const provider = scriptedDecisionProvider(() => ({
-      refund: { yes: 0.97, probabilitySource: "model" },
-    }));
+    const provider = scriptedDecisionProvider({
+      answer: () => ({
+        refund: { yes: 0.97, probabilitySource: "model" },
+      }),
+    });
     const dag = refundDag();
     const decideOnly: AgenticDagRecipe = {
       ...dag,
@@ -460,7 +474,7 @@ describe("decision model catalogue", () => {
     const item = {
       provider: "test",
       id: "m",
-      create: () => scriptedDecisionProvider(() => ({})),
+      create: () => scriptedDecisionProvider({ answer: () => ({}) }),
     };
     const catalog = new InMemoryDecisionModelCatalog([item]);
 
@@ -477,7 +491,7 @@ describe("decision model catalogue", () => {
       value: "secret-value",
     });
     let receivedKey: string | undefined;
-    const provider = scriptedDecisionProvider(() => ({}));
+    const provider = scriptedDecisionProvider({ answer: () => ({}) });
     const catalog = new InMemoryDecisionModelCatalog([
       {
         provider: "test",

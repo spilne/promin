@@ -96,6 +96,7 @@ export class DefaultSleepScanner implements SleepScanner {
       leaderElection: config.leaderElection,
       resumeConcurrency: config.resumeConcurrency,
       maxRunsPerSweep: config.maxRunsPerSweep,
+      loadRun: (workflowId) => storage.loadWorkflow(workflowId),
       find: async ({ afterWorkflowId }) => {
         const now = clock.now();
         if (hasCapability(storage, "dueTimers")) {

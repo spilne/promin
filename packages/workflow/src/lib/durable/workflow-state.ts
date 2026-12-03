@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import type { RunSecurityContext } from "./run-security-context.ts";
+import type { StepWait } from "./step-waits.ts";
 
 export type WorkflowStatus =
   | "pending"
@@ -346,6 +347,12 @@ export interface StepState {
    * already waiting.
    */
   readonly signalJsonSchema?: unknown;
+  /**
+   * Every wait of a step parked on several at once (its `ctx.parallel`
+   * branches each parked). The row's own wait fields hold the one with the
+   * earliest deadline. Absent when the step parked on a single wait.
+   */
+  readonly waits?: ReadonlyArray<StepWait>;
   readonly compensationStatus?: "pending" | "compensated" | "compensation_failed";
   readonly compensationError?: string;
   readonly compensatedAt?: Date;

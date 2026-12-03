@@ -4,7 +4,7 @@ import {
   type Workflow,
   type WorkflowRunner,
 } from "@promin/workflow";
-import type { Agent, AgentInput, AgentRunOutput } from "../../agent/types.ts";
+import type { Agent, AgentInput, AgentInvokeOpts, AgentRunOutput } from "../../agent/types.ts";
 import type { TurnBudget } from "../../budget/budget.ts";
 import type { LLMProvider } from "../../llm-provider.ts";
 import type { Message } from "../../message.ts";
@@ -63,7 +63,7 @@ export function stubAgent(transform: (task: string) => string = (task) => task):
 }
 
 export function invokeAgent(
-  invoke: (input: AgentInput) => Promise<AgentRunOutput<unknown>>,
+  invoke: (input: AgentInput, opts?: AgentInvokeOpts) => Promise<AgentRunOutput<unknown>>,
 ): Agent {
   const agent: Agent = {
     invoke,

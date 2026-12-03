@@ -109,6 +109,8 @@ import {
   encodeRunSource,
   decodeRunSource,
   withoutCompensationLedger,
+  reviveWaits,
+  stepSignalNames,
 } from "@promin/workflow/storage-kit";
 import {
   applyMetadataPatch,
@@ -441,6 +443,7 @@ export class RedisWorkflowStorage
       wakeAt: s.wakeAt ? new Date(s.wakeAt) : undefined,
       signalTimeoutAt: s.signalTimeoutAt ? new Date(s.signalTimeoutAt) : undefined,
       compensatedAt: s.compensatedAt ? new Date(s.compensatedAt) : undefined,
+      waits: reviveWaits(s.waits),
     };
   }
 
@@ -2170,15 +2173,14 @@ export class RedisWorkflowStorage
         const loaded = await this.loadSuspended(workflowId);
         if (!loaded) return undefined;
         for (const step of loaded.steps) {
-          if (step.status !== "waiting_for_signal" || step.signalName === undefined) continue;
-          const json = signals[step.signalName];
-          if (json === undefined) continue;
+          const signalName = stepSignalNames(step).find((name) => signals[name] !== undefined);
+          if (signalName === undefined) continue;
           return this.toWakeup({
             state: loaded.state,
             stepName: step.stepName,
             reason: "signal",
-            signalName: step.signalName,
-            signalPayload: JSON.parse(json).payload,
+            signalName,
+            signalPayload: JSON.parse(signals[signalName]!).payload,
           });
         }
         return undefined;
@@ -2493,6 +2495,7 @@ export class RedisWorkflowStorage
             wakeAt: s.wakeAt ? new Date(s.wakeAt as string) : undefined,
             signalTimeoutAt: s.signalTimeoutAt ? new Date(s.signalTimeoutAt as string) : undefined,
             compensatedAt: s.compensatedAt ? new Date(s.compensatedAt as string) : undefined,
+            waits: reviveWaits(s.waits),
           } as StepState;
         }
       }

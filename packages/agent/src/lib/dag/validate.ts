@@ -94,23 +94,29 @@ export function validateDag(params: { dag: DagGraph; dagId?: string }): void {
   // Input source refs: `node` kind must point to an upstream node.
   // Build a "depends on" set per node = transitive predecessors.
   const incoming = new Map<string, Set<string>>();
-  for (const id of nodeIds) incoming.set(id, new Set());
+  const directIncoming = new Map<string, Set<string>>();
+  for (const id of nodeIds) {
+    incoming.set(id, new Set());
+    directIncoming.set(id, new Set());
+  }
   for (const e of dag.edges) {
     if (nodeIds.has(e.from) && nodeIds.has(e.to)) {
       incoming.get(e.to)!.add(e.from);
+      directIncoming.get(e.to)!.add(e.from);
     }
   }
-  // Transitive closure (Floyd-Warshall-ish; small graphs).
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const id of nodeIds) {
-      const set = incoming.get(id)!;
-      const before = set.size;
-      for (const direct of [...set]) {
-        for (const trans of incoming.get(direct) ?? []) set.add(trans);
+  // Transitive predecessors, one depth-first walk per node over the direct
+  // edges (cycles are reported separately; the walk stops at seen nodes).
+  for (const id of nodeIds) {
+    const set = incoming.get(id)!;
+    const stack = [...set];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      for (const upstream of directIncoming.get(next) ?? []) {
+        if (set.has(upstream)) continue;
+        set.add(upstream);
+        stack.push(upstream);
       }
-      if (set.size !== before) changed = true;
     }
   }
   for (const node of dag.nodes) {
@@ -143,7 +149,7 @@ export function validateDag(params: { dag: DagGraph; dagId?: string }): void {
         issues.push(`node ${node.id} forEach.as cannot be the reserved field index`);
       }
       for (const reserved of [node.forEach.as, "index"]) {
-        if (reserved in node.inputs) {
+        if (Object.hasOwn(node.inputs, reserved)) {
           issues.push(`node ${node.id} forEach input ${reserved} collides with a generated field`);
         }
       }
@@ -153,7 +159,7 @@ export function validateDag(params: { dag: DagGraph; dagId?: string }): void {
         issues.push(`node ${node.id} cannot set both forEach and repeat`);
       }
       for (const reserved of ["iteration", "previous"]) {
-        if (reserved in node.inputs) {
+        if (Object.hasOwn(node.inputs, reserved)) {
           issues.push(`node ${node.id} repeat input ${reserved} collides with a generated field`);
         }
       }

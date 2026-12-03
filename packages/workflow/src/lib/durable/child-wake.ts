@@ -18,6 +18,7 @@
 // ---------------------------------------------------------------------------
 
 import { WorkflowSuspendedError } from "./durable-pipeline-error.ts";
+import { parkStep } from "./step-waits.ts";
 import { isTerminalWorkflowStatus, type WorkflowState } from "./workflow-state.ts";
 import type { FenceGuard, WorkflowStorage } from "./workflow-storage.ts";
 
@@ -66,10 +67,11 @@ export async function suspendOnChild(params: {
   const childWake = child ? earliestWakeOf(child) : undefined;
   const wakeAt =
     retryAt && (!childWake || retryAt.getTime() < childWake.getTime()) ? retryAt : childWake;
-  await storage.suspendWorkflow({
+  const waits = await parkStep({
+    storage,
     workflowId,
     stepName,
-    stepUpdate: {
+    wait: {
       status: "waiting_for_signal",
       signalName: childEndedSignalName({ childWorkflowId, run: child?.run ?? 1 }),
       ...(wakeAt && { signalTimeoutAt: wakeAt }),
@@ -80,6 +82,7 @@ export async function suspendOnChild(params: {
     workflowId,
     stepName,
     reason,
+    waits,
     message:
       `waiting for child workflow "${childWorkflowId}"` +
       (wakeAt ? ` (wakes at ${wakeAt.toISOString()})` : "") +

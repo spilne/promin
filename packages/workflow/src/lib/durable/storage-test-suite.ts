@@ -28,6 +28,7 @@ import {
   type WorkflowState,
 } from "./workflow-state.ts";
 import { runUsage, stepUsage } from "./budget.ts";
+import { stepUpdateForWaits } from "./step-waits.ts";
 import { JOURNAL_STEP_TYPES, type JournalStore } from "./activity-journal.ts";
 import { runJournaledStep, type JournaledContext } from "./journaled-step.ts";
 import { awaitUpdate, submitUpdate } from "../updates/update-client.ts";
@@ -4729,6 +4730,80 @@ export function storageTestSuite(
         });
 
         describe("listSignalWakeups", () => {
+          it("keeps every wait of a step parked on several, dates included", async () => {
+            const s = await getScannerStorage();
+            const wakeAt = future();
+            await s.createWorkflow({ workflowId: "sw-waits", workflowName: "scan-wf", input: {} });
+            await s.suspendWorkflow({
+              workflowId: "sw-waits",
+              stepName: "both",
+              stepUpdate: stepUpdateForWaits([
+                { status: "waiting_for_signal", signalName: "a" },
+                { status: "sleeping", wakeAt },
+              ]),
+            });
+
+            const step = (await s.loadWorkflow("sw-waits"))!.steps["both"]!;
+            expect(step.status).toBe("sleeping");
+            expect(step.wakeAt?.getTime()).toBe(wakeAt.getTime());
+            expect(step.signalName).toBeUndefined();
+            expect(step.waits?.map((w) => w.signalName ?? w.status)).toEqual(["a", "sleeping"]);
+            expect(step.waits?.[1]?.wakeAt).toBeInstanceOf(Date);
+            expect(step.waits?.[1]?.wakeAt?.getTime()).toBe(wakeAt.getTime());
+          });
+
+          it("matches a delivered signal against any wait of the step", async () => {
+            const s = await getScannerStorage();
+            await s.createWorkflow({ workflowId: "sw-any", workflowName: "scan-wf", input: {} });
+            await s.suspendWorkflow({
+              workflowId: "sw-any",
+              stepName: "both",
+              stepUpdate: stepUpdateForWaits([
+                { status: "sleeping", wakeAt: future() },
+                { status: "waiting_for_signal", signalName: "b" },
+              ]),
+            });
+            await s.deliverSignal({ workflowId: "sw-any", signalName: "b", payload: "B" });
+
+            const rows = await s.listSignalWakeups({ limit: 10 });
+            expect(rows).toHaveLength(1);
+            expect(rows[0]!.stepName).toBe("both");
+            expect(rows[0]!.signalName).toBe("b");
+            expect(rows[0]!.signalPayload).toBe("B");
+          });
+
+          it("ignores the waits a step kept after it settled", async () => {
+            const s = await getScannerStorage();
+            await s.createWorkflow({
+              workflowId: "sw-settled",
+              workflowName: "scan-wf",
+              input: {},
+            });
+            await s.suspendWorkflow({
+              workflowId: "sw-settled",
+              stepName: "both",
+              stepUpdate: stepUpdateForWaits([
+                { status: "waiting_for_signal", signalName: "a" },
+                { status: "waiting_for_signal", signalName: "b" },
+              ]),
+            });
+            await s.saveStepResult({
+              workflowId: "sw-settled",
+              stepName: "both",
+              result: "done",
+              durationMs: 1,
+              startedAt: new Date(),
+            });
+            await s.suspendWorkflow({
+              workflowId: "sw-settled",
+              stepName: "later",
+              stepUpdate: { status: "waiting_for_signal", stepType: "signal", signalName: "c" },
+            });
+            await s.deliverSignal({ workflowId: "sw-settled", signalName: "b", payload: "B" });
+
+            expect(await s.listSignalWakeups({ limit: 10 })).toEqual([]);
+          });
+
           it("returns only runs whose awaited signal was delivered", async () => {
             const s = await getScannerStorage();
             await createWaiting({ s, workflowId: "sw-hit", signalName: "approval" });

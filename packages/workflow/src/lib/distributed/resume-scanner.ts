@@ -20,6 +20,7 @@
 import type { Workflow } from "../durable/durable-pipeline.ts";
 import type { WorkflowRunner } from "../durable/workflow-runner.ts";
 import type { WorkflowWakeup } from "../durable/workflow-storage.ts";
+import { isTerminalWorkflowStatus, type WorkflowState } from "../durable/workflow-state.ts";
 import {
   PollLoop,
   describeError,
@@ -28,6 +29,16 @@ import {
 } from "../shared/poll-loop.ts";
 import type { WallClock } from "../shared/wall-clock.ts";
 import type { LeaderElection } from "./leader-election.ts";
+
+/** How far up the parent chain a scanner looks for a run it can drive. */
+const MAX_ANCESTOR_DEPTH = 16;
+
+/** The run a scanner drives for a due run, and the definition to drive it with. */
+interface Drive {
+  readonly definition: Workflow<unknown, unknown>;
+  readonly workflowId: string;
+  readonly input: unknown;
+}
 
 /** A run a scanner found due, before its definition is resolved. */
 export type DueRun = Pick<WorkflowWakeup, "workflowId" | "workflowName" | "input" | "version">;
@@ -102,6 +113,7 @@ export class ResumeScanner<Row extends DueRun> {
     readonly done: boolean;
   }>;
   private readonly prepare?: (row: Row) => Promise<boolean>;
+  private readonly loadRun?: (workflowId: string) => Promise<WorkflowState | null>;
   private readonly onResume?: (workflowId: string) => void;
   private readonly onError?: (workflowId: string, error: unknown) => void;
   private readonly leaderElection?: LeaderElection;
@@ -138,6 +150,13 @@ export class ResumeScanner<Row extends DueRun> {
      * entry). Returning false skips the resume.
      */
     readonly prepare?: (row: Row) => Promise<boolean>;
+    /**
+     * Reads a run, for a due child run whose workflow has no definition here
+     * (a child built at run time, e.g. by a lazy `ctx.child`): the scanner
+     * then drives the nearest ancestor that has one, which re-attaches to
+     * the child. Without it such runs are reported and skipped.
+     */
+    readonly loadRun?: (workflowId: string) => Promise<WorkflowState | null>;
     readonly onResume?: (workflowId: string) => void;
     readonly onError?: (workflowId: string, error: unknown) => void;
     readonly leaderElection?: LeaderElection;
@@ -155,6 +174,7 @@ export class ResumeScanner<Row extends DueRun> {
     this.target = params.target;
     this.find = params.find;
     this.prepare = params.prepare;
+    this.loadRun = params.loadRun;
     this.onResume = params.onResume;
     this.onError = params.onError;
     this.leaderElection = params.leaderElection;
@@ -268,23 +288,21 @@ export class ResumeScanner<Row extends DueRun> {
   /** Start resuming `row` once a slot is free; doesn't wait for the resume. */
   private async dispatch(row: Row): Promise<void> {
     if (this.inFlight.has(row.workflowId)) return;
-    let definition: Workflow<unknown, unknown> | undefined;
+    let drive: Drive | undefined;
     if (this.target.runner) {
-      definition = await this.target.resolveWorkflow({
-        workflowName: row.workflowName,
-        ...(row.version !== undefined && { version: row.version }),
-      });
-      if (!definition) {
+      drive = await this.driveFor(row);
+      if (!drive) {
         this.reportUnknown(row);
         return;
       }
     }
+    const key = drive?.workflowId ?? row.workflowId;
     while (this.inFlight.size >= this.concurrency) {
       await new Promise<void>((resolve) => this.slotWaiters.push(resolve));
     }
-    if (this.inFlight.has(row.workflowId)) return;
-    const done = this.resume(row, definition).finally(() => {
-      this.inFlight.delete(row.workflowId);
+    if (this.inFlight.has(key)) return;
+    const done = this.resume(row, drive).finally(() => {
+      this.inFlight.delete(key);
       const waiters = this.slotWaiters;
       this.slotWaiters = [];
       for (const wake of waiters) wake();
@@ -306,17 +324,41 @@ export class ResumeScanner<Row extends DueRun> {
     );
   }
 
-  private async resume(
-    row: Row,
-    definition: Workflow<unknown, unknown> | undefined,
-  ): Promise<void> {
+  /**
+   * What to run for a due `row`: its own definition, or, for a child run
+   * whose workflow has none here, the nearest ancestor that has one.
+   */
+  private async driveFor(row: Row): Promise<Drive | undefined> {
+    const resolve = (run: ScannedRunRef) =>
+      (this.target as RunnerScannerTarget).resolveWorkflow(run);
+    const own = await resolve({
+      workflowName: row.workflowName,
+      ...(row.version !== undefined && { version: row.version }),
+    });
+    if (own) return { definition: own, workflowId: row.workflowId, input: row.input };
+    if (!this.loadRun) return undefined;
+    let parentId = (await this.loadRun(row.workflowId))?.parentWorkflowId;
+    for (let depth = 0; parentId !== undefined && depth < MAX_ANCESTOR_DEPTH; depth++) {
+      const parent = await this.loadRun(parentId);
+      if (!parent || isTerminalWorkflowStatus(parent.status)) return undefined;
+      const definition = await resolve({
+        workflowName: parent.workflowName,
+        ...(parent.version !== undefined && { version: parent.version }),
+      });
+      if (definition) return { definition, workflowId: parent.workflowId, input: parent.input };
+      parentId = parent.parentWorkflowId;
+    }
+    return undefined;
+  }
+
+  private async resume(row: Row, drive: Drive | undefined): Promise<void> {
     try {
       if (this.prepare && !(await this.prepare(row))) return;
-      if (definition && this.target.runner) {
+      if (drive && this.target.runner) {
         await this.target.runner.run({
-          workflow: definition,
-          workflowId: row.workflowId,
-          input: row.input,
+          workflow: drive.definition,
+          workflowId: drive.workflowId,
+          input: drive.input,
         });
       } else if (this.target.wake) {
         await this.target.wake(row as unknown as WorkflowWakeup);

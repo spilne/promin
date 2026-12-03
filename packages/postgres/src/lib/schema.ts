@@ -216,6 +216,9 @@ export const workflowSteps = pgTable(
     // payloads before calling `deliverSignal`. Null for plain
     // `ctx.signal()` callers (pass-through, no validation).
     signalJsonSchema: jsonb("signal_json_schema"),
+    // Every wait of a journaled step parked on several at once; the wait
+    // columns above hold the one with the earliest deadline.
+    waits: jsonb("waits"),
     // Step-kind-specific audit data (e.g. `.match()` writes the chosen
     // case). Opaque JSON; queryable with `metadata->>'<key>'`. Null for
     // steps that don't produce audit data.

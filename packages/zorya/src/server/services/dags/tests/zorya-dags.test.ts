@@ -15,9 +15,11 @@ import {
   resolveLocalAgent,
   type AgenticDagRecipe,
   type DurableDagInput,
+  type AgentTool,
   type LLMProvider,
   type Message,
 } from "@promin/agent";
+import { z } from "zod";
 import { scriptedDecisionProvider } from "@promin/agent/testing";
 import {
   FakeWallClock,
@@ -249,9 +251,11 @@ describe("ZoryaDags — decision models", () => {
         provider: "test",
         id: "small",
         create: () =>
-          scriptedDecisionProvider(() => ({
-            refund: { yes: 0.98, probabilitySource: "model" },
-          })),
+          scriptedDecisionProvider({
+            answer: () => ({
+              refund: { yes: 0.98, probabilitySource: "model" },
+            }),
+          }),
       },
     ]);
     new ZoryaDags({ registry: dagRegistry, workflows, agents, decisionModels });
@@ -318,5 +322,100 @@ describe("ZoryaDags — decision models", () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "decision_model_not_found" });
+  });
+});
+
+describe("ZoryaDags — tool approvals inside a run", () => {
+  it("resumes a node whose agent waits on a tool approval once it is decided", async () => {
+    const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const runner = createWorkflowRunner({ storage, clock });
+    const agentRegistry = new InMemoryAgentRegistry({ clock });
+    await agentRegistry.register({
+      id: "worker",
+      backend: {
+        type: "local",
+        model: { provider: "test", id: "m" },
+        role: { inline: { systemPrompt: null, tools: ["guarded"] } },
+      },
+    });
+    const ran: string[] = [];
+    const guarded: AgentTool<{ value: string }, string> = {
+      name: "guarded",
+      description: "needs approval",
+      parameters: z.object({ value: z.string() }),
+      requireApproval: true,
+      execute: async ({ value }) => {
+        ran.push(value);
+        return `ran ${value}`;
+      },
+    };
+    const llm: LLMProvider = {
+      chat: async (params) => {
+        const last = params.messages[params.messages.length - 1];
+        if (last?.role === "tool") return { content: "done", finishReason: "stop" };
+        return {
+          content: null,
+          finishReason: "tool_calls",
+          toolCalls: [{ id: "call-1", name: "guarded", input: { value: "x" } }],
+        };
+      },
+    };
+    const workflows = new LocalWorkflows({
+      storage,
+      runner,
+      definitions: {},
+      clock,
+      sleepScanIntervalMs: 1_000,
+      signalScanIntervalMs: 1_000,
+    });
+    const agents = new ZoryaAgents({
+      registry: agentRegistry,
+      resolve: (recipe) =>
+        resolveLocalAgent(recipe, { runner, llm: () => llm, tools: { guarded } }),
+    });
+    const dagRegistry = new InMemoryDagRegistry({ clock });
+    await dagRegistry.register({
+      id: "waits",
+      version: "v1",
+      nodes: [{ id: "n1", kind: "agent", agentId: "worker", approvals: "wait", inputs: {} }],
+      edges: [],
+      entry: ["n1"],
+      terminals: ["n1"],
+    });
+    const dags = new ZoryaDags({ registry: dagRegistry, workflows, agents });
+    await workflows.start();
+    try {
+      const input: DurableDagInput = {
+        dagId: "waits",
+        version: "v1",
+        initialInput: {},
+        scope: { namespaceId: "acme", resourceId: "r-1" },
+      };
+      const { workflowId } = await workflows.trigger(dags.workflow.name, input, {
+        internal: true,
+      });
+      const child = `${workflowId}.node-n1`;
+      await yieldUntil(async () => (await storage.loadWorkflow(child))?.status === "suspended");
+
+      await storage.deliverSignal({
+        workflowId: child,
+        signalName: "approve:call-1",
+        payload: { approved: true, by: "alice" },
+      });
+      await yieldUntil(async () => {
+        if (clock.pendingCount() > 0) clock.advance(1_000);
+        return (await storage.loadWorkflow(workflowId))?.status === "completed";
+      });
+
+      expect(ran).toEqual(["x"]);
+      expect((await storage.loadWorkflow(child))?.status).toBe("completed");
+      expect(
+        ((await storage.loadWorkflow(workflowId))?.result as { outputs?: unknown } | undefined)
+          ?.outputs,
+      ).toEqual({ n1: "done" });
+    } finally {
+      await workflows.stop();
+    }
   });
 });

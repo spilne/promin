@@ -51,6 +51,7 @@ export {
 } from "./lib/durable/storage/capabilities.ts";
 export { FenceTokenMismatchError } from "./lib/durable/durable-pipeline-error.ts";
 export { CHILD_ENDED_SIGNAL_PREFIX, childEndedSignalName } from "./lib/durable/child-wake.ts";
+export { reviveWaits, stepSignalNames, type StepWait } from "./lib/durable/step-waits.ts";
 export {
   UPDATE_REQUEST_SIGNAL_PREFIX,
   UPDATE_RESULT_SIGNAL_PREFIX,

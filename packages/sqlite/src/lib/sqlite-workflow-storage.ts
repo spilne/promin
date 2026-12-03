@@ -21,6 +21,7 @@ import {
   encodeRunSource,
   decodeRunSource,
   withoutCompensationLedger,
+  reviveWaits,
 } from "@promin/workflow/storage-kit";
 import {
   CHILD_ENDED_SIGNAL_PREFIX,
@@ -1857,8 +1858,16 @@ export class SqliteWorkflowStorage
             FROM json_each(w.steps) j
             JOIN ${this._t}_signals g
               ON g.workflow_id = w.workflow_id
-             AND g.signal_name = json_extract(j.value, '$.signalName')
-            WHERE json_extract(j.value, '$.status') = 'waiting_for_signal'
+             AND (
+               (json_extract(j.value, '$.status') = 'waiting_for_signal'
+                AND g.signal_name = json_extract(j.value, '$.signalName'))
+               OR EXISTS (
+                 SELECT 1 FROM json_each(j.value, '$.waits') x
+                 WHERE json_extract(x.value, '$.status') = 'waiting_for_signal'
+                   AND json_extract(x.value, '$.signalName') = g.signal_name
+               )
+             )
+            WHERE json_extract(j.value, '$.status') IN ('waiting_for_signal', 'sleeping')
               AND g.id = (
                 SELECT MAX(g2.id) FROM ${this._t}_signals g2
                 WHERE g2.workflow_id = g.workflow_id AND g2.signal_name = g.signal_name
@@ -2750,6 +2759,7 @@ function parseSteps(json: string): Record<string, StepState> {
         step.signalTimeoutAt != null ? new Date(step.signalTimeoutAt as string) : undefined,
       compensatedAt:
         step.compensatedAt != null ? new Date(step.compensatedAt as string) : undefined,
+      waits: reviveWaits(step.waits),
       tasks: tasks?.map((t) => ({
         ...t,
         startedAt: t.startedAt != null ? new Date(t.startedAt as string) : undefined,

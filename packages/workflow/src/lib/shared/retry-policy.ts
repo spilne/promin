@@ -186,6 +186,12 @@ export async function retryAsync<T>(params: {
   readonly signal?: AbortSignal;
   /** Uniform `[0, 1)` source for jitter. Default: `Math.random`. */
   readonly random?: () => number;
+  /**
+   * A wait the failure itself asks for (e.g. an HTTP `Retry-After`), in ms.
+   * The retry waits at least this long, capped by `policy.maxDelayMs` when
+   * one is set. It never adds a retry the policy would not make.
+   */
+  readonly delayHint?: (error: unknown) => number | undefined;
 }): Promise<T> {
   const { policy, run, signal } = params;
   const clock = params.clock ?? SystemWallClock;
@@ -207,7 +213,14 @@ export async function retryAsync<T>(params: {
         ...(params.random !== undefined && { random: params.random }),
       });
       if (delay === undefined) throw error;
-      await waitOn({ clock, ms: delay, signal });
+      const hinted = params.delayHint?.(error);
+      const cap =
+        policy.maxDelayMs !== undefined && policy.maxDelayMs > 0 ? policy.maxDelayMs : Infinity;
+      const ms =
+        hinted !== undefined && Number.isFinite(hinted) && hinted > delay
+          ? Math.min(hinted, cap)
+          : delay;
+      await waitOn({ clock, ms, signal });
     }
   }
 }

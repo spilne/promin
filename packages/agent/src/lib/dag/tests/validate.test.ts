@@ -167,3 +167,25 @@ describe("validateDag", () => {
     }
   });
 });
+
+describe("validateDag — generated field names", () => {
+  it("accepts a forEach alias that names an inherited member", () => {
+    const dag: AgenticDagRecipe = {
+      id: "alias",
+      version: "v1",
+      nodes: [
+        {
+          id: "n1",
+          kind: "agent",
+          agentId: "a",
+          inputs: {},
+          forEach: { items: { kind: "initial", path: "items" }, as: "constructor", maxItems: 3 },
+        },
+      ],
+      edges: [],
+      entry: ["n1"],
+      terminals: ["n1"],
+    };
+    expect(() => validateDag({ dag })).not.toThrow();
+  });
+});

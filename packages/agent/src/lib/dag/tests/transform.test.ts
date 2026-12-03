@@ -107,3 +107,25 @@ describe("applyTransform", () => {
     );
   });
 });
+
+describe("applyTransform — missing keys", () => {
+  it("sorts items without the key, and null items, last", () => {
+    expect(
+      run(
+        [{ op: "sort", by: "rank" }],
+        { value: [{ rank: 2 }, null, { title: "x" }, { rank: 1 }] },
+        "value",
+      ),
+    ).toEqual([{ rank: 1 }, { rank: 2 }, null, { title: "x" }]);
+  });
+
+  it("keeps every item without the dedupe key", () => {
+    expect(
+      run(
+        [{ op: "dedupe", by: "url" }],
+        { value: [{ url: "a" }, { title: "x" }, { title: "y" }, { url: "a" }] },
+        "value",
+      ),
+    ).toEqual([{ url: "a" }, { title: "x" }, { title: "y" }]);
+  });
+});

@@ -25,6 +25,7 @@ import {
   UpdateRejectedError,
   UpdateTimeoutError,
 } from "@promin/workflow";
+import { parseApprovalSignal } from "@promin/agent";
 import { z } from "zod";
 import { accepted, json, jsonError } from "../router.ts";
 import {
@@ -48,7 +49,7 @@ import { agentApprovalRefusal } from "./signals.ts";
 import type { WorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
 import { RunsService, type RunActionResult } from "../services/runs-service.ts";
 import { UnknownWorkflowError, WorkflowIdConflictError } from "../services/workflows/errors.ts";
-import { requestRunSecurityContext } from "../security/index.ts";
+import { requestPrincipal, requestRunSecurityContext } from "../security/index.ts";
 import type { RunExecutionSource } from "../security/run-execution-security.ts";
 
 export type RunContinuationAuthorizer = (params: {
@@ -283,7 +284,11 @@ export function sendSignal(deps: RunRoutesDeps) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
     const { id } = parseParams({ params, schema: RunParamsSchema });
     const body = await parseBody({ req, schema: SignalRequestSchema });
-    const payload = body.payload ?? null;
+    const payload = approverStamped({
+      req,
+      signalName: body.signalName,
+      payload: body.payload ?? null,
+    });
 
     // A signal is only meaningful for a run that can still consume it.
     const run = await deps.storage.loadWorkflow(id);
@@ -482,4 +487,22 @@ export function signalSchemaMismatch(params: {
     }
   }
   return undefined;
+}
+
+/**
+ * An approval decision records who made it: the authenticated caller,
+ * never a `by` the request names itself. A request without a principal
+ * (an insecure dev server) keeps its payload as sent.
+ */
+function approverStamped(params: {
+  readonly req: Request;
+  readonly signalName: string;
+  readonly payload: unknown;
+}): unknown {
+  const { payload } = params;
+  if (parseApprovalSignal(params.signalName) === null) return payload;
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  const actor = requestPrincipal(params.req);
+  if (!actor) return payload;
+  return { ...(payload as Record<string, unknown>), by: actor.id };
 }

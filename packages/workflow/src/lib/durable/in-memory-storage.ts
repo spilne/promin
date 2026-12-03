@@ -20,6 +20,7 @@
 // between, so concurrent callers on the same event loop cannot interleave.
 // ---------------------------------------------------------------------------
 
+import { stepSignalNames } from "./step-waits.ts";
 import type {
   AppendEntryParams,
   AppendPendingEntryParams,
@@ -932,14 +933,14 @@ export class InMemoryWorkflowStorage
         const delivered = this.signals.get(wf.workflowId);
         if (!delivered || delivered.length === 0) return undefined;
         for (const step of stepsByName(wf)) {
-          if (step.status !== "waiting_for_signal" || step.signalName === undefined) continue;
-          const signal = delivered.find((s) => s.signalName === step.signalName);
+          const names = stepSignalNames(step);
+          const signal = delivered.find((s) => names.includes(s.signalName));
           if (!signal) continue;
           return toWakeup({
             wf,
             stepName: step.stepName,
             reason: "signal",
-            signalName: step.signalName,
+            signalName: signal.signalName,
             signalPayload: signal.payload,
           });
         }

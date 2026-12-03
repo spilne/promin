@@ -2,7 +2,7 @@ import { ChildWorkflowGoneError, type Workflow } from "@promin/workflow";
 import type { AgentInput, AgentResult } from "../../agent-action.ts";
 import type { Agent, AgentScope } from "../../agent/types.ts";
 import { formatToolError } from "../../agent-shared.ts";
-import { budgetAsUsage, EMPTY_USAGE, tightenBudget } from "../../budget/budget.ts";
+import { EMPTY_USAGE, tightenBudget } from "../../budget/budget.ts";
 import { childSpend, isChildControlFlow } from "../../delegation/run-delegated-call.ts";
 import { agentTurnWorkflow } from "../../delegation/sub-agent-tool.ts";
 import { isDelegableAgent } from "../../delegation/types.ts";
@@ -11,7 +11,7 @@ import type { ApprovalDecision } from "../../tool.ts";
 import { stringifyTask } from "../dag-helpers.ts";
 import { compileOutputSchema, extractJson, schemaInstruction } from "../output-schema.ts";
 import { isAgentRefusal, type AgentNode } from "../types.ts";
-import { childRunId, type RunAttempt } from "./env.ts";
+import { childRunId, childRunsExhausted, type RunAttempt } from "./env.ts";
 
 /** The tool result a DAG node's model gets for an approval-gated call. */
 export const DAG_APPROVAL_REFUSED = "requires approval; not available in DAG runs";
@@ -93,15 +93,12 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
   if (!routed.ok) {
     return { ok: false, error: routed.error, retryable: false, spend: EMPTY_USAGE };
   }
-  if (params.claimChildRun && !(yield* params.claimChildRun())) {
-    return {
-      ok: false,
-      error: "too_many_child_runs: root DAG run may start at most 500 child runs",
-      retryable: false,
-      spend: EMPTY_USAGE,
-    };
+  if (params.claimChildRun && !(yield* params.claimChildRun()).allowed) {
+    return { ok: false, error: childRunsExhausted(), retryable: false, spend: EMPTY_USAGE };
   }
 
+  const workflowId = childRunId({ runId: env.ctx.workflowId, key });
+  env.openChildren.add(workflowId);
   let result: AgentResult;
   try {
     result = yield* env.ctx.child<AgentResult>(
@@ -142,39 +139,49 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
         },
       },
       {
-        workflowId: childRunId({ runId: env.ctx.workflowId, key }),
+        workflowId,
         input: {
           ...routed.input,
           ...(params.budget && {
             budget: tightenBudget(routed.input.budget, params.budget),
           }),
         },
+        ...(params.wakeBy && { wakeBy: params.wakeBy }),
       },
     );
   } catch (err) {
-    if (err instanceof ChildWorkflowGoneError && params.signal.aborted) {
+    // A parked child stays open: the run cancels it if it ends without it.
+    if (isChildControlFlow(err)) throw err;
+    env.openChildren.delete(workflowId);
+    if (isChildGone(err) && params.signal.aborted) {
       return {
         ok: false,
         error: `node "${node.id}" was cancelled`,
         retryable: false,
+        cancelled: true,
         spend: EMPTY_USAGE,
       };
     }
-    if (isChildControlFlow(err)) throw err;
     return {
       ok: false,
       error: formatToolError(err),
       retryable: true,
-      spend: params.budget ? budgetAsUsage(params.budget) : EMPTY_USAGE,
+      spendUnknown: true,
+      spend: EMPTY_USAGE,
     };
   }
+  env.openChildren.delete(workflowId);
 
   const spend = childSpend(result);
+  const retryable = !followedRejectedApproval(result);
+  // A turn that was stopped or ran out of budget failed for a reason a
+  // retry cannot fix, whether or not the node asks for typed output.
   if (result.finishReason === "cancelled") {
     return {
       ok: false,
       error: `node "${node.id}" was cancelled`,
       retryable: false,
+      cancelled: true,
       spend,
     };
   }
@@ -186,7 +193,6 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
       spend,
     };
   }
-  const retryable = !followedRejectedApproval(result);
   if (node.output !== undefined) {
     if (routed.kind === "turn") {
       if (result.finishReason === "output_invalid") {
@@ -240,3 +246,11 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
   }
   return { ok: true, output: result.answer, spend };
 };
+
+/** Whether `err` is a `ChildWorkflowGoneError`, also when replayed from the journal. */
+function isChildGone(err: unknown): boolean {
+  return (
+    err instanceof ChildWorkflowGoneError ||
+    (err as { _tag?: unknown } | null)?._tag === "ChildWorkflowGoneError"
+  );
+}

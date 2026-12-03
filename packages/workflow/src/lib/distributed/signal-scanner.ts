@@ -42,6 +42,7 @@ import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
 import type { Wakeups } from "../shared/wakeups.ts";
 import { hasCapability } from "../durable/storage/capabilities.ts";
 import { completeSignal } from "../durable/journaled-step.ts";
+import { stepSignalNames } from "../durable/step-waits.ts";
 import type { WorkflowStorage, WorkflowWakeup } from "../durable/workflow-storage.ts";
 import type { LeaderElection } from "./leader-election.ts";
 import { ResumeScanner, scannerTargetOf, type ScannerTarget } from "./resume-scanner.ts";
@@ -124,6 +125,7 @@ export class DefaultSignalScanner implements SignalScanner {
       leaderElection: config.leaderElection,
       resumeConcurrency: config.resumeConcurrency,
       maxRunsPerSweep: config.maxRunsPerSweep,
+      loadRun: (workflowId) => storage.loadWorkflow(workflowId),
       find: async ({ afterWorkflowId }) => {
         // Runs holding an update request nobody has applied are woken too,
         // so the journaled body applies it at its next update point. Both
@@ -247,19 +249,26 @@ async function signalWakeupsByListing(params: {
       orderDir: "asc",
     });
     for (const wf of page) {
-      const waiting = Object.values(wf.steps).find(
-        (s) => s.status === "waiting_for_signal" && s.signalName !== undefined,
-      );
-      if (!waiting) continue;
+      const waiting = Object.values(wf.steps).filter((s) => stepSignalNames(s).length > 0);
+      if (waiting.length === 0) continue;
       const signals = await storage.loadSignals(wf.workflowId);
-      const signal = signals.find((s) => s.signalName === waiting.signalName);
-      if (!signal) continue;
+      let match: { step: (typeof waiting)[number]; signal: (typeof signals)[number] } | undefined;
+      for (const step of waiting) {
+        const names = stepSignalNames(step);
+        const signal = signals.find((s) => names.includes(s.signalName));
+        if (signal) {
+          match = { step, signal };
+          break;
+        }
+      }
+      if (!match) continue;
+      const { step: waitingStep, signal } = match;
       due.push({
         workflowId: wf.workflowId,
         workflowName: wf.workflowName,
         input: wf.input,
         ...(wf.version !== undefined && { version: wf.version }),
-        stepName: waiting.stepName,
+        stepName: waitingStep.stepName,
         reason: "signal",
         signalName: signal.signalName,
         signalPayload: signal.payload,

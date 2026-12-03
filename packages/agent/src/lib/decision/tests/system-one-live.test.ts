@@ -29,23 +29,28 @@ async function checkServer(options: {
   expect(Object.keys(result.answers).sort()).toEqual(["refund", "team", "urgency"]);
 }
 
+// Live checks make real, possibly billed, requests: they run only when asked
+// for with PROMIN_LIVE_DECISION_TESTS=1, not whenever the demo's credentials
+// happen to be set.
+const live = process.env.PROMIN_LIVE_DECISION_TESTS === "1";
+
 const key = process.env.TYPESAFE_API_KEY;
-describe.skipIf(!key)("hosted Jev", () => {
+describe.skipIf(!live || !key)("hosted Jev", () => {
   it("answers one question of each type", async () => {
     await checkServer({
       baseUrl: "https://api.typesafe.ai",
       model: "jev-1.14.0",
       apiKey: key,
     });
-  });
+  }, 60_000);
 });
 
 const local = process.env.SYSTEM_ONE_URL;
-describe.skipIf(!local)("a local System One server", () => {
+describe.skipIf(!live || !local)("a local System One server", () => {
   it("answers one question of each type", async () => {
     await checkServer({
       baseUrl: local ?? "",
       model: process.env.SYSTEM_ONE_MODEL ?? "tev1",
     });
-  });
+  }, 60_000);
 });

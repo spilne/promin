@@ -11,8 +11,8 @@
 // the row is still listed, with toolName / toolInput undefined.
 // ---------------------------------------------------------------------------
 
-import type { JournalStore, JournalEntry, WorkflowStorage } from "@promin/workflow";
-import { hasCapability } from "@promin/workflow";
+import type { JournalStore, JournalEntry, WorkflowState, WorkflowStorage } from "@promin/workflow";
+import { hasCapability, stepSignalNames } from "@promin/workflow";
 import { parseApprovalSignal } from "./approve-signal.ts";
 
 const APPROVAL_START_SUFFIX = "-start";
@@ -68,10 +68,9 @@ export interface ListPendingSignalsParams {
 }
 
 /**
- * Every workflow currently suspended on any signal, most-recent first.
- * One entry per workflow — when a workflow has multiple
- * `waiting_for_signal` steps the first one is returned (agent loops only
- * suspend on one at a time; generic workflows typically do too).
+ * Every signal a suspended workflow waits on, most-recent run first: one
+ * entry per waited signal, so a run parked on several at once (parallel
+ * branches of one step, or several steps) lists each of them.
  */
 export async function listPendingSignals(
   storage: WorkflowStorage,
@@ -90,52 +89,65 @@ export async function listPendingSignals(
 
   const out: PendingSignal[] = [];
   for (const wf of suspended) {
-    let waiting: {
-      stepName: string;
-      signalName: string;
-      startedAt: Date | undefined;
-      signalJsonSchema: unknown;
-    } | null = null;
-    for (const step of Object.values(wf.steps)) {
-      if (step.status === "waiting_for_signal" && step.signalName !== undefined) {
-        waiting = {
-          stepName: step.stepName,
-          signalName: step.signalName,
-          startedAt: step.startedAt,
-          signalJsonSchema: step.signalJsonSchema,
-        };
-        break;
-      }
+    for (const waiting of signalWaitsOf(wf)) {
+      const parsed = parseApprovalSignal(waiting.signalName);
+      const meta =
+        parsed && journalStorage
+          ? await readApprovalStartMetadata(
+              journalStorage,
+              wf.workflowId,
+              waiting.stepName,
+              parsed.toolCallId,
+            )
+          : { toolName: undefined, toolInput: undefined, agentThread: undefined };
+
+      out.push({
+        workflowId: wf.workflowId,
+        workflowName: wf.workflowName,
+        namespace: wf.namespace,
+        stepName: waiting.stepName,
+        signalName: waiting.signalName,
+        isApproval: parsed !== null,
+        suspendedAt: waiting.startedAt,
+        ...(waiting.signalJsonSchema !== undefined && {
+          signalJsonSchema: waiting.signalJsonSchema,
+        }),
+        ...(parsed && { toolCallId: parsed.toolCallId }),
+        ...(meta.toolName !== undefined && { toolName: meta.toolName }),
+        ...(meta.toolInput !== undefined && { toolInput: meta.toolInput }),
+        ...(meta.agentThread !== undefined && { agentThread: meta.agentThread }),
+      });
     }
-    if (!waiting) continue;
+  }
+  return out;
+}
 
-    const parsed = parseApprovalSignal(waiting.signalName);
-    const meta =
-      parsed && journalStorage
-        ? await readApprovalStartMetadata(
-            journalStorage,
-            wf.workflowId,
-            waiting.stepName,
-            parsed.toolCallId,
-          )
-        : { toolName: undefined, toolInput: undefined, agentThread: undefined };
-
-    out.push({
-      workflowId: wf.workflowId,
-      workflowName: wf.workflowName,
-      namespace: wf.namespace,
-      stepName: waiting.stepName,
-      signalName: waiting.signalName,
-      isApproval: parsed !== null,
-      suspendedAt: waiting.startedAt,
-      ...(waiting.signalJsonSchema !== undefined && {
-        signalJsonSchema: waiting.signalJsonSchema,
-      }),
-      ...(parsed && { toolCallId: parsed.toolCallId }),
-      ...(meta.toolName !== undefined && { toolName: meta.toolName }),
-      ...(meta.toolInput !== undefined && { toolInput: meta.toolInput }),
-      ...(meta.agentThread !== undefined && { agentThread: meta.agentThread }),
-    });
+/** Every signal a suspended run's steps wait on, in step order. */
+function signalWaitsOf(wf: WorkflowState): Array<{
+  readonly stepName: string;
+  readonly signalName: string;
+  readonly startedAt: Date | undefined;
+  readonly signalJsonSchema: unknown;
+}> {
+  const out: Array<{
+    stepName: string;
+    signalName: string;
+    startedAt: Date | undefined;
+    signalJsonSchema: unknown;
+  }> = [];
+  for (const step of Object.values(wf.steps)) {
+    const names = stepSignalNames(step);
+    for (const signalName of names) {
+      const wait = step.waits?.find((w) => w.signalName === signalName);
+      out.push({
+        stepName: step.stepName,
+        signalName,
+        startedAt: step.startedAt,
+        signalJsonSchema:
+          wait?.signalJsonSchema ??
+          (step.signalName === signalName ? step.signalJsonSchema : undefined),
+      });
+    }
   }
   return out;
 }

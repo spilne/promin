@@ -3,9 +3,11 @@ import { extractJson } from "../dag/output-schema.ts";
 import {
   checkAnswers,
   DecisionAnswerError,
+  normalizedScore,
   type DecisionAnswer,
   type DecisionProvider,
   type DecisionQuestion,
+  type DecisionUsage,
 } from "./types.ts";
 
 export const DECIDE_TOOL_NAME = "decide";
@@ -100,7 +102,7 @@ function answerFromValue(params: {
     }
     return {
       score: params.value,
-      normalized: params.value / (params.question.levels.length - 1),
+      normalized: normalizedScore({ score: params.value, levels: params.question.levels.length }),
       probabilities: params.question.levels.map((_, index) => (index === params.value ? 1 : 0)),
       probabilitySource: "none",
     };
@@ -145,7 +147,12 @@ function proseInput(content: string | null): unknown {
   }
 }
 
-/** Create a deterministic decision provider over an existing chat model. */
+/**
+ * Create a decision provider over an existing chat model: the model must
+ * answer through a forced `decide` tool call (or a JSON reply), which is
+ * checked against the questions. Asks at temperature 0; answers can still
+ * vary between calls.
+ */
 export function createLlmDecisionProvider(options: {
   readonly llm: LLMProvider;
   readonly model: string;
@@ -166,22 +173,26 @@ export function createLlmDecisionProvider(options: {
         temperature: 0,
         ...(request.signal !== undefined && { signal: request.signal }),
       });
-      const toolCall = response.toolCalls?.find((call) => call.name === DECIDE_TOOL_NAME);
-      if (toolCall?.inputError !== undefined) invalid("answers", toolCall.inputError);
-      const answers = checkedAnswers({
-        raw: toolCall?.input ?? proseInput(response.content),
-        questions: request.questions,
-      });
-      return {
-        answers,
-        model: options.model,
-        ...(response.usage !== undefined && {
-          usage: {
-            inputTokens: response.usage.inputTokens,
-            outputTokens: response.usage.outputTokens,
-          },
-        }),
-      };
+      const usage: DecisionUsage | undefined =
+        response.usage === undefined
+          ? undefined
+          : { inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens };
+      let answers: Readonly<Record<string, DecisionAnswer>>;
+      try {
+        const toolCall = response.toolCalls?.find((call) => call.name === DECIDE_TOOL_NAME);
+        if (toolCall?.inputError !== undefined) invalid("answers", toolCall.inputError);
+        answers = checkedAnswers({
+          raw: toolCall?.input ?? proseInput(response.content),
+          questions: request.questions,
+        });
+      } catch (error) {
+        // The call happened: a rejected answer still reports what it spent.
+        if (error instanceof DecisionAnswerError && usage !== undefined) {
+          throw new DecisionAnswerError(error.message, { usage });
+        }
+        throw error;
+      }
+      return { answers, model: options.model, ...(usage !== undefined && { usage }) };
     },
   };
 }

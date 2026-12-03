@@ -191,3 +191,93 @@ describe("DAG recipe schema", () => {
     }
   });
 });
+
+describe("DAG recipe schema — limits and names", () => {
+  it("rejects deep conditions quickly, before parsing them", () => {
+    let condition: Record<string, unknown> = { kind: "exists", path: "x" };
+    for (let depth = 0; depth < 5_000; depth++) condition = { kind: "not", of: condition };
+    const started = performance.now();
+
+    const issues = recipeIssues({
+      ...ok,
+      nodes: [...ok.nodes, { id: "n2", kind: "agent", agentId: "a", inputs: {} }],
+      edges: [{ from: "n1", to: "n2", condition }],
+      terminals: ["n2"],
+    });
+
+    expect(issues).toEqual(["edges[0].condition: condition nesting exceeds 8"]);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
+  it("rejects node ids an object inherits", () => {
+    for (const id of ["__proto__", "constructor", "toString"]) {
+      const issues = recipeIssues({
+        ...ok,
+        nodes: [{ ...ok.nodes[0], id }],
+        entry: [id],
+        terminals: [id],
+      });
+      expect(issues).toContain("nodes[0].id: is a reserved name");
+    }
+  });
+
+  it("rejects empty names, an empty recipe and empty combinators", () => {
+    expect(recipeIssues({ ...ok, nodes: [{ ...ok.nodes[0], agentId: "" }] })).toEqual([
+      expect.stringContaining("nodes[0].agentId"),
+    ]);
+    expect(recipeIssues({ ...ok, nodes: [], entry: [], terminals: [] })).toEqual([
+      expect.stringContaining("nodes"),
+    ]);
+    expect(
+      recipeIssues({
+        ...ok,
+        nodes: [
+          {
+            ...ok.nodes[0],
+            repeat: { until: { kind: "and", all: [] }, maxIterations: 2 },
+          },
+        ],
+      }),
+    ).toEqual([expect.stringContaining("nodes[0].repeat.until.all")]);
+  });
+
+  it("rejects an approval timeout policy without a timeout", () => {
+    expect(
+      recipeIssues({
+        ...ok,
+        nodes: [{ id: "n1", kind: "approval", inputs: {}, onTimeout: "fail" }],
+      }),
+    ).toEqual(["nodes[0].onTimeout: onTimeout needs timeoutMs"]);
+  });
+
+  it("rejects a literal fan-out that is not an array or is longer than maxItems", () => {
+    const fan = (value: unknown) =>
+      recipeIssues({
+        ...ok,
+        nodes: [
+          {
+            ...ok.nodes[0],
+            forEach: { items: { kind: "literal", value }, as: "item", maxItems: 2 },
+          },
+        ],
+      });
+
+    expect(fan("one")).toEqual(["nodes[0].forEach.items: a literal must be an array"]);
+    expect(fan([1, 2, 3])).toEqual([
+      "nodes[0].forEach.items: a literal has 3 items, more than maxItems 2",
+    ]);
+    expect(fan([1, 2])).toEqual([]);
+  });
+
+  it("caps the number of nodes", () => {
+    const nodes = Array.from({ length: 201 }, (_, index) => ({
+      id: `n${index}`,
+      kind: "agent",
+      agentId: "a",
+      inputs: {},
+    }));
+    expect(recipeIssues({ ...ok, nodes, entry: ["n0"], terminals: ["n0"] })).toEqual([
+      expect.stringContaining("nodes"),
+    ]);
+  });
+});

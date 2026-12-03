@@ -1,10 +1,46 @@
 import type { ActivityYield } from "@promin/workflow";
 
 import { formatToolError } from "../../agent-shared.ts";
-import { EMPTY_USAGE, llmCallUsage, type TurnBudget } from "../../budget/budget.ts";
-import { decideWithRetry } from "../../decision/decide-with-retry.ts";
+import {
+  EMPTY_USAGE,
+  llmCallUsage,
+  type BudgetUsage,
+  type TurnBudget,
+} from "../../budget/budget.ts";
+import type { ModelCostRates } from "../../metrics/types.ts";
+import {
+  decideWithRetry,
+  DecisionFailedError,
+  type DecisionCalls,
+} from "../../decision/decide-with-retry.ts";
 import type { DecideNode } from "../types.ts";
 import { nodeKey, type AttemptOutcome, type NodeRunEnv } from "./env.ts";
+
+/** What a decision's calls spent: every call, with the tokens they reported. */
+function decisionSpend(params: {
+  readonly calls: DecisionCalls;
+  readonly rates: ModelCostRates | undefined;
+}): BudgetUsage {
+  const { usage, calls } = params.calls;
+  const spent = llmCallUsage({
+    usage:
+      usage === undefined
+        ? undefined
+        : { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens ?? 0 },
+    rates: params.rates,
+  });
+  return { ...spent, llmCalls: Math.max(1, calls) };
+}
+
+/** What a failed decision spent: its calls when known, else one call. */
+function failedDecisionSpend(params: {
+  readonly error: unknown;
+  readonly rates: ModelCostRates | undefined;
+}): BudgetUsage {
+  const calls: DecisionCalls =
+    params.error instanceof DecisionFailedError ? params.error : { calls: 1 };
+  return decisionSpend({ calls, rates: params.rates });
+}
 
 /** Run and journal one typed decision call. */
 export function* runDecide(
@@ -26,13 +62,16 @@ export function* runDecide(
           { idempotent: true },
         );
   const controller = new AbortController();
+  let timedOut = false;
   const onParentAbort = (): void => controller.abort(params.signal.reason);
   if (params.signal.aborted) onParentAbort();
   else params.signal.addEventListener("abort", onParentAbort, { once: true });
   let timer: { clear(): void } | undefined;
   if (timeoutMs !== undefined && timing !== undefined && !controller.signal.aborted) {
-    const expire = (): void =>
+    const expire = (): void => {
+      timedOut = true;
       controller.abort(new Error(`node "${params.node.id}" timed out after ${timeoutMs}ms`));
+    };
     const remaining = timing.startedAt + timeoutMs - env.clock.currentTimeMs();
     if (remaining <= 0) expire();
     else timer = env.clock.setTimeout(expire, remaining);
@@ -85,23 +124,35 @@ export function* runDecide(
             },
             clock: env.clock,
           });
-          const usage = result.usage
-            ? {
-                inputTokens: result.usage.inputTokens,
-                outputTokens: result.usage.outputTokens ?? 0,
-              }
-            : undefined;
           return {
             ok: true,
             output: result.answers,
-            spend: llmCallUsage({ usage, rates: resolved.rates }),
+            spend: decisionSpend({ calls: result, rates: resolved.rates }),
           };
         } catch (error) {
+          const spend = failedDecisionSpend({ error, rates: resolved.rates });
+          if (timedOut) {
+            return {
+              ok: false,
+              error: `node_timeout: node "${params.node.id}" ran past ${timeoutMs}ms`,
+              retryable: false,
+              spend,
+            };
+          }
+          if (params.signal.aborted) {
+            return {
+              ok: false,
+              error: `node "${params.node.id}" was cancelled`,
+              retryable: false,
+              cancelled: true,
+              spend,
+            };
+          }
           return {
             ok: false,
             error: `decision_failed: ${formatToolError(error)}`,
             retryable: false,
-            spend: llmCallUsage({ usage: undefined, rates: resolved.rates }),
+            spend,
           };
         }
       },

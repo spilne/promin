@@ -43,6 +43,7 @@ export {
   summarizeWaits,
   type WorkflowWait,
 } from "./lib/durable/workflow-waits.ts";
+export { stepSignalNames, type StepWait } from "./lib/durable/step-waits.ts";
 export {
   deliverEvent,
   type DeliverEventParams,
@@ -582,6 +583,7 @@ export {
 // packages: persisted retry shape, typed-error constraint, step cache and
 // stream source/sink contracts.
 export {
+  retryAsync,
   type RetryPolicy,
   type WorkflowRetryPolicy,
   RETRY_POLICY_DEFAULTS,

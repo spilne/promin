@@ -367,4 +367,55 @@ describe("createDagWorkflow — forEach", () => {
     expect(recovered.result.nodeOutputs.research).toEqual(["R:0", "R:1", "R:2"]);
     expect(calls).toEqual([1, 1, 2]);
   });
+
+  it("fails a typed fan-out with the item that failed, not the siblings it stopped", async () => {
+    const started: number[] = [];
+    const worker = invokeAgent(async (input, opts) => {
+      const index = Number(/"index"\s*:\s*(\d+)/.exec(input.task)?.[1]);
+      started.push(index);
+      if (index === 2) {
+        await until(() => started.length === 3);
+        return textOnly("not json at all");
+      }
+      await new Promise<void>((resolve) => {
+        if (opts?.signal?.aborted) resolve();
+        else opts?.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...textOnly("stopped"), finishReason: Promise.resolve("cancelled" as const) };
+    });
+    const dag: AgenticDagRecipe = {
+      id: "typed-fail-fast",
+      version: "v1",
+      nodes: [
+        {
+          id: "n1",
+          kind: "agent",
+          agentId: "worker",
+          inputs: {},
+          output: {
+            schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+          },
+          forEach: {
+            items: { kind: "initial", path: "items" },
+            as: "item",
+            maxItems: 3,
+            concurrency: 3,
+            onItemError: "fail",
+          },
+        },
+      ],
+      edges: [],
+      entry: ["n1"],
+      terminals: ["n1"],
+    };
+
+    const { result } = await runDag({
+      dag,
+      resolver: makeResolver({ worker }),
+      initialInput: { items: ["a", "b", "c"] },
+    });
+
+    expect(result.errors.n1).toMatch(/^output_schema_mismatch/);
+    expect(result.errors["n1.item-0"]).toBe('node "n1" was cancelled');
+  });
 });

@@ -64,6 +64,15 @@ export function* runRepeat<N extends DagNode>(
       ? remainingBudget({ budget: params.share, usage: spend })
       : undefined;
     const empty = budget ? emptyDimension(budget) : undefined;
+    if (empty && iteration === 0) {
+      return {
+        ok: false,
+        error: `budget_exceeded: no ${empty} left for node "${params.node.id}"`,
+        retryable: false,
+        spend,
+        iterations: 0,
+      };
+    }
     if (empty) {
       return exhausted({
         nodeId: params.node.id,

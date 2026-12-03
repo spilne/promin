@@ -22,7 +22,8 @@ export function pickPath(value: unknown, path: string): unknown {
       const idx = Number.parseInt(part, 10);
       cur = Number.isFinite(idx) ? cur[idx] : undefined;
     } else if (typeof cur === "object") {
-      cur = (cur as Record<string, unknown>)[part];
+      // Own properties only: a path never reads an inherited member.
+      cur = Object.hasOwn(cur, part) ? (cur as Record<string, unknown>)[part] : undefined;
     } else {
       return undefined;
     }
@@ -41,10 +42,12 @@ export function checkBlockers(args: {
   errors: Readonly<Record<string, string>>;
   skipped: ReadonlySet<string>;
 }): string | null {
+  const has = (record: Readonly<Record<string, unknown>>, key: string): boolean =>
+    Object.hasOwn(record, key);
   if (args.join === "any" && args.incomingEdges.length > 0) {
     const eligible = args.incomingEdges.some(
       (edge) =>
-        edge.from in args.outputs &&
+        has(args.outputs, edge.from) &&
         (edge.condition === undefined ||
           evaluateCondition({ condition: edge.condition, value: args.outputs[edge.from] })),
     );
@@ -54,7 +57,7 @@ export function checkBlockers(args: {
     if (args.skipped.has(e.from)) {
       return `upstream node ${e.from} was skipped`;
     }
-    if (e.from in args.errors && !(e.from in args.outputs)) {
+    if (has(args.errors, e.from) && !has(args.outputs, e.from)) {
       return `upstream node ${e.from} failed`;
     }
     if (e.condition) {
@@ -89,7 +92,7 @@ export function resolveNodeInputSource(args: {
     case "initial":
       return pickPath(args.initial, src.path);
     case "node": {
-      if (!(src.nodeId in args.outputs)) {
+      if (!Object.hasOwn(args.outputs, src.nodeId)) {
         return null;
       }
       return pickPath(args.outputs[src.nodeId], src.path);

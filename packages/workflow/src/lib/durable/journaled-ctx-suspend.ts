@@ -7,6 +7,7 @@
 
 import type { JournalExit } from "./activity-journal.ts";
 import { WorkflowSuspendedError } from "./durable-pipeline-error.ts";
+import { parkStep } from "./step-waits.ts";
 import {
   decodeSignalExitValue,
   rehydrateFailure,
@@ -74,18 +75,18 @@ export function makeSleep(env: JournaledCtxEnv): JournaledContext<unknown, unkno
 
       // Still sleeping — mark the WORKFLOW as suspended at step level so the
       // existing DefaultSleepScanner (which scans step.wakeAt) picks it up.
-      if (workflowStorage) {
-        await workflowStorage.suspendWorkflow({
-          workflowId,
-          stepName,
-          stepUpdate: { status: "sleeping", wakeAt },
-          guard,
-        });
-      }
+      const waits = await parkStep({
+        storage: workflowStorage,
+        workflowId,
+        stepName,
+        wait: { status: "sleeping", wakeAt },
+        guard,
+      });
       throw new WorkflowSuspendedError({
         workflowId,
         stepName,
         reason: "sleep",
+        waits,
         message: `sleeping until ${wakeAt.toISOString()}`,
       });
     })();
@@ -193,31 +194,31 @@ export function makeSignalMethods(env: JournaledCtxEnv): SignalMethods {
         return outcomeOf(stored.exit);
       }
 
-      if (workflowStorage) {
-        await workflowStorage.suspendWorkflow({
-          workflowId,
-          stepName,
-          stepUpdate: {
-            status: "waiting_for_signal",
-            signalName,
-            ...(wakeAt && { signalTimeoutAt: wakeAt }),
-            // Schema snapshot — a dedicated field on `StepState`. The server's
-            // delivery path (POST /api/runs/:id/signal + the public token
-            // complete route) reads `step.signalJsonSchema` and validates
-            // inbound payloads against it before calling deliverSignal. Lives
-            // on the suspend record (not the journal entry) so it survives a
-            // SignalType definition change between suspend and delivery.
-            ...(options?.jsonSchema !== undefined && {
-              signalJsonSchema: options.jsonSchema,
-            }),
-          },
-          guard,
-        });
-      }
+      const waits = await parkStep({
+        storage: workflowStorage,
+        workflowId,
+        stepName,
+        wait: {
+          status: "waiting_for_signal",
+          signalName,
+          ...(wakeAt && { signalTimeoutAt: wakeAt }),
+          // Schema snapshot — a dedicated field on `StepState`. The server's
+          // delivery path (POST /api/runs/:id/signal + the public token
+          // complete route) reads `step.signalJsonSchema` and validates
+          // inbound payloads against it before calling deliverSignal. Lives
+          // on the suspend record (not the journal entry) so it survives a
+          // SignalType definition change between suspend and delivery.
+          ...(options?.jsonSchema !== undefined && {
+            signalJsonSchema: options.jsonSchema,
+          }),
+        },
+        guard,
+      });
       throw new WorkflowSuspendedError({
         workflowId,
         stepName,
         reason: "signal",
+        waits,
         message: wakeAt
           ? `waiting for signal "${signalName}" (timeout at ${wakeAt.toISOString()})`
           : `waiting for signal "${signalName}"`,
