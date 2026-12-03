@@ -292,11 +292,24 @@ const LegacyNodesSchema = z.array(
 export const DagRecipeSchema: z.ZodType<DagRecipe> = RecipeShape;
 const LegacyRecipeSchema = RecipeShape.extend({ nodes: LegacyNodesSchema });
 
+/** The recipe without the registry's timestamps. */
+export function recipeOf(dag: AgenticDagRecipe): AgenticDagRecipe {
+  return {
+    id: dag.id,
+    version: dag.version,
+    nodes: dag.nodes,
+    edges: dag.edges,
+    entry: dag.entry,
+    terminals: dag.terminals,
+    ...(dag.metadata !== undefined && { metadata: dag.metadata }),
+  };
+}
+
 export function readStoredRecipe(stored: AgenticDagRecipe): {
   dag: AgenticDagRecipe;
   legacyProjections?: Map<string, string>;
 } {
-  const { id, version, ...recipe } = stored;
+  const { id, version, ...recipe } = recipeOf(stored);
   if (
     !Array.isArray(recipe.nodes) ||
     recipe.nodes.some((node) => !node || typeof node !== "object" || "kind" in node)

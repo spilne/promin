@@ -38,6 +38,7 @@ import {
   admitTurn,
   DagValidationError,
   MAX_DAG_DEPTH,
+  readStoredRecipe,
   tightenBudget,
   TurnBudgetSchema,
   type AgentBudgets,
@@ -81,8 +82,8 @@ export interface DagGatewayDeps {
   /** Decision models referenced by `decide` nodes — checked before a run starts. */
   readonly decisionModels?: InMemoryDecisionModelCatalog;
   /**
-   * Binds a run's scope to the caller, once per node agent (403
-   * `scope_forbidden`). See `ScopeAuthorizer`.
+   * Binds the run scope to the caller for each target agent and, for work
+   * without an agent, for the tenant scope itself (403 `scope_forbidden`).
    */
   readonly authorizeScope?: ScopeAuthorizer;
   /**
@@ -152,28 +153,33 @@ export async function collectRunTargets(params: {
 }): Promise<
   | {
       readonly agentIds: Set<string>;
+      readonly needsTenantScope: boolean;
       readonly decisionModels: Array<DecisionModelRef>;
     }
   | Response
 > {
   const agentIds = new Set<string>();
+  let needsTenantScope = false;
   const decisionModels: DecisionModelRef[] = [];
   const decisionModelKeys = new Set<string>();
   const visitedAtDepth = new Map<string, number>();
 
   async function visit(dag: RegisteredDag, depth: number): Promise<Response | undefined> {
-    const key = `${dag.id}@${dag.version}`;
+    const key = JSON.stringify([dag.id, dag.version]);
     const priorDepth = visitedAtDepth.get(key);
     if (priorDepth !== undefined && priorDepth <= depth) return undefined;
     visitedAtDepth.set(key, depth);
 
-    for (const node of dag.nodes) {
+    const { nodes } = readStoredRecipe(dag).dag;
+    if (nodes.length === 0) needsTenantScope = true;
+    for (const node of nodes) {
       if (node.kind === "agent") {
         agentIds.add(node.agentId);
         continue;
       }
+      if (node.kind !== "dag") needsTenantScope = true;
       if (node.kind === "decide") {
-        const key = `${node.model.provider}\0${node.model.id}\0${node.model.credentialRef ?? ""}`;
+        const key = JSON.stringify([node.model.provider, node.model.id, node.model.credentialRef]);
         if (!decisionModelKeys.has(key)) {
           decisionModelKeys.add(key);
           decisionModels.push(node.model);
@@ -197,7 +203,13 @@ export async function collectRunTargets(params: {
   }
 
   const refusal = await visit(params.dag, 0);
-  return refusal ?? { agentIds, decisionModels };
+  return (
+    refusal ?? {
+      agentIds,
+      decisionModels,
+      needsTenantScope: needsTenantScope || agentIds.size === 0,
+    }
+  );
 }
 
 export function getDag(deps: DagGatewayDeps) {
@@ -347,6 +359,13 @@ export function runDag(deps: DagGatewayDeps) {
     // invocation. Nodes are re-checked for the kill switch as they run.
     const targets = await collectRunTargets({ registry: deps.registry, dag });
     if (targets instanceof Response) return targets;
+    if (
+      targets.needsTenantScope &&
+      deps.authorizeScope &&
+      !(await deps.authorizeScope({ req, scope }))
+    ) {
+      return jsonError(403, "scope_forbidden");
+    }
     for (const model of targets.decisionModels) {
       if (deps.decisionModels?.get(model.provider, model.id) === undefined) {
         return jsonError(

@@ -7,8 +7,13 @@
 // "restricted"; operator scope (global secrets) only with `x-operator`.
 // ---------------------------------------------------------------------------
 
-import { describe, expect, it } from "bun:test";
-import { composeAgentInstanceId, type AgentScope, type RegisterDagInput } from "@promin/agent";
+import { describe, expect, it, spyOn } from "bun:test";
+import {
+  composeAgentInstanceId,
+  type AgentScope,
+  type RegisterDagInput,
+  type RegisteredDag,
+} from "@promin/agent";
 import type { WorkflowState, WorkflowStorage } from "@promin/workflow";
 import type { ScopeAuthorizer } from "../agent-gateway-kit.ts";
 import {
@@ -412,6 +417,69 @@ describe("DAG runs", () => {
     const missing = await server.handle(req("POST", "/api/dags/dag-sub-missing/run", body, asAcme));
     expect(missing.status).toBe(404);
     expect(await errorOf(missing)).toBe("dag_not_found");
+  });
+
+  it("applies per-agent scope authorization to stored kindless versions, including nested versions", async () => {
+    const { server, dags } = await bootDags();
+    const registry = dags!.registry;
+    const get = registry.get.bind(registry);
+    spyOn(registry, "get").mockImplementation(async (params) => {
+      const dag = await get(params);
+      if (!dag || !["dag-restricted", "child-restricted"].includes(dag.id)) return dag;
+      return {
+        ...dag,
+        nodes: [{ id: "n1", agentId: "restricted", inputs: {}, outputPath: "text" }],
+      } as unknown as RegisteredDag;
+    });
+    for (const id of ["restricted", "sub-restricted"]) {
+      const response = await server.handle(run(id, { namespaceId: "acme", ownerId: "alice" }));
+      expect(response.status).toBe(403);
+      expect(await errorOf(response)).toBe("scope_forbidden");
+    }
+  });
+
+  it("authorizes the tenant scope for standalone and nested agentless work", async () => {
+    const { server, dags } = await boot({
+      dags: true,
+      authorizeScope: ({ scope }) =>
+        scope.kind !== "operator" &&
+        (scope.agentId === "support" ||
+          (scope.namespaceId === "acme" && scope.ownerId === "alice")),
+    });
+    const child = {
+      id: "dag-transform",
+      version: "v1",
+      nodes: [
+        {
+          id: "x",
+          kind: "transform" as const,
+          inputs: {},
+          ops: [{ op: "collect" as const, fields: [] }],
+        },
+      ],
+      edges: [],
+      entry: ["x"],
+      terminals: ["x"],
+    };
+    await dags!.registry.register(child);
+    await dags!.registry.register({
+      ...dagOf("support"),
+      id: "dag-mixed",
+      nodes: [
+        ...dagOf("support").nodes,
+        { id: "sub", kind: "dag", dagId: child.id, version: child.version, inputs: {} },
+      ],
+      edges: [{ from: "n1", to: "sub" }],
+      terminals: ["sub"],
+    });
+    for (const id of ["transform", "mixed"]) {
+      const refused = await server.handle(run(id, { namespaceId: "foreign", ownerId: "alice" }));
+      expect(refused.status).toBe(403);
+      expect(await errorOf(refused)).toBe("scope_forbidden");
+      expect((await server.handle(run(id, { namespaceId: "acme", ownerId: "alice" }))).status).toBe(
+        202,
+      );
+    }
   });
 
   it("starts a run and answers with its id; every node runs bound to the caller's scope", async () => {

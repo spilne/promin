@@ -75,7 +75,7 @@ import {
   resolveNodeInputSource,
 } from "./dag-helpers.ts";
 import { emptyDimension, startShare, waitingWeight } from "./node-budget.ts";
-import { readStoredRecipe } from "./recipe-schema.ts";
+import { readStoredRecipe, recipeOf } from "./recipe-schema.ts";
 import { runAgentAttempt } from "./runners/agent-attempt.ts";
 import { runApproval } from "./runners/approval.ts";
 import { withAttempts } from "./runners/attempts.ts";
@@ -239,19 +239,6 @@ function subtractUsage(params: {
     costUsd: Math.max(0, params.usage.costUsd - params.excluded.costUsd),
     llmCalls: Math.max(0, params.usage.llmCalls - params.excluded.llmCalls),
     toolCalls: Math.max(0, params.usage.toolCalls - params.excluded.toolCalls),
-  };
-}
-
-/** The recipe without the registry's timestamps. */
-function recipeOf(dag: AgenticDagRecipe): AgenticDagRecipe {
-  return {
-    id: dag.id,
-    version: dag.version,
-    nodes: dag.nodes,
-    edges: dag.edges,
-    entry: dag.entry,
-    terminals: dag.terminals,
-    ...(dag.metadata !== undefined && { metadata: dag.metadata }),
   };
 }
 

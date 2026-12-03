@@ -998,7 +998,12 @@ export type {
 // Agentic DAG — operator-authored multi-agent execution graph.
 export { pickPath } from "./dag/dag-helpers.ts";
 export { evaluateCondition, conditionDepth, MAX_CONDITION_DEPTH } from "./dag/conditions.ts";
-export { DagRecipeSchema, recipeIssues, NODE_ID_PATTERN } from "./dag/recipe-schema.ts";
+export {
+  DagRecipeSchema,
+  readStoredRecipe,
+  recipeIssues,
+  NODE_ID_PATTERN,
+} from "./dag/recipe-schema.ts";
 export { validateDag, topologicalOrder } from "./dag/validate.ts";
 export { AgentRefusedError, DagValidationError, isAgentRefusal } from "./dag/types.ts";
 export { applyTransform, TransformError } from "./dag/transform.ts";
