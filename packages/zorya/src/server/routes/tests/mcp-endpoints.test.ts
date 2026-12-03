@@ -46,7 +46,7 @@ const whoami = createScopedTool({
 
 const authorizeScope: ScopeAuthorizer = ({ req, scope }) =>
   scope.kind === "operator"
-    ? req.headers.get("x-operator") === "yes"
+    ? req.headers.get("x-operator") === "yes" || req.headers.get("x-operator") === scope.resource
     : req.headers.get("x-tenant") === scope.namespaceId;
 
 async function boot() {
@@ -131,7 +131,12 @@ function initialize(path: string, headers: Record<string, string> = {}): Request
 function api(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
   return new Request(`http://zorya.test${path}`, {
     method,
-    headers: { "content-type": "application/json", authorization: `Bearer ${API_KEY}`, ...headers },
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${API_KEY}`,
+      "x-operator": "yes",
+      ...headers,
+    },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   });
 }
@@ -265,6 +270,30 @@ describe("endpoints defined in host code", () => {
 });
 
 describe("/api/mcp-endpoints", () => {
+  it("requires operator authorization for catalog access and registry changes", async () => {
+    const { server } = await boot();
+    for (const [method, path] of [
+      ["GET", "/api/mcp-endpoints/_catalog"],
+      ["PATCH", "/api/mcp-endpoints/math"],
+      ["DELETE", "/api/mcp-endpoints/math"],
+    ] as const) {
+      const denied = await server.handle(
+        api(method, path, undefined, {
+          "x-operator": "no",
+          "x-tenant": "acme",
+        }),
+      );
+      expect(denied.status).toBe(403);
+    }
+    const callOnly = await server.handle(
+      api("GET", "/api/mcp-endpoints/math", undefined, {
+        "x-operator": "mcp-endpoint",
+      }),
+    );
+    expect(callOnly.status).toBe(403);
+    expect((await server.handle(api("GET", "/api/mcp-endpoints/math"))).status).toBe(200);
+  });
+
   it("creates, previews, edits and kill-switches an endpoint", async () => {
     const { server } = await boot();
     const created = await server.handle(

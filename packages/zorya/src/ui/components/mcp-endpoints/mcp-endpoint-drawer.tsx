@@ -15,6 +15,7 @@ import type {
   McpEndpointToolBinding,
   RegisteredMcpEndpoint,
 } from "../../../server/routes/mcp-endpoints.ts";
+import { formatNamespaces, parseList, parseNamespaces } from "../../lib/mcp-endpoint-form.ts";
 import { useFetch } from "../../hooks/use-fetch.ts";
 import { useNamespace } from "../../hooks/use-namespace.ts";
 import { VersionsPanel } from "../ui/versions-panel.tsx";
@@ -55,7 +56,7 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
   const [description, setDescription] = useState(endpoint.metadata.description ?? "");
   const [instructions, setInstructions] = useState(endpoint.instructions ?? "");
   const [tags, setTags] = useState(endpoint.metadata.tags.join(", "));
-  const [namespaces, setNamespaces] = useState((endpoint.namespaces ?? []).join(", "));
+  const [namespaces, setNamespaces] = useState(formatNamespaces(endpoint.namespaces));
   const [capabilities, setCapabilities] = useState(endpoint.capabilities.join(", "));
   const [trustClientApproval, setTrustClientApproval] = useState(endpoint.trustClientApproval);
   const [enabled, setEnabled] = useState(endpoint.enabled);
@@ -112,13 +113,12 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
     if (!canSave) return;
     setSaving(true);
     setError(null);
-    const nsList = parseList(namespaces);
     const content = {
       title: title.trim() || null,
       instructions: instructions.trim() || null,
       tools: bindings,
       capabilities: parseList(capabilities),
-      namespaces: nsList.length > 0 ? nsList : null,
+      namespaces: parseNamespaces(namespaces),
       trustClientApproval,
       metadata: { description: description.trim() || null, tags: parseList(tags) },
     };
@@ -276,10 +276,13 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
           </section>
 
           <div class="grid grid-cols-2 gap-3">
-            <Field label="Namespaces" hint="Tenants that may use it. Empty: every namespace.">
+            <Field
+              label="Namespaces"
+              hint="Use * for every namespace. Leave blank to deny all tenants."
+            >
               <input
                 class="input input-bordered input-sm font-mono"
-                placeholder="all namespaces"
+                placeholder="none"
                 value={namespaces}
                 onInput={(e) => setNamespaces((e.target as HTMLInputElement).value)}
               />
@@ -511,11 +514,4 @@ function Field(props: { label: string; hint?: string; children: ComponentChildre
       {props.hint && <span class="text-[10px] text-base-content/40 mt-1">{props.hint}</span>}
     </label>
   );
-}
-
-function parseList(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
 }

@@ -202,7 +202,7 @@ function successResult(tool: AgentTool<any, any>, output: unknown): CallToolResu
         : (JSON.stringify(output) ?? "");
   return {
     content: [{ type: "text", text }],
-    ...(isPlainObject(output) && { structuredContent: output }),
+    ...(tool.toModelOutput === undefined && isPlainObject(output) && { structuredContent: output }),
   };
 }
 

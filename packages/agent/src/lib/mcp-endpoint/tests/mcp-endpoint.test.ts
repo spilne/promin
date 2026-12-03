@@ -278,6 +278,24 @@ describe("handleMcpEndpointRequest", () => {
     await client.close();
   });
 
+  it("returns only the model projection when a formatter is provided", async () => {
+    const receipt = tool({
+      name: "receipt",
+      description: "Read a receipt.",
+      parameters: z.object({}),
+      execute: async () => ({ status: "paid", internalReference: "private" }),
+      toModelOutput: (output) => output.status,
+    });
+    const client = await connect({
+      endpoint: registered({ tools: [{ tool: "receipt" }] }),
+      shared: { receipt },
+    });
+    const result = await client.callTool({ name: "receipt", arguments: {} });
+    expect(result.content).toEqual([{ type: "text", text: "paid" }]);
+    expect(result.structuredContent).toBeUndefined();
+    await client.close();
+  });
+
   it("runs scoped tools in the caller's scope", async () => {
     const client = await connect({
       endpoint: registered({ tools: [{ tool: "whoami" }] }),
