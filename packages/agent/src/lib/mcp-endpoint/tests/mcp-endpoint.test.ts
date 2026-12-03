@@ -75,12 +75,16 @@ async function connect(params: {
   shared: Record<string, AgentTool<any, any>>;
   scope?: { namespaceId?: string; resourceId?: string };
   clock?: FakeWallClock;
+  requestSignal?: AbortSignal;
 }): Promise<Client> {
   const tools = resolveMcpEndpointTools({ endpoint: params.endpoint, shared: params.shared });
   const transport = new StreamableHTTPClientTransport(new URL("http://zorya.test/mcp/demo"), {
     fetch: (url, init) =>
       handleMcpEndpointRequest({
-        req: new Request(String(url), init),
+        req: new Request(String(url), {
+          ...init,
+          ...(params.requestSignal && { signal: params.requestSignal }),
+        }),
         endpoint: params.endpoint,
         tools,
         scope: params.scope ?? {},
@@ -319,6 +323,30 @@ describe("handleMcpEndpointRequest", () => {
     expect(thrown).toMatchObject({ isError: true, content: [{ type: "text", text: "kaboom" }] });
     const unknown = await client.callTool({ name: "nope", arguments: {} });
     expect(unknown.isError).toBe(true);
+    await client.close();
+  });
+
+  it("aborts running tools when the HTTP caller disconnects", async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const untilDisconnect = tool({
+      ...hang,
+      execute: async (input, ctx) => {
+        started.resolve();
+        return hang.execute(input, ctx);
+      },
+    });
+    const client = await connect({
+      endpoint: registered({ tools: [{ tool: "hang" }] }),
+      shared: { hang: untilDisconnect },
+      requestSignal: controller.signal,
+    });
+    const pending = client.callTool({ name: "hang", arguments: {} });
+    await started.promise;
+    controller.abort(new Error("caller disconnected"));
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: "caller disconnected" }]);
     await client.close();
   });
 
