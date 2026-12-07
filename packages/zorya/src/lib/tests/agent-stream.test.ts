@@ -20,7 +20,7 @@
 
 import { describe, it, expect } from "bun:test";
 import { InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
-import { WorkerControlSocket } from "@promin/zorya-client";
+import { WorkerControlSocket, ZoryaClient, ZoryaWorker } from "@promin/zorya-client";
 import { ZoryaServer } from "../../server/server.ts";
 import { LocalWorkflows } from "../../index.ts";
 
@@ -200,6 +200,171 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
       await ws.stop();
     } finally {
       close();
+    }
+  });
+
+  it("drops frames from a worker that does not host the run: a viewer never sees another run's events", async () => {
+    const { server, url, close } = listenServer();
+    try {
+      // The worker hosts run X only. It still carries a stream of X from an
+      // earlier connection (to an instance that has since restarted), and
+      // keeps sending its frames under the id that instance gave it.
+      const ws = new WorkerControlSocket({ url, workerId: "w-other", reconnectDelayMs: 50 });
+      const asked: Array<{ streamId: string; workflowId: string }> = [];
+      ws.onCommand("agent-stream-start", (args) => {
+        asked.push(args as { streamId: string; workflowId: string });
+        return { hosted: false };
+      });
+      ws.onCommand("agent-stream-stop", () => ({ ok: true }));
+      ws.start();
+      await waitFor(
+        () => server.workerWs.connectedWorkers(),
+        (xs) => xs.includes("w-other"),
+      );
+
+      const ac = new AbortController();
+      const viewer = await fetch(`${url}/api/runs/run-Y/agent-stream`, { signal: ac.signal });
+      const iter = readSSE(viewer.body!);
+      expect((await iter.next()).value!.event).toBe("ready");
+      await waitFor(
+        () => asked.length,
+        (n) => n === 1,
+      );
+      const streamOfY = asked[0]!.streamId;
+
+      // Stale ids of the form a restarted instance would hand out again, and
+      // even run Y's own stream id: this worker said it does not host Y.
+      for (const streamId of ["s-1", "s-2", streamOfY]) {
+        ws.sendFrame(streamId, { type: "token.delta", payload: { delta: "secret of run X" } });
+      }
+      // A second worker that does host Y delivers; its frame is the first thing the viewer gets.
+      const host = new WorkerControlSocket({ url, workerId: "w-host", reconnectDelayMs: 50 });
+      let hostStream: string | undefined;
+      host.onCommand("agent-stream-start", (args) => {
+        const { streamId, workflowId } = args as { streamId: string; workflowId: string };
+        if (workflowId !== "run-Y") return { hosted: false };
+        hostStream = streamId;
+        return { hosted: true };
+      });
+      host.onCommand("agent-stream-stop", () => ({ ok: true }));
+      host.start();
+      // A worker that connects while a stream is open is asked for it too.
+      await waitFor(
+        () => hostStream,
+        (id) => id !== undefined,
+      );
+      await waitFor(
+        () => host.sendFrame(hostStream!, { type: "token.delta", payload: { delta: "from Y" } }),
+        (sent) => sent,
+      );
+      const first = await iter.next();
+      expect(JSON.parse(first.value!.data)).toEqual({
+        type: "token.delta",
+        payload: { delta: "from Y" },
+      });
+
+      ac.abort();
+      await ws.stop();
+      await host.stop();
+    } finally {
+      close();
+    }
+  });
+
+  it("a worker drops its stream subscriptions when its socket goes away", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const server = new ZoryaServer({
+      insecure: true,
+      workflows: new LocalWorkflows({
+        storage,
+        runner: createWorkflowRunner({ storage }),
+        definitions: {},
+        sleepScanIntervalMs: 0,
+      }),
+      remoteWorkers: {},
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const handle = server.listen({ port: 0, hostname: "127.0.0.1" });
+    const url = `http://127.0.0.1:${handle.port}`;
+    const worker = new ZoryaWorker({
+      client: new ZoryaClient({ url, retry: { maxElapsedMs: 200 } }),
+      workflows: [],
+      workerId: "w-drops",
+      pollWorkflowStarts: false,
+      onError: () => {},
+    });
+    try {
+      const bus = makeBus<unknown>();
+      let subscribed = 0;
+      worker.registerStream("run-X", (observer) => {
+        subscribed++;
+        const unsubscribe = bus.subscribe(observer);
+        return () => {
+          subscribed--;
+          unsubscribe();
+        };
+      });
+      worker.start();
+      await waitFor(
+        () => server.workerWs.connectedWorkers(),
+        (xs) => xs.includes("w-drops"),
+      );
+      // A viewer that never unsubscribes: no agent-stream-stop is ever sent.
+      server.agentStreamHub.subscribe({
+        workflowId: "run-X",
+        sink: { push: () => {}, close: () => {} },
+      });
+      await waitFor(
+        () => subscribed,
+        (n) => n === 1,
+      );
+
+      // The instance goes away; the worker is left holding the stream.
+      await server.stop();
+      await waitFor(
+        () => subscribed,
+        (n) => n === 0,
+        5_000,
+      );
+      expect(subscribed).toBe(0);
+    } finally {
+      await worker.stop({ timeoutMs: 0 }).catch(() => {});
+      await server.stop().catch(() => {});
+    }
+  });
+
+  it("gives every stream an id no other instance or restart will hand out", async () => {
+    const a = listenServer();
+    const b = listenServer();
+    try {
+      const ids: string[] = [];
+      for (const { server, url } of [a, b]) {
+        const ws = new WorkerControlSocket({ url, workerId: "w-ids", reconnectDelayMs: 50 });
+        ws.onCommand("agent-stream-start", (args) => {
+          ids.push((args as { streamId: string }).streamId);
+          return { hosted: false };
+        });
+        ws.start();
+        await waitFor(
+          () => server.workerWs.connectedWorkers(),
+          (xs) => xs.includes("w-ids"),
+        );
+        const ac = new AbortController();
+        const res = await fetch(`${url}/api/runs/run-1/agent-stream`, { signal: ac.signal });
+        await readSSE(res.body!).next();
+        await waitFor(
+          () => ids.length,
+          (n) => n === (server === a.server ? 1 : 2),
+        );
+        ac.abort();
+        await ws.stop();
+      }
+      // Two fresh instances, each opening its first stream.
+      expect(ids[0]).not.toBe(ids[1]);
+      for (const id of ids) expect(id.length).toBeGreaterThanOrEqual(32);
+    } finally {
+      a.close();
+      b.close();
     }
   });
 

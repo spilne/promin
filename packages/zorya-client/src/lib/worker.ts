@@ -590,6 +590,11 @@ export class ZoryaWorker {
     }
     const wasOpen = this.controlOpen;
     this.controlOpen = false;
+    // Streams belong to the connection that asked for them: the server the
+    // socket reaches next (maybe another instance) asks again for what it
+    // still wants, under its own ids.
+    for (const unsubscribe of this.activeStreams.values()) unsubscribe();
+    this.activeStreams.clear();
     this.claims?.setIntervalMs(this.pollFallbackMs);
     if (state === "reconnecting") this.counters.controlSocketFailures++;
     if (wasOpen) this.onWorkAvailable({ counted: false });
