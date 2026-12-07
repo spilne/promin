@@ -53,13 +53,15 @@ export function createFetchUrlTool(config: FetchUrlToolConfig = {}) {
     description: `Fetch the text content of a public http(s) URL. Responses over ${maxBytes} bytes are truncated.`,
     parameters: z.object({ url: z.string().url() }),
     requireApproval: config.requireApproval ?? true,
-    execute: async ({ url }) => {
+    execute: async ({ url }, ctx) => {
       const controller = new AbortController();
       let timedOut = false;
       const timer = clock.setTimeout(() => {
         timedOut = true;
         controller.abort();
       }, timeoutMs);
+      // A turn that is cancelled (or lost its thread's lease) drops the request.
+      const unlink = abortWith({ signal: ctx?.signal, controller });
       try {
         const { response, url: finalUrl } = await outboundFetch({
           url,
@@ -88,6 +90,7 @@ export function createFetchUrlTool(config: FetchUrlToolConfig = {}) {
         throw err;
       } finally {
         timer.clear();
+        unlink();
       }
     },
   });
@@ -138,10 +141,11 @@ export function createWebSearchTool(config: WebToolsConfig = {}) {
     name: "webSearch",
     description: "Search the web using DuckDuckGo and return results.",
     parameters: z.object({ query: z.string() }),
-    execute: async ({ query }) => {
+    execute: async ({ query }, ctx) => {
       const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(query)}&format=json&no_html=1&skip_disambig=1`;
       const controller = new AbortController();
       const timer = clock.setTimeout(() => controller.abort(), timeoutMs);
+      const unlink = abortWith({ signal: ctx?.signal, controller });
       try {
         const resp = await fetch(url, { signal: controller.signal });
         const data = (await resp.json()) as Record<string, unknown>;
@@ -156,9 +160,23 @@ export function createWebSearchTool(config: WebToolsConfig = {}) {
         return results.length ? (results as string[]).join("\n\n") : "No results found.";
       } finally {
         timer.clear();
+        unlink();
       }
     },
   });
+}
+
+/** Abort `controller` when `signal` aborts; the returned function removes the link. */
+function abortWith(params: {
+  readonly signal: AbortSignal | undefined;
+  readonly controller: AbortController;
+}): () => void {
+  const { signal, controller } = params;
+  if (!signal) return () => {};
+  const abort = () => controller.abort(signal.reason);
+  if (signal.aborted) abort();
+  else signal.addEventListener("abort", abort, { once: true });
+  return () => signal.removeEventListener("abort", abort);
 }
 
 /** Prebuilt fetchUrl tool: public hosts only, approval required, 15 s timeout. */

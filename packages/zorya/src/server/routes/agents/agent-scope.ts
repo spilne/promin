@@ -4,14 +4,14 @@
 // Agent, thread ownership checks, turn leases and the common error answers.
 // ---------------------------------------------------------------------------
 
-import type { Agent, AgentThread, AgentTurnGate, RegisteredAgent } from "@promin/agent";
+import type { Agent, AgentThread, RegisteredAgent, TurnFence } from "@promin/agent";
 import {
   composeAgentInstanceId,
   THREAD_AGENT_METADATA_KEY,
   ThreadNotFoundError,
   TurnInProgressError,
 } from "@promin/agent";
-import { SystemWallClock, type RunSecurityContext } from "@promin/workflow";
+import type { RunSecurityContext } from "@promin/workflow";
 import { z } from "zod";
 import { json, jsonError, parseIntParam } from "../../router.ts";
 import { requireActiveNamespace } from "../../namespace-guard.ts";
@@ -440,15 +440,21 @@ function threadSecurityContext(context: SecurityContext | RunSecurityContext): R
 // ---------------------------------------------------------------------------
 
 export interface HeldTurnLease {
-  /** Release the lease (idempotent) and stop extending it. */
+  /**
+   * What the turn run under this lease carries (`AgentInvokeOpts.fence`):
+   * its signal aborts when the lease is lost, which cancels the turn and
+   * stops its transcript writes. Absent when no gate is configured.
+   */
+  readonly fence?: TurnFence;
+  /** Release the lease (idempotent) and stop renewing it. */
   release(): Promise<void>;
 }
 
 /**
- * Take the thread's turn lease when a gate is configured. While held,
- * the lease is extended on the gateway clock every half TTL so a long
- * turn (or stream) never loses it mid-flight. Returns a 409 response on
- * contention.
+ * Take the thread's turn lease when a gate is configured. While held, the
+ * gate renews it so a long turn (or stream) keeps it; pass `fence` to the
+ * turn so it stops if the lease is lost all the same. Returns a 409
+ * response on contention.
  */
 export async function acquireTurnLease(params: {
   readonly deps: AgentGatewayDeps;
@@ -457,36 +463,18 @@ export async function acquireTurnLease(params: {
   const { deps, key } = params;
   const gate = deps.turnGate;
   if (!gate) return { release: async () => {} };
-  let lease: Awaited<ReturnType<AgentTurnGate["acquire"]>>;
   try {
-    lease = await gate.acquire({
+    const held = await gate.hold({
       key,
       ownerId: deps.workerId ?? "gateway",
       policy: deps.defaultTurnPolicy ?? "strict",
     });
+    return { fence: held.fence, release: () => held.release() };
   } catch (err) {
     const conflict = turnInProgress409(err);
     if (conflict) return conflict;
     throw err;
   }
-  const clock = deps.clock ?? SystemWallClock;
-  const ttlMs = Math.max(1, lease.expiresAt - lease.acquiredAt);
-  const periodMs = Math.max(1, Math.floor(ttlMs / 2));
-  const timer = clock.setInterval(() => {
-    // A failed extend means the lease already expired or was stolen;
-    // the store reports it and the turn simply finishes without it.
-    lease.extend(periodMs).catch(() => {});
-  }, periodMs);
-  timer.unref?.();
-  let released = false;
-  return {
-    release: async () => {
-      if (released) return;
-      released = true;
-      timer.clear();
-      await gate.release(lease.leaseId);
-    },
-  };
 }
 
 /** Load the scoped agent and the caller's thread for a read route (query scope). */

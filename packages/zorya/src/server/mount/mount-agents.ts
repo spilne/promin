@@ -9,7 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import type { SecretsStorage } from "@promin/agent";
-import type { NamespaceRegistry, WallClock } from "@promin/workflow";
+import type { NamespaceRegistry, WallClock, WorkflowStorage } from "@promin/workflow";
 import { json, type Handler, type ProtectedRouteAccess, type Router } from "../router.ts";
 import type { RetainedSubagents, ZoryaAgents } from "../services/agents/index.ts";
 import type { ZoryaEvals } from "../services/evals/index.ts";
@@ -144,6 +144,8 @@ export function mountAgents(params: {
   /** Evals service whose gates guard agent promotion. */
   readonly evals: ZoryaEvals | undefined;
   readonly security: ZoryaSecurity | undefined;
+  /** The workflow storage agent turns run on; lets cancel reach a turn on another instance. */
+  readonly storage: WorkflowStorage;
   readonly clock: WallClock;
 }): void {
   const { router, agents, skills, fragments, clock } = params;
@@ -156,7 +158,7 @@ export function mountAgents(params: {
     ...(agents.instances !== undefined && { instanceRegistry: agents.instances }),
     ...(agents.roles !== undefined && { roles: agents.roles }),
     ...(agents.turnGate !== undefined && { turnGate: agents.turnGate }),
-    ...(agents.workerId !== undefined && { workerId: agents.workerId }),
+    workerId: agents.workerId,
     ...(params.secrets !== undefined && { secrets: params.secrets }),
     ...(params.mcp !== undefined && { mcp: params.mcp }),
     ...(agents.authorizeScope !== undefined && { authorizeScope: agents.authorizeScope }),
@@ -169,8 +171,10 @@ export function mountAgents(params: {
       }),
     }),
     clock,
+    storage: params.storage,
     turnStreams: new TurnStreamHub({
       clock,
+      cancelWatch: params.storage,
       ...(agents.streaming !== undefined && { limits: agents.streaming }),
     }),
   };

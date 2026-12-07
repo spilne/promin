@@ -10,7 +10,8 @@
 //   - applyDiscoveredAgents registers changed recipes as promoted versions
 //     and leaves unchanged ones alone
 //   - sync removes only scanner-written recipes, and nothing after a scan
-//     that could not import every file
+//     that could not import every file; the loop removes after several
+//     complete scans in a row without the file
 //   - idPrefix filter narrows reconciliation to a subset
 // ---------------------------------------------------------------------------
 
@@ -212,8 +213,12 @@ describe("startAgentScanLoop", () => {
         join(root, "support.ts"),
         `export const s = { id: "support", backend: { type: "local", model: { provider: "anthropic", id: "x" }, role: { inline: { systemPrompt: null, tools: [] } } } };`,
       );
+      // New content is applied once two ticks in a row read the same bytes.
       const t2 = await loop.tick();
-      expect(t2.added).toEqual(["support"]);
+      expect(t2.added).toEqual([]);
+      expect(t2.pending).toEqual([join(root, "support.ts")]);
+      const t3 = await loop.tick();
+      expect(t3.added).toEqual(["support"]);
       expect((await registry.get({ id: "support" }))?.id).toBe("support");
       loop.stop();
     } finally {
@@ -242,9 +247,12 @@ describe("startAgentScanLoop", () => {
       const t1 = await loop.tick();
       expect(t1.added).toEqual(["live-only"]);
 
+      // Removed on the third complete scan in a row without the file.
       await rm(recipePath);
-      const t2 = await loop.tick();
-      expect(t2.deleted).toContain("live-only");
+      expect((await loop.tick()).deleted).toEqual([]);
+      expect((await loop.tick()).deleted).toEqual([]);
+      const t4 = await loop.tick();
+      expect(t4.deleted).toContain("live-only");
       expect(await registry.get({ id: "live-only" })).toBeNull();
       loop.stop();
     } finally {
@@ -290,16 +298,30 @@ describe("startAgentScanLoop", () => {
     try {
       const registry = new InMemoryAgentRegistry();
       const clock = FakeWallClock.create(0);
-      const loop = startAgentScanLoop({ registry, root, intervalMs: 1_000, sync: true, clock });
+      const loop = startAgentScanLoop({
+        registry,
+        root,
+        intervalMs: 1_000,
+        sync: true,
+        syncAfterMisses: 1, // one complete scan without the file would remove it
+        clock,
+      });
       expect((await loop.tick()).added).toEqual(["live"]);
 
       // The recipe moves into a new file that does not import (a syntax
       // error mid-edit): the scan cannot tell it was not just removed.
       await rm(recipePath);
       await writeFile(join(root, "moved.ts"), `export const a = { id: "live", backend: {`);
+      // First the new file is settling, then it fails to import: neither
+      // scan is complete.
       const t2 = await loop.tick();
-      expect(t2.errors).toHaveLength(1);
+      expect(t2.pending).toEqual([join(root, "moved.ts")]);
       expect(t2.deleted).toEqual([]);
+      for (let i = 0; i < 3; i++) {
+        const tick = await loop.tick();
+        expect(tick.errors).toHaveLength(1);
+        expect(tick.deleted).toEqual([]);
+      }
       expect(await registry.get({ id: "live" })).not.toBeNull();
       loop.stop();
     } finally {

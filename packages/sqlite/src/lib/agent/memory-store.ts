@@ -21,6 +21,13 @@
 //
 // Single-table-per-tier with a `scope` column keeps queries simple while
 // still supporting per-scope indexes. Index naming: `<table>_<purpose>`.
+//
+// Several processes on one host may share the database file, and calls on
+// one instance interleave at every `await`. So no write trusts an earlier
+// read: a patch is one statement that sets only the columns it names, a
+// parent row is created with ON CONFLICT DO NOTHING, and every
+// read-then-write runs synchronously inside one `BEGIN IMMEDIATE`
+// transaction, which holds the database write lock from its first read.
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
@@ -29,6 +36,7 @@ import {
   DEFAULT_THREAD_PAGE_SIZE,
   loadResolvedContext,
   MemoryLimitError,
+  StaleTurnEpochError,
   newEpisode,
   importedFacts,
   newFact,
@@ -78,6 +86,45 @@ import type { SqliteDatabase } from "../sqlite-database.ts";
 const SCOPE_NS = "namespace";
 const SCOPE_RES = "resource";
 const SCOPE_THR = "thread";
+
+/** The scope a fact or episode row belongs to. */
+interface ScopeOwner {
+  readonly scope: string;
+  readonly namespaceId: string;
+  readonly resourceId: string | null;
+  readonly threadId: string | null;
+}
+
+/** `WHERE` text and bindings matching the rows of `owner`. */
+function ownedBy(owner: ScopeOwner): { readonly where: string; readonly args: string[] } {
+  const where = ["scope = ?", "namespace_id = ?"];
+  const args = [owner.scope, owner.namespaceId];
+  if (owner.resourceId !== null) {
+    where.push("resource_id = ?");
+    args.push(owner.resourceId);
+  }
+  if (owner.threadId !== null) {
+    where.push("thread_id = ?");
+    args.push(owner.threadId);
+  }
+  return { where: where.join(" AND "), args };
+}
+
+/**
+ * `SET` assignments for the columns `patch` names, taken from the row an
+ * upsert proposed (`excluded`). A slot the patch omits is absent, so the
+ * update leaves that column alone.
+ */
+function namedSlots(patch: NamespacePatch): string[] {
+  const set: string[] = [];
+  if (patch.staticRules !== undefined) set.push("static_rules = excluded.static_rules");
+  if (patch.workingMemory !== undefined) set.push("working_memory = excluded.working_memory");
+  if (patch.inheritFromParent !== undefined) {
+    set.push("inherit_from_parent = excluded.inherit_from_parent");
+  }
+  if (patch.metadata !== undefined) set.push("metadata = excluded.metadata");
+  return set;
+}
 
 export interface SqliteMemoryStoreConfig {
   readonly db: SqliteDatabase;
@@ -155,6 +202,15 @@ export class SqliteMemoryStore implements MemoryStore {
     this.db.run(
       `CREATE INDEX IF NOT EXISTS ${p}_thread_resource ON ${p}_thread (namespace_id, resource_id)`,
     );
+    // Highest turn-lease epoch that appended to a thread (`AppendMessagesOptions.turnEpoch`).
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS ${p}_thread_fence (
+        namespace_id TEXT    NOT NULL,
+        thread_id    TEXT    NOT NULL,
+        turn_epoch   INTEGER NOT NULL,
+        PRIMARY KEY (namespace_id, thread_id)
+      )
+    `);
     this.db.run(
       `CREATE INDEX IF NOT EXISTS ${p}_thread_active ON ${p}_thread (namespace_id, last_active_at)`,
     );
@@ -283,79 +339,52 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async upsertNamespace(namespaceId: string, patch: NamespacePatch): Promise<NamespaceRow> {
-    const existing = await this.getNamespace(namespaceId);
     const now = this.clock();
-    const next: NamespaceRow = existing
-      ? {
-          ...existing,
-          staticRules: patch.staticRules !== undefined ? patch.staticRules : existing.staticRules,
-          workingMemory:
-            patch.workingMemory !== undefined ? patch.workingMemory : existing.workingMemory,
-          inheritFromParent: patch.inheritFromParent ?? existing.inheritFromParent,
-          metadata: patch.metadata ?? existing.metadata,
-          updatedAt: now,
-        }
-      : {
-          namespaceId,
-          staticRules: patch.staticRules ?? null,
-          workingMemory: patch.workingMemory ?? null,
-          inheritFromParent: patch.inheritFromParent ?? true,
-          metadata: patch.metadata ?? {},
-          createdAt: now,
-          updatedAt: now,
-        };
-    this.db
-      .query(
+    // One statement: the row is created from the patch, or only the named
+    // columns change. Nothing read earlier is written back.
+    const row = this.db
+      .query<DbNamespaceRow>(
         `INSERT INTO ${this.prefix}_namespace
            (namespace_id, static_rules, working_memory, inherit_from_parent, metadata, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(namespace_id) DO UPDATE SET
-           static_rules = excluded.static_rules,
-           working_memory = excluded.working_memory,
-           inherit_from_parent = excluded.inherit_from_parent,
-           metadata = excluded.metadata,
-           updated_at = excluded.updated_at`,
+           ${[...namedSlots(patch), "updated_at = excluded.updated_at"].join(", ")}
+         RETURNING *`,
       )
-      .run(
+      .get(
         namespaceId,
-        next.staticRules,
-        next.workingMemory,
-        next.inheritFromParent ? 1 : 0,
-        JSON.stringify(next.metadata),
-        next.createdAt,
-        next.updatedAt,
+        patch.staticRules ?? null,
+        patch.workingMemory ?? null,
+        (patch.inheritFromParent ?? true) ? 1 : 0,
+        JSON.stringify(patch.metadata ?? {}),
+        now,
+        now,
       );
-    return next;
+    if (!row) throw new Error(`Namespace upsert returned no row: ${namespaceId}`);
+    return toNamespaceRow(row);
+  }
+
+  /** Create the namespace row with defaults when missing; an existing row is not touched. */
+  private ensureNamespace(namespaceId: string): void {
+    const now = this.clock();
+    this.db
+      .query(
+        `INSERT INTO ${this.prefix}_namespace
+           (namespace_id, static_rules, working_memory, inherit_from_parent, metadata, created_at, updated_at)
+         VALUES (?, NULL, NULL, 1, '{}', ?, ?)
+         ON CONFLICT(namespace_id) DO NOTHING`,
+      )
+      .run(namespaceId, now, now);
   }
 
   async appendNamespaceFact(namespaceId: string, input: FactInput): Promise<Fact> {
-    if (!(await this.getNamespace(namespaceId))) {
-      await this.upsertNamespace(namespaceId, {});
-    }
-    const f = newFact({ input, now: this.clock() });
-    this.insertFact({
-      fact: f,
-      supersedes: input.supersedes,
-      scopeCondition: "scope = ? AND namespace_id = ?",
-      scopeBindings: [SCOPE_NS, namespaceId],
-      insert: (db) =>
-        db
-          .query(
-            `INSERT INTO ${this.prefix}_fact (id, scope, namespace_id, resource_id, thread_id, text, source, created_at, updated_at, confidence)
-             VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            f.id,
-            SCOPE_NS,
-            namespaceId,
-            f.text,
-            f.source,
-            f.createdAt,
-            f.updatedAt,
-            f.confidence,
-          ),
+    return this.write(() => {
+      this.ensureNamespace(namespaceId);
+      return this.writeFact({
+        input,
+        owner: { scope: SCOPE_NS, namespaceId, resourceId: null, threadId: null },
+      });
     });
-    return f;
   }
 
   async listNamespaceFacts(namespaceId: string, params?: FactListParams): Promise<Fact[]> {
@@ -379,12 +408,13 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async appendNamespaceEpisode(namespaceId: string, input: EpisodeInput): Promise<EpisodicRecord> {
-    if (!(await this.getNamespace(namespaceId))) {
-      await this.upsertNamespace(namespaceId, {});
-    }
-    const ep = newEpisode({ input, now: this.clock() });
-    this.insertEpisode(SCOPE_NS, namespaceId, null, null, ep);
-    return ep;
+    this.ensureNamespace(namespaceId);
+    const episode = newEpisode({ input, now: this.clock() });
+    this.insertEpisode({
+      owner: { scope: SCOPE_NS, namespaceId, resourceId: null, threadId: null },
+      episode,
+    });
+    return episode;
   }
 
   async listNamespaceEpisodes(
@@ -419,82 +449,60 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async upsertResource(key: ScopedKey, patch: ResourcePatch): Promise<ResourceRow> {
-    const existing = await this.getResource(key);
     const now = this.clock();
-    const next: ResourceRow = existing
-      ? {
-          ...existing,
-          staticRules: patch.staticRules !== undefined ? patch.staticRules : existing.staticRules,
-          workingMemory:
-            patch.workingMemory !== undefined ? patch.workingMemory : existing.workingMemory,
-          inheritFromParent: patch.inheritFromParent ?? existing.inheritFromParent,
-          metadata: patch.metadata ?? existing.metadata,
-          updatedAt: now,
-        }
-      : {
-          namespaceId: key.namespaceId,
-          resourceId: key.resourceId,
-          staticRules: patch.staticRules ?? null,
-          workingMemory: patch.workingMemory ?? null,
-          inheritFromParent: patch.inheritFromParent ?? true,
-          metadata: patch.metadata ?? {},
-          createdAt: now,
-          updatedAt: now,
-        };
-    this.db
-      .query(
+    // One statement, like `upsertNamespace`: a patch of working memory cannot
+    // write back static rules that an append or an approval changed meanwhile.
+    const row = this.db
+      .query<DbResourceRow>(
         `INSERT INTO ${this.prefix}_resource
            (namespace_id, resource_id, static_rules, working_memory, inherit_from_parent, metadata, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(namespace_id, resource_id) DO UPDATE SET
-           static_rules = excluded.static_rules,
-           working_memory = excluded.working_memory,
-           inherit_from_parent = excluded.inherit_from_parent,
-           metadata = excluded.metadata,
-           updated_at = excluded.updated_at`,
+           ${[...namedSlots(patch), "updated_at = excluded.updated_at"].join(", ")}
+         RETURNING *`,
       )
-      .run(
+      .get(
         key.namespaceId,
         key.resourceId,
-        next.staticRules,
-        next.workingMemory,
-        next.inheritFromParent ? 1 : 0,
-        JSON.stringify(next.metadata),
-        next.createdAt,
-        next.updatedAt,
+        patch.staticRules ?? null,
+        patch.workingMemory ?? null,
+        (patch.inheritFromParent ?? true) ? 1 : 0,
+        JSON.stringify(patch.metadata ?? {}),
+        now,
+        now,
       );
-    return next;
+    if (!row) {
+      throw new Error(`Resource upsert returned no row: ${key.namespaceId}/${key.resourceId}`);
+    }
+    return toResourceRow(row);
+  }
+
+  /** Create the resource row with defaults when missing; an existing row is not touched. */
+  private ensureResource(key: ScopedKey): void {
+    const now = this.clock();
+    this.db
+      .query(
+        `INSERT INTO ${this.prefix}_resource
+           (namespace_id, resource_id, static_rules, working_memory, inherit_from_parent, metadata, created_at, updated_at)
+         VALUES (?, ?, NULL, NULL, 1, '{}', ?, ?)
+         ON CONFLICT(namespace_id, resource_id) DO NOTHING`,
+      )
+      .run(key.namespaceId, key.resourceId, now, now);
   }
 
   async appendResourceFact(key: ScopedKey, input: FactInput): Promise<Fact> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
-    const f = newFact({ input, now: this.clock() });
-    this.insertFact({
-      fact: f,
-      supersedes: input.supersedes,
-      scopeCondition: "scope = ? AND namespace_id = ? AND resource_id = ?",
-      scopeBindings: [SCOPE_RES, key.namespaceId, key.resourceId],
-      insert: (db) =>
-        db
-          .query(
-            `INSERT INTO ${this.prefix}_fact (id, scope, namespace_id, resource_id, thread_id, text, source, created_at, updated_at, confidence)
-             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            f.id,
-            SCOPE_RES,
-            key.namespaceId,
-            key.resourceId,
-            f.text,
-            f.source,
-            f.createdAt,
-            f.updatedAt,
-            f.confidence,
-          ),
+    return this.write(() => {
+      this.ensureResource(key);
+      return this.writeFact({
+        input,
+        owner: {
+          scope: SCOPE_RES,
+          namespaceId: key.namespaceId,
+          resourceId: key.resourceId,
+          threadId: null,
+        },
+      });
     });
-    return f;
   }
 
   async listResourceFacts(key: ScopedKey, params?: FactListParams): Promise<Fact[]> {
@@ -522,12 +530,10 @@ export class SqliteMemoryStore implements MemoryStore {
     input: RelationInput,
     options?: { readonly maxRelations?: number },
   ): Promise<Relation> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    this.ensureResource(key);
     const identity = relationKey(input);
     const table = `${this.prefix}_relation`;
-    const tx = this.db.transaction(() => {
+    const row = this.write(() => {
       const find = () =>
         this.db
           .query<DbRelationRow>(
@@ -566,7 +572,6 @@ export class SqliteMemoryStore implements MemoryStore {
         );
       return find();
     });
-    const row = tx();
     if (!row) throw new Error(`Relation vanished after insert: ${identity}`);
     return toRelation(row);
   }
@@ -575,10 +580,8 @@ export class SqliteMemoryStore implements MemoryStore {
     key: ScopedKey,
     params: { readonly text: string; readonly maxChars: number },
   ): Promise<ResourceRow> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
-    const tx = this.db.transaction(() => {
+    this.ensureResource(key);
+    this.write(() => {
       const row = this.db
         .query<DbResourceRow>(
           `SELECT * FROM ${this.prefix}_resource WHERE namespace_id = ? AND resource_id = ?`,
@@ -598,7 +601,6 @@ export class SqliteMemoryStore implements MemoryStore {
           .run(rules, this.clock(), key.namespaceId, key.resourceId);
       }
     });
-    tx();
     const updated = await this.getResource(key);
     if (!updated) throw new Error("Resource vanished while appending a rule");
     return updated;
@@ -609,12 +611,10 @@ export class SqliteMemoryStore implements MemoryStore {
     input: { readonly text: string; readonly threadId: string },
     options?: { readonly maxPending?: number },
   ): Promise<RuleProposal> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    this.ensureResource(key);
     const identity = normalizeRuleText(input.text);
     const table = `${this.prefix}_rule_proposal`;
-    const tx = this.db.transaction(() => {
+    const recorded = this.write(() => {
       const now = this.clock();
       const row = this.db
         .query<DbRuleProposalRow>(
@@ -663,7 +663,6 @@ export class SqliteMemoryStore implements MemoryStore {
         )
         .get(key.namespaceId, key.resourceId, identity);
     });
-    const recorded = tx();
     if (!recorded) throw new Error(`Rule proposal vanished after insert: ${identity}`);
     return toRuleProposal(recorded);
   }
@@ -695,7 +694,7 @@ export class SqliteMemoryStore implements MemoryStore {
     input: { readonly id: string; readonly status: "approved" | "rejected" },
   ): Promise<RuleProposal | null> {
     const table = `${this.prefix}_rule_proposal`;
-    const tx = this.db.transaction(() => {
+    const decided = this.write(() => {
       const row = this.db
         .query<DbRuleProposalRow>(
           `SELECT * FROM ${table}
@@ -706,7 +705,6 @@ export class SqliteMemoryStore implements MemoryStore {
       this.db.query(`UPDATE ${table} SET status = ? WHERE id = ?`).run(input.status, row.id);
       return { ...row, status: input.status };
     });
-    const decided = tx();
     return decided ? toRuleProposal(decided) : null;
   }
 
@@ -714,11 +712,9 @@ export class SqliteMemoryStore implements MemoryStore {
     key: ScopedKey,
     params: { readonly id: string; readonly maxChars: number },
   ): Promise<RuleProposal | null> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    this.ensureResource(key);
     const table = `${this.prefix}_rule_proposal`;
-    const tx = this.db.transaction(() => {
+    const approved = this.write(() => {
       const proposal = this.db
         .query<DbRuleProposalRow>(
           `SELECT * FROM ${table}
@@ -747,7 +743,6 @@ export class SqliteMemoryStore implements MemoryStore {
       this.db.query(`UPDATE ${table} SET status = 'approved' WHERE id = ?`).run(proposal.id);
       return { ...proposal, status: "approved" };
     });
-    const approved = tx();
     return approved ? toRuleProposal(approved) : null;
   }
 
@@ -772,12 +767,18 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async appendResourceEpisode(key: ScopedKey, input: EpisodeInput): Promise<EpisodicRecord> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
-    const ep = newEpisode({ input, now: this.clock() });
-    this.insertEpisode(SCOPE_RES, key.namespaceId, key.resourceId, null, ep);
-    return ep;
+    this.ensureResource(key);
+    const episode = newEpisode({ input, now: this.clock() });
+    this.insertEpisode({
+      owner: {
+        scope: SCOPE_RES,
+        namespaceId: key.namespaceId,
+        resourceId: key.resourceId,
+        threadId: null,
+      },
+      episode,
+    });
+    return episode;
   }
 
   async listResourceEpisodes(
@@ -978,42 +979,24 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async appendThreadFact(key: ThreadKey, input: FactInput): Promise<Fact> {
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
-    const f = newFact({ input, now: this.clock() });
-    this.insertFact({
-      fact: f,
-      supersedes: input.supersedes,
-      scopeCondition: "scope = ? AND namespace_id = ? AND thread_id = ?",
-      scopeBindings: [SCOPE_THR, key.namespaceId, key.threadId],
-      insert: (db) =>
-        db
-          .query(
-            `INSERT INTO ${this.prefix}_fact (id, scope, namespace_id, resource_id, thread_id, text, source, created_at, updated_at, confidence)
-             VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`,
-          )
-          .run(
-            f.id,
-            SCOPE_THR,
-            key.namespaceId,
-            key.threadId,
-            f.text,
-            f.source,
-            f.createdAt,
-            f.updatedAt,
-            f.confidence,
-          ),
+    return this.write(() => {
+      this.openThread(key);
+      return this.writeFact({
+        input,
+        owner: {
+          scope: SCOPE_THR,
+          namespaceId: key.namespaceId,
+          resourceId: null,
+          threadId: key.threadId,
+        },
+      });
     });
-    return f;
   }
 
   async importThreadFacts(key: ThreadKey, facts: ReadonlyArray<FactImport>): Promise<Fact[]> {
     const stored = importedFacts(facts);
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
-    this.db.transaction(() => {
+    this.write(() => {
+      this.openThread(key);
       for (const f of stored) {
         this.db
           .query(
@@ -1034,7 +1017,7 @@ export class SqliteMemoryStore implements MemoryStore {
             f.confidence,
           );
       }
-    })();
+    });
     return stored;
   }
 
@@ -1063,9 +1046,6 @@ export class SqliteMemoryStore implements MemoryStore {
     msgs: ReadonlyArray<Message>,
     opts?: AppendMessagesOptions,
   ): Promise<StoredMessage[]> {
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
     const appendKey = opts?.idempotencyKey ?? null;
     const now = this.clock();
     const insert = this.db.query(
@@ -1074,12 +1054,40 @@ export class SqliteMemoryStore implements MemoryStore {
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
 
-    // Read-check-insert in one synchronous transaction: an earlier append
-    // with the same key wins and is returned instead.
-    const tx = this.db.transaction((): { stored: StoredMessage[]; appended: boolean } => {
+    // Create-check-insert in one synchronous transaction: the thread row is
+    // created with the messages (a delete cannot slip in between), and an
+    // earlier append with the same key wins and is returned instead.
+    return this.write((): StoredMessage[] => {
+      this.openThread(key);
       if (appendKey !== null) {
         const existing = this.messagesByAppendKey({ key, appendKey });
-        if (existing.length > 0) return { stored: existing, appended: false };
+        if (existing.length > 0) return existing;
+      }
+      // Refuse a writer whose turn lease a newer one has already written under.
+      const turnEpoch = opts?.turnEpoch;
+      if (turnEpoch !== undefined) {
+        const currentEpoch =
+          this.db
+            .query<{ turn_epoch: number }>(
+              `SELECT turn_epoch FROM ${this.prefix}_thread_fence
+               WHERE namespace_id = ? AND thread_id = ?`,
+            )
+            .get(key.namespaceId, key.threadId)?.turn_epoch ?? 0;
+        if (turnEpoch < currentEpoch) {
+          throw new StaleTurnEpochError({
+            namespaceId: key.namespaceId,
+            threadId: key.threadId,
+            epoch: turnEpoch,
+            currentEpoch,
+          });
+        }
+        this.db
+          .query(
+            `INSERT INTO ${this.prefix}_thread_fence (namespace_id, thread_id, turn_epoch)
+             VALUES (?, ?, ?)
+             ON CONFLICT (namespace_id, thread_id) DO UPDATE SET turn_epoch = excluded.turn_epoch`,
+          )
+          .run(key.namespaceId, key.threadId, turnEpoch);
       }
       const lastSeq =
         this.db
@@ -1111,10 +1119,8 @@ export class SqliteMemoryStore implements MemoryStore {
            WHERE namespace_id = ? AND thread_id = ?`,
         )
         .run(now, now, stored.length, key.namespaceId, key.threadId);
-      return { stored, appended: true };
+      return stored;
     });
-    const { stored } = tx();
-    return stored;
   }
 
   private messagesByAppendKey(params: { key: ThreadKey; appendKey: string }): StoredMessage[] {
@@ -1158,12 +1164,20 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async appendThreadEpisode(key: ThreadKey, input: EpisodeInput): Promise<EpisodicRecord> {
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
-    const ep = newEpisode({ input, now: this.clock() });
-    this.insertEpisode(SCOPE_THR, key.namespaceId, null, key.threadId, ep);
-    return ep;
+    const episode = newEpisode({ input, now: this.clock() });
+    this.write(() => {
+      this.openThread(key);
+      this.insertEpisode({
+        owner: {
+          scope: SCOPE_THR,
+          namespaceId: key.namespaceId,
+          resourceId: null,
+          threadId: key.threadId,
+        },
+        episode,
+      });
+    });
+    return episode;
   }
 
   async listThreadEpisodes(key: ThreadKey, params?: EpisodeListParams): Promise<EpisodicRecord[]> {
@@ -1184,7 +1198,7 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   async deleteThread(key: ThreadKey): Promise<void> {
-    const tx = this.db.transaction(() => {
+    this.write(() => {
       this.db
         .query(`DELETE FROM ${this.prefix}_message WHERE namespace_id = ? AND thread_id = ?`)
         .run(key.namespaceId, key.threadId);
@@ -1199,10 +1213,12 @@ export class SqliteMemoryStore implements MemoryStore {
         )
         .run(SCOPE_THR, key.namespaceId, key.threadId);
       this.db
+        .query(`DELETE FROM ${this.prefix}_thread_fence WHERE namespace_id = ? AND thread_id = ?`)
+        .run(key.namespaceId, key.threadId);
+      this.db
         .query(`DELETE FROM ${this.prefix}_thread WHERE namespace_id = ? AND thread_id = ?`)
         .run(key.namespaceId, key.threadId);
     });
-    tx();
   }
 
   // --- Consolidation rate limit ---------------------------------------
@@ -1213,7 +1229,7 @@ export class SqliteMemoryStore implements MemoryStore {
     const t = `${this.prefix}_reservation`;
     // One synchronous transaction: nothing interleaves between the counts
     // and the insert.
-    const tx = this.db.transaction((): ConsolidationReservation => {
+    return this.write((): ConsolidationReservation => {
       const now = this.clock();
       this.db
         .query(`DELETE FROM ${t} WHERE namespace_id = ? AND kind = ? AND reserved_at <= ?`)
@@ -1258,7 +1274,6 @@ export class SqliteMemoryStore implements MemoryStore {
         .run(id, request.namespaceId, request.resourceId, request.kind, now);
       return { granted: true, reservationId: id };
     });
-    return tx();
   }
 
   async releaseConsolidation(params: {
@@ -1287,38 +1302,93 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   /**
-   * Insert `fact` and retire the current fact `supersedes` names inside
-   * `scopeCondition`, in one transaction.
+   * Run `fn` in one `BEGIN IMMEDIATE` transaction. It takes the database
+   * write lock before the first statement, so what `fn` reads cannot change
+   * under it, in this process or another one sharing the file.
    */
-  private insertFact(params: {
-    readonly fact: Fact;
-    readonly supersedes: string | undefined;
-    readonly scopeCondition: string;
-    readonly scopeBindings: ReadonlyArray<string>;
-    readonly insert: (db: SqliteDatabase) => void;
-  }): void {
-    const { fact, supersedes, scopeCondition, scopeBindings, insert } = params;
-    const tx = this.db.transaction(() => {
-      if (supersedes !== undefined) {
-        this.db
-          .query(
-            `UPDATE ${this.prefix}_fact SET retired_at = ?, superseded_by = ?
-             WHERE id = ? AND ${scopeCondition} AND retired_at IS NULL`,
-          )
-          .run(fact.createdAt, fact.id, supersedes, ...scopeBindings);
-      }
-      insert(this.db);
-    });
-    tx();
+  private write<T>(fn: () => T): T {
+    this.db.run("BEGIN IMMEDIATE");
+    try {
+      const out = fn();
+      this.db.run("COMMIT");
+      return out;
+    } catch (err) {
+      this.db.run("ROLLBACK");
+      throw err;
+    }
   }
 
-  private insertEpisode(
-    scope: string,
-    namespaceId: string,
-    resourceId: string | null,
-    threadId: string | null,
-    ep: EpisodicRecord,
-  ): void {
+  /**
+   * Create the thread row when missing; an existing row is not touched.
+   * Called inside `write` by every write of a thread's messages, facts or
+   * episodes, so concurrent first writes share one row and the row is
+   * created in the same transaction as the rows that need it.
+   */
+  private openThread(key: ThreadKey): void {
+    const now = this.clock();
+    this.db
+      .query(
+        `INSERT INTO ${this.prefix}_thread
+           (namespace_id, thread_id, resource_id, title, working_memory, inherit_from_parent, metadata, archived_at, message_count, last_active_at, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, NULL, 1, '{}', NULL, 0, ?, ?, ?)
+         ON CONFLICT(namespace_id, thread_id) DO NOTHING`,
+      )
+      .run(key.namespaceId, key.threadId, key.resourceId ?? null, now, now, now);
+  }
+
+  /**
+   * Append `input` to the scope `owner` as `newFact` decides from its current
+   * facts: return the fact that already says the same, or insert a new one,
+   * retiring what it replaces. Called inside `write`.
+   */
+  private writeFact(params: { readonly owner: ScopeOwner; readonly input: FactInput }): Fact {
+    const { owner, input } = params;
+    const owned = ownedBy(owner);
+    const current = this.db
+      .query<DbFactRow>(
+        `SELECT id, text, source, created_at, updated_at, retired_at, superseded_by, confidence FROM ${this.prefix}_fact
+         WHERE ${owned.where} AND retired_at IS NULL
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all(...owned.args)
+      .map(toFact);
+    const append = newFact({ input, now: this.clock(), current });
+    if (append.retire.length > 0) {
+      this.db
+        .query(
+          `UPDATE ${this.prefix}_fact SET retired_at = ?, superseded_by = ?
+           WHERE id IN (${append.retire.map(() => "?").join(", ")}) AND ${owned.where} AND retired_at IS NULL`,
+        )
+        .run(append.retiredAt, append.fact.id, ...append.retire, ...owned.args);
+    }
+    if (append.insert) {
+      const f = append.fact;
+      this.db
+        .query(
+          `INSERT INTO ${this.prefix}_fact (id, scope, namespace_id, resource_id, thread_id, text, source, created_at, updated_at, confidence)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          f.id,
+          owner.scope,
+          owner.namespaceId,
+          owner.resourceId,
+          owner.threadId,
+          f.text,
+          f.source,
+          f.createdAt,
+          f.updatedAt,
+          f.confidence,
+        );
+    }
+    return append.fact;
+  }
+
+  private insertEpisode(params: {
+    readonly owner: ScopeOwner;
+    readonly episode: EpisodicRecord;
+  }): void {
+    const { owner, episode: ep } = params;
     this.db
       .query(
         `INSERT INTO ${this.prefix}_episode
@@ -1330,10 +1400,10 @@ export class SqliteMemoryStore implements MemoryStore {
       )
       .run(
         ep.id,
-        scope,
-        namespaceId,
-        resourceId,
-        threadId,
+        owner.scope,
+        owner.namespaceId,
+        owner.resourceId,
+        owner.threadId,
         ep.summary,
         ep.outcome,
         ep.salience,

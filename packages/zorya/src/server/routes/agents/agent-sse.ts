@@ -31,6 +31,11 @@
 //   - Heartbeats. An SSE comment every `heartbeatMs` (on the hub's
 //     WallClock) keeps idle proxies from cutting a long tool call.
 //
+//   - Cancels from elsewhere. With a `cancelWatch` storage the hub polls
+//     the run of every live thread turn it pumps; a run another instance
+//     cancelled in storage (the cancel route landed there) is cancelled
+//     here too, so its model call and tools stop within one poll.
+//
 // Limits: the hub lives in this process. A client must reattach to the
 // replica that runs the turn, and a restart loses the buffers (the turn
 // itself is durable: its committed messages are in the thread). Replay
@@ -47,7 +52,13 @@ import {
   TurnKeyConflictError,
   type AgentRunOutput,
 } from "@promin/agent";
-import { SystemWallClock, WorkflowSuspendedError, type WallClock } from "@promin/workflow";
+import {
+  SystemWallClock,
+  WorkflowSuspendedError,
+  isCancelledRun,
+  type WallClock,
+  type WorkflowStorage,
+} from "@promin/workflow";
 import { createHash } from "node:crypto";
 
 const SSE_HEADERS = {
@@ -70,6 +81,8 @@ export const DEFAULT_MAX_TURN_STREAMS = 1_000;
 export const DEFAULT_MAX_RETAINED_BYTES = 64 * 1_048_576;
 /** Default frames a response queues before the hub stops writing to it. */
 export const DEFAULT_SSE_QUEUE_FRAMES = 64;
+/** Default interval at which live thread turns are checked for a cancel made on another instance. */
+export const DEFAULT_CANCEL_WATCH_MS = 2_000;
 
 export interface TurnStreamLimits {
   /** Bytes of encoded frames one turn keeps for reattach and slow readers. */
@@ -84,6 +97,12 @@ export interface TurnStreamLimits {
   readonly maxRetainedBytes?: number;
   /** Frames one response queues before the hub waits for the client to read. */
   readonly queueFrames?: number;
+  /**
+   * How often live thread turns are checked for a cancel recorded in
+   * storage by another instance, ms. `0` turns the check off (a cancel
+   * then stops the turn at its run's next lock heartbeat).
+   */
+  readonly cancelWatchMs?: number;
 }
 
 /** Whose thread a turn stream belongs to: only that scope may reattach or cancel. */
@@ -249,9 +268,27 @@ export class TurnStreamHub {
   private readonly queueFrames: number;
   private readonly streams = new Map<string, TurnStream>();
   private readonly evictions = new Map<string, { clear(): void }>();
+  private readonly cancelWatch: Pick<WorkflowStorage, "loadWorkflowStatus"> | undefined;
+  private readonly cancelWatchMs: number;
+  /** Live turns whose run is watched for a cancel made elsewhere: run id → stream. */
+  private readonly watched = new Map<string, TurnStream>();
+  private watchTimer: { clear(): void } | undefined;
+  private watching = false;
 
-  constructor(params: { readonly clock?: WallClock; readonly limits?: TurnStreamLimits } = {}) {
+  constructor(
+    params: {
+      readonly clock?: WallClock;
+      readonly limits?: TurnStreamLimits;
+      /**
+       * The storage thread turns run on. With it, a turn started with a
+       * `runId` is cancelled here when its run was cancelled in storage.
+       */
+      readonly cancelWatch?: Pick<WorkflowStorage, "loadWorkflowStatus">;
+    } = {},
+  ) {
     const limits = params.limits ?? {};
+    this.cancelWatch = params.cancelWatch;
+    this.cancelWatchMs = limits.cancelWatchMs ?? DEFAULT_CANCEL_WATCH_MS;
     this.clock = params.clock ?? SystemWallClock;
     this.maxBufferBytes = limits.maxBufferBytes ?? DEFAULT_TURN_STREAM_BUFFER_BYTES;
     this.retentionMs = limits.retentionMs ?? DEFAULT_TURN_STREAM_RETENTION_MS;
@@ -277,6 +314,11 @@ export class TurnStreamHub {
     readonly announce: boolean;
     /** The turn's task, so a retry that attaches can be checked against it. */
     readonly task?: string;
+    /**
+     * The workflow run behind the turn. While the turn runs, a cancel of
+     * that run recorded in storage (by another instance) cancels it here.
+     */
+    readonly runId?: string;
     readonly onSettled?: () => Promise<void>;
   }): TurnStream {
     const { id, owner, out } = params;
@@ -289,8 +331,11 @@ export class TurnStreamHub {
       ...(params.task !== undefined && { task: params.task }),
     });
     if (owner) this.register(stream);
+    const runId = params.runId;
+    if (runId !== undefined) this.watch({ runId, stream });
     const pumped = pumpAgentRun({ stream, out, meta: params.meta, announce: params.announce });
     stream.settled = Promise.allSettled([pumped, out.text]).then(async () => {
+      if (runId !== undefined) this.unwatch({ runId, stream });
       stream.releaseRun();
       await params.onSettled?.().catch(() => {});
       if (owner) {
@@ -405,6 +450,42 @@ export class TurnStreamHub {
       status: 200,
       headers: { ...SSE_HEADERS, "x-turn-id": stream.id },
     });
+  }
+
+  private watch(params: { readonly runId: string; readonly stream: TurnStream }): void {
+    if (!this.cancelWatch || this.cancelWatchMs <= 0) return;
+    this.watched.set(params.runId, params.stream);
+    if (this.watchTimer) return;
+    const timer = this.clock.setInterval(() => void this.checkCancels(), this.cancelWatchMs);
+    timer.unref?.();
+    this.watchTimer = timer;
+  }
+
+  private unwatch(params: { readonly runId: string; readonly stream: TurnStream }): void {
+    if (this.watched.get(params.runId) === params.stream) this.watched.delete(params.runId);
+    if (this.watched.size > 0) return;
+    this.watchTimer?.clear();
+    this.watchTimer = undefined;
+  }
+
+  /** Cancel every watched turn whose run storage says was cancelled. One pass at a time. */
+  private async checkCancels(): Promise<void> {
+    const storage = this.cancelWatch;
+    if (!storage || this.watching) return;
+    this.watching = true;
+    try {
+      await Promise.all(
+        [...this.watched].map(async ([runId, stream]) => {
+          // A failed read is retried on the next pass.
+          const status = await storage.loadWorkflowStatus(runId).catch(() => null);
+          if (status && isCancelledRun(status) && !stream.done) {
+            await stream.cancel().catch(() => {});
+          }
+        }),
+      );
+    } finally {
+      this.watching = false;
+    }
   }
 
   private register(stream: TurnStream): void {

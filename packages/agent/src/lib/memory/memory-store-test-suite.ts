@@ -19,6 +19,9 @@ import {
   type FactListParams,
   type MemoryStore,
   MemoryLimitError,
+  type ScopedKey,
+  StaleTurnEpochError,
+  type ThreadKey,
 } from "./types.ts";
 
 const NS = "ns-test";
@@ -546,6 +549,373 @@ export function memoryStoreTestSuite(factory: () => MemoryStore | Promise<Memory
       });
     });
 
+    describe("one current fact per text", () => {
+      // Stores that persist between tests (Postgres) must not see earlier tests' rows.
+      let ns = NS;
+      let key: ScopedKey = { namespaceId: NS, resourceId: ALICE };
+      let thread: ThreadKey = { namespaceId: NS, threadId: T_DEFAULT };
+      let n = 0;
+      beforeEach(() => {
+        n += 1;
+        const tag = `${n}-${Date.now()}`;
+        ns = `fact-ns-${tag}`;
+        key = { namespaceId: ns, resourceId: `fact-alice-${tag}` };
+        thread = { namespaceId: ns, threadId: `fact-thread-${tag}` };
+      });
+
+      // The same fact by `normalizeFactText`: case, possessive, trailing punctuation, spacing.
+      const SAME = ["User's name is Anton", "user's name is anton.", "  USER'S  NAME IS ANTON!!"];
+
+      const scopes = (s: MemoryStore) => [
+        {
+          append: (input: FactInput) => s.appendNamespaceFact(ns, input),
+          list: (params?: FactListParams) => s.listNamespaceFacts(ns, params),
+        },
+        {
+          append: (input: FactInput) => s.appendResourceFact(key, input),
+          list: (params?: FactListParams) => s.listResourceFacts(key, params),
+        },
+        {
+          append: (input: FactInput) => s.appendThreadFact(thread, input),
+          list: (params?: FactListParams) => s.listThreadFacts(thread, params),
+        },
+      ];
+
+      it("returns the stored fact for a text the scope already holds, and keeps scopes apart", async () => {
+        const s = await make();
+        for (const scope of scopes(s)) {
+          const first = await scope.append({ text: SAME[0]!, source: "model", confidence: 0.4 });
+          const again = await scope.append({ text: SAME[1]!, source: "model", confidence: 0.8 });
+          expect(again).toEqual(first);
+          await scope.append({ text: "has a dog", source: "model" });
+          expect((await scope.list({ includeRetired: true })).map((f) => f.text)).toEqual([
+            SAME[0]!,
+            "has a dog",
+          ]);
+        }
+        // Each scope stored its own copy; another resource does too.
+        const bob = { namespaceId: ns, resourceId: `${key.resourceId}-bob` };
+        const bobs = await s.appendResourceFact(bob, { text: SAME[0]!, source: "model" });
+        expect((await s.listResourceFacts(key)).map((f) => f.id)).not.toContain(bobs.id);
+        expect(await s.listResourceFacts(bob)).toHaveLength(1);
+      });
+
+      it("stores a fact once when several writers append it at the same moment, in every scope", async () => {
+        const s = await make();
+        for (const scope of scopes(s)) {
+          const stored = await Promise.all(
+            Array.from({ length: 9 }, (_, i) =>
+              scope.append({ text: SAME[i % SAME.length]!, source: "model" }),
+            ),
+          );
+          expect(new Set(stored.map((f) => f.id)).size).toBe(1);
+          const all = await scope.list({ includeRetired: true });
+          expect(all.map((f) => f.id)).toEqual([stored[0]!.id]);
+        }
+      });
+
+      it("a person's fact replaces the model's same text; a later same text folds into the person's", async () => {
+        const s = await make();
+        const byModel = await s.appendResourceFact(key, {
+          text: "Lives in Lisbon",
+          source: "model",
+        });
+        const byUser = await s.appendResourceFact(key, {
+          text: "lives in lisbon.",
+          source: "user",
+        });
+        expect(byUser.id).not.toBe(byModel.id);
+        expect(byUser).toMatchObject({ text: "lives in lisbon.", source: "user", confidence: 1 });
+
+        const modelAgain = await s.appendResourceFact(key, {
+          text: "Lives in Lisbon",
+          source: "model",
+        });
+        const byOperator = await s.appendResourceFact(key, {
+          text: "LIVES IN LISBON",
+          source: "operator",
+        });
+        expect(modelAgain.id).toBe(byUser.id);
+        expect(byOperator.id).toBe(byUser.id);
+
+        const all = await s.listResourceFacts(key, { includeRetired: true });
+        expect(all.map((f) => [f.id, f.supersededBy])).toEqual([
+          [byUser.id, null],
+          [byModel.id, byUser.id],
+        ]);
+      });
+
+      it("supersedes: a fact can be reworded, and is retired in favour of a fact that already has the new text", async () => {
+        const s = await make();
+        const berlin = await s.appendResourceFact(key, {
+          text: "lives in Berlin",
+          source: "model",
+        });
+        const dog = await s.appendResourceFact(key, { text: "has a dog", source: "model" });
+
+        const reworded = await s.appendResourceFact(key, {
+          text: "Lives in Berlin.",
+          source: "model",
+          supersedes: berlin.id,
+        });
+        expect(reworded.id).not.toBe(berlin.id);
+        expect(reworded.text).toBe("Lives in Berlin.");
+
+        const merged = await s.appendResourceFact(key, {
+          text: "Has a dog",
+          source: "model",
+          supersedes: reworded.id,
+        });
+        expect(merged.id).toBe(dog.id);
+        expect((await s.listResourceFacts(key)).map((f) => f.id)).toEqual([dog.id]);
+        const history = await s.listResourceFacts(key, { includeRetired: true });
+        expect(history.find((f) => f.id === berlin.id)!.supersededBy).toBe(reworded.id);
+        expect(history.find((f) => f.id === reworded.id)).toMatchObject({ supersededBy: dog.id });
+        expect(history.find((f) => f.id === reworded.id)!.retiredAt).not.toBeNull();
+      });
+
+      it("two writers replacing one fact with the same text leave one current fact", async () => {
+        const s = await make();
+        for (let i = 0; i < 5; i++) {
+          const k = { namespaceId: ns, resourceId: `${key.resourceId}-${i}` };
+          const old = await s.appendResourceFact(k, { text: "works at Acme", source: "model" });
+          const [a, b] = await Promise.all([
+            s.appendResourceFact(k, {
+              text: "works at Globex",
+              source: "model",
+              supersedes: old.id,
+            }),
+            s.appendResourceFact(k, {
+              text: "Works at Globex.",
+              source: "model",
+              supersedes: old.id,
+            }),
+          ]);
+          expect(a.id).toBe(b.id);
+          expect((await s.listResourceFacts(k)).map((f) => f.id)).toEqual([a.id]);
+          const history = await s.listResourceFacts(k, { includeRetired: true });
+          expect(history.find((f) => f.id === old.id)!.supersededBy).toBe(a.id);
+        }
+      });
+    });
+
+    describe("concurrent writers of scope rows", () => {
+      // Stores that persist between tests (Postgres) must not see earlier tests' rows.
+      let ns = NS;
+      let key: ScopedKey = { namespaceId: NS, resourceId: ALICE };
+      let n = 0;
+      beforeEach(() => {
+        n += 1;
+        const tag = `${n}-${Date.now()}`;
+        ns = `row-ns-${tag}`;
+        key = { namespaceId: ns, resourceId: `row-alice-${tag}` };
+      });
+
+      it("null clears a slot, an omitted slot stays, metadata is replaced whole, and the stored row comes back", async () => {
+        const s = await make();
+        for (const upsert of [
+          (patch: Parameters<MemoryStore["upsertResource"]>[1]) => s.upsertResource(key, patch),
+          (patch: Parameters<MemoryStore["upsertNamespace"]>[1]) => s.upsertNamespace(ns, patch),
+        ]) {
+          const created = await upsert({ workingMemory: "notes" });
+          expect(created).toMatchObject({
+            staticRules: null,
+            workingMemory: "notes",
+            inheritFromParent: true,
+            metadata: {},
+          });
+          await upsert({ staticRules: "- be kind", metadata: { tier: "pro", seats: 3 } });
+          const cleared = await upsert({ workingMemory: null, metadata: { tier: "free" } });
+          expect(cleared).toMatchObject({
+            staticRules: "- be kind",
+            workingMemory: null,
+            inheritFromParent: true,
+            metadata: { tier: "free" },
+          });
+          expect(cleared.metadata).toEqual({ tier: "free" });
+          const untouched = await upsert({});
+          expect(untouched).toMatchObject({ staticRules: "- be kind", metadata: { tier: "free" } });
+          expect(untouched.createdAt).toBe(created.createdAt);
+        }
+        expect(await s.getResource(key)).toMatchObject({ staticRules: "- be kind" });
+        expect(await s.getNamespace(ns)).toMatchObject({ staticRules: "- be kind" });
+      });
+
+      it("patches naming different slots all land, on a new row and on an existing one", async () => {
+        const s = await make();
+        for (const round of [1, 2]) {
+          await Promise.all([
+            s.upsertResource(key, { staticRules: `rules ${round}` }),
+            s.upsertResource(key, { workingMemory: `notes ${round}` }),
+            s.upsertResource(key, { metadata: { round } }),
+            s.upsertResource(key, { inheritFromParent: round === 2 }),
+            s.upsertNamespace(ns, { staticRules: `rules ${round}` }),
+            s.upsertNamespace(ns, { workingMemory: `notes ${round}` }),
+            s.upsertNamespace(ns, { metadata: { round } }),
+            s.upsertNamespace(ns, { inheritFromParent: round === 2 }),
+          ]);
+          const expected = {
+            staticRules: `rules ${round}`,
+            workingMemory: `notes ${round}`,
+            metadata: { round },
+            inheritFromParent: round === 2,
+          };
+          expect(await s.getResource(key)).toMatchObject(expected);
+          expect(await s.getNamespace(ns)).toMatchObject(expected);
+        }
+      });
+
+      it("a patch that names only working memory keeps rules appended and approved beside it", async () => {
+        const s = await make();
+        await s.upsertResource(key, { staticRules: "- be kind", metadata: { tier: "pro" } });
+        const proposal = await s.recordResourceRuleProposal(key, {
+          text: "approved rule",
+          threadId: "t1",
+        });
+        await Promise.all([
+          ...Array.from({ length: 6 }, (_, i) =>
+            s.appendResourceStaticRule(key, { text: `rule ${i}`, maxChars: 1000 }),
+          ),
+          s.approveResourceRuleProposal(key, { id: proposal.id, maxChars: 1000 }),
+          ...Array.from({ length: 6 }, (_, i) =>
+            s.upsertResource(key, { workingMemory: `note ${i}` }),
+          ),
+          s.upsertResource(key, { inheritFromParent: false }),
+        ]);
+        const row = (await s.getResource(key))!;
+        const lines = row.staticRules!.split("\n");
+        expect(lines).toHaveLength(8);
+        expect(lines).toContain("- approved rule");
+        for (let i = 0; i < 6; i++) expect(lines).toContain(`- rule ${i}`);
+        expect(row.workingMemory).toMatch(/^note \d$/);
+        expect(row.inheritFromParent).toBe(false);
+        expect(row.metadata).toEqual({ tier: "pro" });
+      });
+
+      it("a write that creates a missing row never wipes one written beside it", async () => {
+        const s = await make();
+        const data = {
+          staticRules: "- keep",
+          workingMemory: "notes",
+          metadata: { tier: "pro" },
+          inheritFromParent: false,
+        };
+        for (const first of ["implicit", "patch"] as const) {
+          const k = { namespaceId: ns, resourceId: `${key.resourceId}-${first}` };
+          const namespaceId = `${ns}-${first}`;
+          const implicit = () => [
+            s.appendResourceFact(k, { text: "a fact", source: "user" }),
+            s.appendResourceEpisode(k, { summary: "an episode" }),
+            s.appendResourceRelation(k, {
+              subject: "Anton",
+              predicate: "works at",
+              object: "Acme",
+              source: "user",
+            }),
+            s.recordResourceRuleProposal(k, { text: "be brief", threadId: "t1" }),
+            s.appendNamespaceFact(namespaceId, { text: "a fact", source: "operator" }),
+            s.appendNamespaceEpisode(namespaceId, { summary: "an episode" }),
+          ];
+          const patch = () => [s.upsertResource(k, data), s.upsertNamespace(namespaceId, data)];
+          await Promise.all(
+            first === "implicit" ? [...implicit(), ...patch()] : [...patch(), ...implicit()],
+          );
+          expect(await s.getResource(k)).toMatchObject(data);
+          expect(await s.getNamespace(namespaceId)).toMatchObject(data);
+          expect(await s.listResourceFacts(k)).toHaveLength(1);
+          expect(await s.listNamespaceFacts(namespaceId)).toHaveLength(1);
+        }
+      });
+    });
+
+    describe("concurrent writers of one thread", () => {
+      // Stores that persist between tests (Postgres) must not see earlier tests' rows.
+      let thread: ThreadKey = { namespaceId: NS, threadId: T_DEFAULT };
+      let n = 0;
+      beforeEach(() => {
+        n += 1;
+        thread = { namespaceId: NS, threadId: `race-thread-${n}-${Date.now()}` };
+      });
+
+      it("first writes to a new thread all succeed against one row", async () => {
+        const s = await make();
+        const results = await Promise.allSettled([
+          ...Array.from({ length: 4 }, (_, i) => s.appendMessages(thread, [userMsg(`m${i}`)])),
+          s.appendThreadFact(thread, { text: "a thread fact", source: "model" }),
+          s.appendThreadEpisode(thread, { summary: "an episode" }),
+          s.importThreadFacts(thread, [
+            {
+              ref: "a",
+              text: "imported",
+              source: "user",
+              confidence: 1,
+              createdAt: 1,
+              updatedAt: 1,
+              retiredAt: null,
+              supersededByRef: null,
+            },
+          ]),
+        ]);
+        expect(results.filter((r) => r.status === "rejected")).toEqual([]);
+        expect((await s.getMessages(thread)).map((m) => m.seq)).toEqual([1, 2, 3, 4]);
+        expect((await s.listThreadFacts(thread)).map((f) => f.text).sort()).toEqual([
+          "a thread fact",
+          "imported",
+        ]);
+        expect(await s.listThreadEpisodes(thread)).toHaveLength(1);
+        const listed = await s.listThreads({ namespaceId: NS, q: thread.threadId });
+        expect(listed.map((t) => t.messageCount)).toEqual([4]);
+        // The thread exists now: an explicit create still says so.
+        await expect(s.createThread(thread)).rejects.toBeInstanceOf(ThreadExistsError);
+      });
+
+      it("of several explicit creates exactly one wins, the rest see ThreadExistsError", async () => {
+        const s = await make();
+        const results = await Promise.allSettled(
+          Array.from({ length: 5 }, (_, i) => s.createThread(thread, { title: `title ${i}` })),
+        );
+        const lost = results.filter((r) => r.status === "rejected");
+        expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        expect(lost.every((r) => r.reason instanceof ThreadExistsError)).toBe(true);
+        expect(lost).toHaveLength(4);
+      });
+
+      it("a delete racing other writes never leaves rows without their thread", async () => {
+        const s = await make();
+        for (let i = 0; i < 8; i++) {
+          const k = { namespaceId: NS, threadId: `${thread.threadId}-${i}` };
+          await s.appendMessages(k, [userMsg("early")]);
+          await s.appendThreadFact(k, { text: "early fact", source: "model" });
+          await s.appendThreadEpisode(k, { summary: "early episode" });
+          await Promise.all([
+            s.appendMessages(k, [userMsg("late")]),
+            s.appendThreadFact(k, { text: "late fact", source: "model" }),
+            s.appendThreadEpisode(k, { summary: "late episode" }),
+            s.deleteThread(k),
+          ]);
+          const row = await s.getThread(k);
+          const left = {
+            messages: (await s.getMessages(k)).map((m) => m.content),
+            facts: (await s.listThreadFacts(k, { includeRetired: true })).map((f) => f.text),
+            episodes: (await s.listThreadEpisodes(k)).map((e) => e.summary),
+          };
+          if (row === null) {
+            expect(left).toEqual({ messages: [], facts: [], episodes: [] });
+            continue;
+          }
+          // Writes that ran after the delete began a new thread: nothing earlier survives.
+          expect(left.messages.filter((m) => m !== "late")).toEqual([]);
+          expect(left.facts.filter((f) => f !== "late fact")).toEqual([]);
+          expect(left.episodes.filter((e) => e !== "late episode")).toEqual([]);
+          const listed = await s.listThreads({ namespaceId: NS, q: k.threadId });
+          expect(listed.map((t) => t.messageCount)).toEqual([left.messages.length]);
+          if (left.messages.length > 0) {
+            expect((await s.getMessages(k)).map((m) => m.seq)).toEqual([1]);
+          }
+        }
+      });
+    });
+
     // --- Thread -------------------------------------------------------
     describe("thread CRUD", () => {
       it("createThread returns the new row", async () => {
@@ -804,6 +1174,83 @@ export function memoryStoreTestSuite(factory: () => MemoryStore | Promise<Memory
 
         const desc = await s.getMessages(key, { order: "desc", limit: 2 });
         expect(desc.map((m) => m.content)).toEqual(["d", "c"]);
+      });
+    });
+
+    describe("turn-lease epoch fence on appends", () => {
+      const key = { namespaceId: NS, threadId: T_DEFAULT };
+
+      it("refuses an append under an epoch older than one that already wrote, storing nothing", async () => {
+        const s = await make();
+        await s.appendMessages(key, [userMsg("old holder opens")], { turnEpoch: 7 });
+        // The lease was taken over: the new holder writes under a higher epoch.
+        await s.appendMessages(key, [userMsg("new holder opens")], { turnEpoch: 9 });
+
+        const refused = await s
+          .appendMessages(key, [userMsg("old holder commits")], {
+            turnEpoch: 7,
+            idempotencyKey: "old:commit",
+          })
+          .catch((err: unknown) => err);
+        expect(refused).toBeInstanceOf(StaleTurnEpochError);
+        expect(refused).toMatchObject({ epoch: 7, currentEpoch: 9, threadId: T_DEFAULT });
+        expect((await s.getMessages(key)).map((m) => m.content)).toEqual([
+          "old holder opens",
+          "new holder opens",
+        ]);
+        const [summary] = await s.listThreads({ namespaceId: NS });
+        expect(summary?.messageCount).toBe(2);
+      });
+
+      it("accepts the same epoch again and any higher one", async () => {
+        const s = await make();
+        await s.appendMessages(key, [userMsg("a")], { turnEpoch: 3 });
+        await s.appendMessages(key, [userMsg("b")], { turnEpoch: 3 });
+        await s.appendMessages(key, [userMsg("c")], { turnEpoch: 40 });
+        expect((await s.getMessages(key)).map((m) => m.content)).toEqual(["a", "b", "c"]);
+      });
+
+      it("leaves appends without an epoch unfenced, and they do not move the fence", async () => {
+        const s = await make();
+        await s.appendMessages(key, [userMsg("a")], { turnEpoch: 5 });
+        await s.appendMessages(key, [userMsg("b")]);
+        await s.appendMessages(key, [userMsg("c")], { turnEpoch: 5 });
+        const refused = await s
+          .appendMessages(key, [userMsg("d")], { turnEpoch: 4 })
+          .catch((err: unknown) => err);
+        expect(refused).toBeInstanceOf(StaleTurnEpochError);
+        expect((await s.getMessages(key)).map((m) => m.content)).toEqual(["a", "b", "c"]);
+      });
+
+      it("answers a repeat of an append it already stored, whatever epoch the repeat carries", async () => {
+        const s = await make();
+        const first = await s.appendMessages(key, [userMsg("q")], {
+          turnEpoch: 2,
+          idempotencyKey: "turn:open",
+        });
+        await s.appendMessages(key, [userMsg("later")], { turnEpoch: 8 });
+        const again = await s.appendMessages(key, [userMsg("q")], {
+          turnEpoch: 2,
+          idempotencyKey: "turn:open",
+        });
+        expect(again.map((m) => m.seq)).toEqual(first.map((m) => m.seq));
+        expect((await s.getMessages(key)).map((m) => m.content)).toEqual(["q", "later"]);
+      });
+
+      it("fences each thread on its own", async () => {
+        const s = await make();
+        const other = { namespaceId: NS, threadId: "t-other" };
+        await s.appendMessages(key, [userMsg("a")], { turnEpoch: 50 });
+        await s.appendMessages(other, [userMsg("b")], { turnEpoch: 1 });
+        expect((await s.getMessages(other)).map((m) => m.content)).toEqual(["b"]);
+      });
+
+      it("a deleted thread starts over", async () => {
+        const s = await make();
+        await s.appendMessages(key, [userMsg("a")], { turnEpoch: 50 });
+        await s.deleteThread(key);
+        await s.appendMessages(key, [userMsg("b")], { turnEpoch: 1 });
+        expect((await s.getMessages(key)).map((m) => m.content)).toEqual(["b"]);
       });
     });
 

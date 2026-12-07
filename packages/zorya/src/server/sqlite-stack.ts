@@ -31,6 +31,7 @@ import {
   SqliteSchedulerStorage,
   SqliteSecretsStorage,
   SqliteSkillRegistry,
+  SqliteLeaseStore,
   SqliteUsageLedger,
   SqliteWorkerRegistry,
   SqliteWorkflowAdvertisementRegistry,
@@ -84,6 +85,11 @@ export interface SqliteZoryaStack {
    * (`resolveLocalAgent({ approvals })`).
    */
   readonly pendingApprovalStore: SqlitePendingApprovalStore;
+  /**
+   * Thread turn leases shared by the processes on this database file
+   * (`ZoryaAgents.turnGate: new AgentTurnGate({ leaseStore })`).
+   */
+  readonly leaseStore: SqliteLeaseStore;
   /** What committed agent turns spent (`ZoryaAgents.budgets.ledger`). */
   readonly usageLedger: SqliteUsageLedger;
   readonly dagRegistry: SqliteDagRegistry;
@@ -153,6 +159,7 @@ export function createSqliteZoryaStack(config: SqliteZoryaStackConfig): SqliteZo
     knowledgeBaseStore: SqliteKnowledgeBaseStore.make({ db: sqlite }),
     memoryStore: SqliteMemoryStore.make({ db: sqlite, now }),
     pendingApprovalStore: SqlitePendingApprovalStore.make({ db: sqlite, clock }),
+    leaseStore: SqliteLeaseStore.make({ db: sqlite, clock }),
     usageLedger: new SqliteUsageLedger({ db: sqlite, clock }),
     dagRegistry: new SqliteDagRegistry({ db: sqlite, clock }),
     evalSuiteRegistry: new SqliteEvalSuiteRegistry({ db: sqlite, clock }),

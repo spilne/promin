@@ -5,15 +5,19 @@
 // single mental model: "drop a file in, the platform sees it."
 //
 // Each file default-exports one ModelCatalogItem. Subdirectories are
-// scanned recursively (configurable). On file change, the affected item is
-// re-imported with a cache-busted URL so the next `get(provider, id)`
-// returns the new shape.
+// scanned recursively (configurable). The catalog follows the directory
+// through a file watcher and a poll that share one reconcile path
+// (`startModuleDirSync`): a changed file is re-imported under its content
+// hash so the next `get(provider, id)` returns the new shape, and a removed
+// file's item is dropped. Dot files, `*.tmp` and `*~` files are ignored.
 // ---------------------------------------------------------------------------
 
-import { watch } from "node:fs";
-import { readdir, access } from "node:fs/promises";
-import { join, extname } from "node:path";
-import { pathToFileURL } from "node:url";
+import { SystemWallClock, type WallClock } from "@promin/workflow";
+import {
+  resolvePollIntervalMs,
+  startModuleDirSync,
+  type FileReconcileResult,
+} from "../discovery/module-dir-sync.ts";
 import {
   type ModelCatalog,
   type ModelCatalogItem,
@@ -23,13 +27,35 @@ import {
 export interface FileModelCatalogConfig {
   /** Directory to scan and watch for model files. */
   dir: string;
-  /** Set to false to disable file watching after initial load. Default: true. */
+  /**
+   * Set to false to disable file watching after initial load. Default: true.
+   * With `false` and no `pollIntervalMs`, the models are loaded once and
+   * never reloaded.
+   */
   watch?: boolean;
+  /**
+   * How often, in ms, the directory is listed and reconciled with the
+   * loaded models: new files are loaded, files whose content changed are
+   * reloaded, removed files are unloaded. This — not the file watcher — is
+   * what picks up a file written through another host on a shared network
+   * filesystem. Default: `5_000` while `watch` is on. `0` or `false`
+   * disables polling.
+   */
+  pollIntervalMs?: number | false;
+  /** Source of the poll timer. Default: `SystemWallClock`. Tests pass a `FakeWallClock`. */
+  clock?: WallClock;
   /** Scan subdirectories recursively. Default: true. */
   recursive?: boolean;
   onLoad?: (provider: string, id: string) => void;
   onUnload?: (provider: string, id: string) => void;
   onError?: (file: string, error: unknown) => void;
+  /**
+   * Called after every pass over the directory (the initial load, each
+   * poll, each file-watcher event) with the files it loaded, unloaded and
+   * left `pending` — read for the first time with this content, applied
+   * once read again unchanged.
+   */
+  onReconcile?: (result: FileReconcileResult) => void;
 }
 
 const MODEL_EXTENSIONS = new Set([".ts", ".js"]);
@@ -59,7 +85,12 @@ function keyOf(provider: string, id: string): string {
  * export default item;
  * ```
  *
- * Hot-reload: `watch: true` (the default) re-imports the file on change.
+ * Hot-reload: `watch: true` (the default) re-imports a file when its content
+ * changed — after a file-watcher event on this host, and on the next polls
+ * (`pollIntervalMs`) for a file written through another host on a shared
+ * filesystem. A file is imported only after its content was read twice
+ * unchanged (the initial load reads everything at once) and unloaded only
+ * after two reads in a row found it gone.
  * The catalog's `get` always returns the latest snapshot, so an in-flight
  * agent that's already resolved its LLM keeps the OLD instance until its
  * next resolve — same staleness window as the tool registry.
@@ -69,36 +100,32 @@ export async function createFileModelCatalog(
 ): Promise<ModelCatalog & { close: () => void }> {
   const items = new Map<string, ModelCatalogItem>();
   const fileToKey = new Map<string, string>();
-  const recursive = config.recursive !== false;
-  let watcher: ReturnType<typeof watch> | null = null;
 
-  async function loadFile(filePath: string): Promise<void> {
-    try {
-      const url = `${pathToFileURL(filePath).href}?t=${Date.now()}`;
-      const mod = await import(url);
-      const item = mod.default as ModelCatalogItem | undefined;
-      if (!item || typeof item.provider !== "string" || typeof item.id !== "string" || !item.llm) {
-        config.onError?.(
-          filePath,
-          new Error("Model file must default-export a ModelCatalogItem with provider, id, and llm"),
-        );
-        return;
-      }
-      const key = keyOf(item.provider, item.id);
-      const prev = fileToKey.get(filePath);
-      // File renamed / file's exported (provider,id) changed: drop the old
-      // key first so we don't leave a stale entry in the catalog.
-      if (prev && prev !== key) {
-        const old = items.get(prev);
-        items.delete(prev);
-        if (old) config.onUnload?.(old.provider, old.id);
-      }
-      items.set(key, item);
-      fileToKey.set(filePath, key);
-      config.onLoad?.(item.provider, item.id);
-    } catch (err) {
-      config.onError?.(filePath, err);
+  function loadModule(params: {
+    readonly filePath: string;
+    readonly module: Readonly<Record<string, unknown>>;
+  }): void {
+    const { filePath } = params;
+    const item = params.module["default"] as ModelCatalogItem | undefined;
+    if (!item || typeof item.provider !== "string" || typeof item.id !== "string" || !item.llm) {
+      config.onError?.(
+        filePath,
+        new Error("Model file must default-export a ModelCatalogItem with provider, id, and llm"),
+      );
+      return;
     }
+    const key = keyOf(item.provider, item.id);
+    const prev = fileToKey.get(filePath);
+    // File renamed / file's exported (provider,id) changed: drop the old
+    // key first so we don't leave a stale entry in the catalog.
+    if (prev && prev !== key) {
+      const old = items.get(prev);
+      items.delete(prev);
+      if (old) config.onUnload?.(old.provider, old.id);
+    }
+    items.set(key, item);
+    fileToKey.set(filePath, key);
+    config.onLoad?.(item.provider, item.id);
   }
 
   function unloadFile(filePath: string): void {
@@ -110,23 +137,19 @@ export async function createFileModelCatalog(
     if (item) config.onUnload?.(item.provider, item.id);
   }
 
-  // Initial load — readdir with recursive:true returns relative paths.
-  const entries = await readdir(config.dir, { recursive });
-  await Promise.all(
-    (entries as string[])
-      .filter((f) => MODEL_EXTENSIONS.has(extname(f)))
-      .map((f) => loadFile(join(config.dir, f))),
-  );
-
-  if (config.watch !== false) {
-    watcher = watch(config.dir, { recursive }, (_, filename) => {
-      if (!filename || !MODEL_EXTENSIONS.has(extname(filename))) return;
-      const filePath = join(config.dir, filename);
-      access(filePath)
-        .then(() => loadFile(filePath))
-        .catch(() => unloadFile(filePath));
-    });
-  }
+  // Resolves once every model file in the directory is loaded.
+  const sync = await startModuleDirSync({
+    dir: config.dir,
+    recursive: config.recursive !== false,
+    extensions: MODEL_EXTENSIONS,
+    watch: config.watch !== false,
+    pollIntervalMs: resolvePollIntervalMs(config),
+    clock: config.clock ?? SystemWallClock,
+    onModule: loadModule,
+    onRemoved: ({ filePath }) => unloadFile(filePath),
+    onError: (file, error) => config.onError?.(file, error),
+    ...(config.onReconcile !== undefined && { onReconcile: config.onReconcile }),
+  });
 
   return {
     get(provider: string, id: string): ModelCatalogItem | undefined {
@@ -143,7 +166,7 @@ export async function createFileModelCatalog(
       });
     },
     close(): void {
-      watcher?.close();
+      sync.close();
       items.clear();
       fileToKey.clear();
     },

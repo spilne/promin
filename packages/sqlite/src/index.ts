@@ -23,6 +23,7 @@ export { SqliteRemoteDeploymentRegistry } from "./lib/agent/remote-deployment-re
 export type { SqliteRemoteDeploymentRegistryConfig } from "./lib/agent/remote-deployment-registry.ts";
 export { SqliteKnowledgeBaseStore } from "./lib/agent/knowledge-base-store.ts";
 export type { SqliteKnowledgeBaseStoreConfig } from "./lib/agent/knowledge-base-store.ts";
+export { SqliteLeaseStore } from "./lib/agent/lease-store.ts";
 export { SqliteAgentInstanceRegistry } from "./lib/agent/agent-instance-registry.ts";
 export type { SqliteAgentInstanceRegistryConfig } from "./lib/agent/agent-instance-registry.ts";
 export { SqliteSecretsStorage } from "./lib/agent/secrets-storage.ts";

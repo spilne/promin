@@ -101,4 +101,33 @@ describe("createFetchUrlTool", () => {
     clock.advance(1_000);
     expect(await done).toBe("Error: https://slow.example/ did not answer within 1000 ms.");
   });
+
+  it("drops the request when the turn is aborted, long before the timeout", async () => {
+    const clock = FakeWallClock.create(0);
+    let connected = false;
+    let requestAborted = false;
+    const tool = createFetchUrlTool({
+      policy: PUBLIC_DNS,
+      timeoutMs: 600_000,
+      clock,
+      fetch: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          connected = true;
+          init.signal?.addEventListener("abort", () => {
+            requestAborted = true;
+            reject(new Error("aborted"));
+          });
+        }),
+    });
+    const turn = new AbortController();
+    const done = tool.execute({ url: "https://slow.example/" }, { signal: turn.signal });
+    for (let i = 0; i < 1_000 && !connected; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    turn.abort();
+    await expect(done).rejects.toThrow("aborted");
+    expect(requestAborted).toBe(true);
+    // The timeout timer went with the call.
+    expect(clock.pendingCount()).toBe(0);
+  });
 });

@@ -16,15 +16,23 @@
 // creates lands as `needs-review` (whatever its manifest declares) — an
 // operator approves each version of the text the model will read. Unchanged
 // content keeps the review its version already has.
+//
+// Dot entries, `*.tmp` and `*~` files are never scanned (see
+// `isIgnoredEntryName`).
 // ---------------------------------------------------------------------------
 
-import { readFile, readdir, stat } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import { parseMarkdownSkill } from "../skills/parse-markdown-skill.ts";
 import type { RegisterSkillInput, SkillRegistry } from "../skills/types.ts";
-import { applyDiscovered, type ApplyDiscoveredResult } from "./apply-discovered.ts";
+import {
+  applyDiscovered,
+  DEFAULT_SYNC_AFTER_MISSES,
+  type ApplyDiscoveredResult,
+  type SyncMissTracking,
+} from "./apply-discovered.ts";
+import { isIgnoredEntryName, SettlingFileReader } from "./file-settle.ts";
 import { startScanLoop, type ScanLoopHandle, type ScanLoopTick } from "./scan-loop.ts";
 
 /** File extensions a bundled skill might ship that we intentionally ignore. */
@@ -40,12 +48,21 @@ export interface SkillScannerOptions {
   /** Per-discovery callback — fires once per detected skill. */
   readonly onSkill?: (skill: RegisterSkillInput, sourcePath: string) => void;
   /**
-   * Append `?v=<mtimeMs>` to each `import()` URL so edits to a skill file
-   * produce a fresh module instance instead of a cached one. Off by default
+   * Import each module file under a URL derived from a hash of its bytes,
+   * so an edited skill file produces a fresh module instance instead of a
+   * cached one and unchanged bytes are imported once. Off by default
    * (one-shot scans don't need it). The scan loop turns this on
    * automatically.
    */
   readonly cacheBust?: boolean;
+  /**
+   * Hold back content that was not there on this instance's previous
+   * `scan()`: a file whose bytes changed is listed in `pending` and left
+   * out of the result until a scan reads the same bytes again. The first
+   * `scan()` reads everything. Makes the instance stateful — run one scan
+   * at a time. Off by default; the scan loop turns it on.
+   */
+  readonly settle?: boolean;
 }
 
 export interface SkillScanResult {
@@ -56,6 +73,8 @@ export interface SkillScanResult {
   readonly warnings: string[];
   /** Directories or skill files that could not be read, parsed or imported. */
   readonly errors: string[];
+  /** Files held back by `settle`: their content changed since the previous scan. */
+  readonly pending: string[];
 }
 
 const DEFAULT_EXTENSIONS = [".ts", ".tsx", ".js", ".mjs"];
@@ -66,6 +85,7 @@ export class SkillScanner {
   private readonly filter: (absPath: string) => boolean;
   private readonly onSkill?: SkillScannerOptions["onSkill"];
   private readonly cacheBust: boolean;
+  private readonly files: SettlingFileReader;
 
   constructor(options: SkillScannerOptions = {}) {
     this.extensions = options.extensions ?? DEFAULT_EXTENSIONS;
@@ -73,6 +93,7 @@ export class SkillScanner {
     this.filter = options.filter ?? (() => true);
     this.onSkill = options.onSkill;
     this.cacheBust = options.cacheBust ?? false;
+    this.files = new SettlingFileReader({ settle: options.settle ?? false });
   }
 
   /** One-shot helper for callers that don't want to hold an instance. */
@@ -84,8 +105,9 @@ export class SkillScanner {
   }
 
   async scan(root: string): Promise<SkillScanResult> {
-    const out: ScanOutput = { skills: [], sources: {}, warnings: [], errors: [] };
+    const out: ScanOutput = { skills: [], sources: {}, warnings: [], errors: [], pending: [] };
     await this.walk({ dir: root, depth: 0, out });
+    this.files.endScan();
     return out;
   }
 
@@ -103,9 +125,11 @@ export class SkillScanner {
     for (const entry of entries) {
       const name = entry.name;
       const full = join(dir, name);
+      // Dot entries and writer leftovers (`.x.md.123.tmp`, `x.md~`).
+      if (isIgnoredEntryName(name)) continue;
 
       if (entry.isDirectory()) {
-        if (name === "node_modules" || name.startsWith(".")) continue;
+        if (name === "node_modules") continue;
         await this.walk({ dir: full, depth: depth + 1, out });
         continue;
       }
@@ -146,7 +170,12 @@ export class SkillScanner {
     const { absPath, fileName, siblings, out } = params;
     let text: string;
     try {
-      text = await readFile(absPath, "utf8");
+      const read = await this.files.read(absPath);
+      if (read.status === "pending") {
+        out.pending.push(absPath);
+        return;
+      }
+      text = read.bytes.toString("utf8");
     } catch (err) {
       out.errors.push(`failed to read ${absPath}: ${asMessage(err)}`);
       return;
@@ -210,23 +239,14 @@ export class SkillScanner {
 
   private async importModule(params: { absPath: string; out: ScanOutput }): Promise<void> {
     const { absPath, out } = params;
-    let mod: Record<string, unknown>;
-    let url = pathToFileURL(absPath).href;
-    if (this.cacheBust) {
-      // Stat for mtime so edits → unique URL → fresh module. Falls back to
-      // Date.now() if the stat fails (e.g. file deleted between walk and
-      // import); we'd rather over-import than crash the loop.
-      let mtimeMs: number;
-      try {
-        const st = await stat(absPath);
-        mtimeMs = st.mtimeMs;
-      } catch {
-        mtimeMs = Date.now();
-      }
-      url = `${url}?v=${mtimeMs}`;
-    }
+    let mod: Readonly<Record<string, unknown>>;
     try {
-      mod = (await import(url)) as Record<string, unknown>;
+      const loaded = await this.files.importModule({ absPath, byContent: this.cacheBust });
+      if (loaded.status === "pending") {
+        out.pending.push(absPath);
+        return;
+      }
+      mod = loaded.module;
     } catch (err) {
       out.errors.push(`failed to import ${absPath}: ${asMessage(err)}`);
       return;
@@ -247,6 +267,7 @@ interface ScanOutput {
   sources: Record<string, string>;
   warnings: string[];
   errors: string[];
+  pending: string[];
 }
 
 function isSkillInput(v: unknown): v is RegisterSkillInput {
@@ -279,6 +300,8 @@ export interface ApplyDiscoveredSkillsParams {
   readonly sync?: boolean;
   /** Whether the scan read every file; `false` skips sync deletes. Default `true`. */
   readonly complete?: boolean;
+  /** See `ApplyDiscoveredParams.syncMisses`. Omitted: sync removes at once. */
+  readonly syncMisses?: SyncMissTracking;
   /** Only touch ids with this prefix. */
   readonly idPrefix?: string;
   /**
@@ -300,6 +323,7 @@ export async function applyDiscoveredSkills(
     discovered: params.skills,
     ...(params.sync !== undefined && { sync: params.sync }),
     ...(params.complete !== undefined && { complete: params.complete }),
+    ...(params.syncMisses !== undefined && { syncMisses: params.syncMisses }),
     ...(params.idPrefix !== undefined && { idPrefix: params.idPrefix }),
     trust: trusted ? "trusted" : "needs-review",
     // A trusted root vouches for the content already stored, too.
@@ -318,8 +342,11 @@ function asMessage(err: unknown): string {
 // ---------------------------------------------------------------------------
 // Periodic scan loop — auto-discovers and reconciles skills on a tick.
 // Drop a new skill file under the scan root, edit an existing one, and the
-// registry catches up on the next interval. Runs `cacheBust: true` so edits
-// to existing files actually re-import. Mirrors `startAgentScanLoop`.
+// registry catches up. Mirrors `startAgentScanLoop`, including what makes it
+// safe on several hosts over one shared folder: import by content hash, new
+// content applied once two ticks in a row read the same bytes (the first
+// tick applies everything), and sync removal only after `syncAfterMisses`
+// complete scans in a row without the file.
 // ---------------------------------------------------------------------------
 
 export interface SkillScanLoopOptions {
@@ -329,6 +356,11 @@ export interface SkillScanLoopOptions {
   readonly intervalMs?: number;
   /** Pass through to `applyDiscoveredSkills` — removes skills whose file is gone. Default: `false`. */
   readonly sync?: boolean;
+  /**
+   * Complete scans in a row a skill must be missing from before `sync`
+   * removes it. Default: `3`. `1` removes on the first scan without it.
+   */
+  readonly syncAfterMisses?: number;
   /** Pass through to `applyDiscoveredSkills`. */
   readonly idPrefix?: string;
   /** Pass through to `applyDiscoveredSkills`. Default `false`. */
@@ -339,20 +371,27 @@ export interface SkillScanLoopOptions {
   readonly onTick?: (event: ScanLoopTick) => void;
   /** A failed timer tick lands here. Default: `console.error`. */
   readonly onError?: (err: unknown) => void;
+  /** Asked before each timer tick; `false` skips it. See `ScanLoopConfig.shouldScan`. */
+  readonly shouldScan?: () => boolean | Promise<boolean>;
   /** Time source. Default: `SystemWallClock`. Tests pass `FakeWallClock`. */
   readonly clock?: WallClock;
-  /** Forwarded to the underlying scanner. `cacheBust` defaults to `true` for the loop. */
-  readonly scanner?: Omit<SkillScannerOptions, "cacheBust" | "onSkill">;
+  /** Forwarded to the underlying scanner. The loop always sets `cacheBust` and `settle`. */
+  readonly scanner?: Omit<SkillScannerOptions, "cacheBust" | "onSkill" | "settle">;
 }
 
 export function startSkillScanLoop(options: SkillScanLoopOptions): ScanLoopHandle<ScanLoopTick> {
   const clock = options.clock ?? SystemWallClock;
-  const scanner = new SkillScanner({ ...options.scanner, cacheBust: true });
+  const scanner = new SkillScanner({ ...options.scanner, cacheBust: true, settle: true });
+  const syncMisses: SyncMissTracking = {
+    counts: new Map(),
+    threshold: Math.max(1, options.syncAfterMisses ?? DEFAULT_SYNC_AFTER_MISSES),
+  };
   return startScanLoop({
     label: "skill-scan",
     clock,
     ...(options.intervalMs !== undefined && { intervalMs: options.intervalMs }),
     ...(options.onError !== undefined && { onError: options.onError }),
+    ...(options.shouldScan !== undefined && { shouldScan: options.shouldScan }),
     run: async () => {
       const start = clock.currentTimeMs();
       const scan = await scanner.scan(options.root);
@@ -361,7 +400,9 @@ export function startSkillScanLoop(options: SkillScanLoopOptions): ScanLoopHandl
         registry: options.registry,
         skills: filtered,
         sync: options.sync ?? false,
-        complete: scan.errors.length === 0,
+        // A file that is still settling is neither applied nor missing.
+        complete: scan.errors.length === 0 && scan.pending.length === 0,
+        syncMisses,
         ...(options.idPrefix !== undefined && { idPrefix: options.idPrefix }),
         ...(options.trusted !== undefined && { trusted: options.trusted }),
       });
@@ -372,6 +413,7 @@ export function startSkillScanLoop(options: SkillScanLoopOptions): ScanLoopHandl
         deleted: apply.deleted,
         warnings: [...scan.warnings, ...apply.warnings],
         errors: scan.errors,
+        pending: scan.pending,
         durationMs: clock.currentTimeMs() - start,
       };
       options.onTick?.(tick);

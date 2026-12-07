@@ -1,5 +1,6 @@
 // ---------------------------------------------------------------------------
-// PostgresLeaseStore — `LeaseStore` over the `agent_thread_lease` table.
+// PostgresLeaseStore — `LeaseStore` over the `agent_thread_lease` table,
+// shared by every process on the database.
 //
 // Atomic claim via `INSERT ... ON CONFLICT DO UPDATE WHERE expires_at <= now`:
 //   - first acquire on a key inserts a row → returns it
@@ -9,6 +10,12 @@
 //     fails → no row updated → RETURNING yields no rows → loser does a
 //     follow-up SELECT to surface the current owner
 //
+// Every time comes from the database server (`clock_timestamp()`): the
+// processes sharing a thread never compare their own clocks. Each granted
+// lease draws its `epoch` from `agent_thread_lease_epoch_seq`, so it is
+// greater than that of any lease granted before, and stays so after the
+// lease row is deleted on release.
+//
 // Doesn't pin a PG connection per held lease (unlike pg_try_advisory_lock),
 // so concurrent active turns are bounded by table contention, not pool
 // size. The cost is a TTL-vs-realtime failover gap: a crashed worker's
@@ -16,30 +23,42 @@
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type {
   AcquireResult,
-  ExtendResult,
   LeaseStore,
+  RenewResult,
   ThreadLease,
   ThreadLeaseKey,
 } from "@promin/agent";
 import type { DrizzleDb } from "@spilne/perfect-postgres";
-import { agentThreadLease } from "../schema.ts";
+import { execRaw } from "../exec-raw.ts";
 
 export interface PostgresLeaseStoreConfig {
   readonly db: DrizzleDb;
-  /** Optional clock override for tests. Defaults to `Date.now()`. */
-  readonly now?: () => number;
+}
+
+/** Epoch milliseconds on the database clock. */
+const DB_NOW_MS = sql`(extract(epoch from clock_timestamp()) * 1000)::bigint`;
+
+/** Acquire attempts when the lease keeps vanishing between the claim and the owner lookup. */
+const ACQUIRE_ATTEMPTS = 3;
+
+interface Row {
+  namespace_id: string;
+  thread_id: string;
+  lease_id: string;
+  owner_id: string;
+  acquired_at: string | number;
+  expires_at: string | number;
+  epoch: string | number;
 }
 
 export class PostgresLeaseStore implements LeaseStore {
   private readonly db: DrizzleDb;
-  private readonly clock: () => number;
 
   constructor(config: PostgresLeaseStoreConfig) {
     this.db = config.db;
-    this.clock = config.now ?? (() => Date.now());
   }
 
   async acquire(params: {
@@ -47,128 +66,80 @@ export class PostgresLeaseStore implements LeaseStore {
     ownerId: string;
     ttlMs: number;
   }): Promise<AcquireResult> {
-    const now = this.clock();
-    const newLeaseId = randomUUID();
-    const expiresAt = now + params.ttlMs;
+    for (let attempt = 1; ; attempt++) {
+      const leaseId = randomUUID();
+      // Atomic insert-or-steal-if-expired. The conflict filter only updates
+      // when the existing row is past its expiry on the database clock;
+      // otherwise the upsert no-ops and RETURNING yields zero rows.
+      const [claimed] = (await execRaw(
+        this.db,
+        sql`INSERT INTO agent_thread_lease
+              (namespace_id, thread_id, lease_id, owner_id, acquired_at, expires_at, epoch)
+            SELECT ${params.key.namespaceId}, ${params.key.threadId}, ${leaseId}, ${params.ownerId},
+                   now_ms, now_ms + ${params.ttlMs}::bigint,
+                   nextval('agent_thread_lease_epoch_seq')
+            FROM (SELECT ${DB_NOW_MS} AS now_ms) t
+            ON CONFLICT (namespace_id, thread_id) DO UPDATE
+              SET lease_id = EXCLUDED.lease_id,
+                  owner_id = EXCLUDED.owner_id,
+                  acquired_at = EXCLUDED.acquired_at,
+                  expires_at = EXCLUDED.expires_at,
+                  epoch = EXCLUDED.epoch
+              WHERE agent_thread_lease.expires_at <= ${DB_NOW_MS}
+            RETURNING *`,
+      )) as Row[];
+      if (claimed) return { acquired: true, lease: decode(claimed) };
 
-    // Atomic insert-or-steal-if-expired. The CONFLICT WHERE filter only
-    // updates when the existing row is past expiresAt; otherwise the
-    // upsert no-ops and RETURNING yields zero rows.
-    const inserted = await this.db
-      .insert(agentThreadLease)
-      .values({
-        namespaceId: params.key.namespaceId,
-        threadId: params.key.threadId,
-        leaseId: newLeaseId,
-        ownerId: params.ownerId,
-        acquiredAt: now,
-        expiresAt,
-      })
-      .onConflictDoUpdate({
-        target: [agentThreadLease.namespaceId, agentThreadLease.threadId],
-        set: {
-          leaseId: newLeaseId,
-          ownerId: params.ownerId,
-          acquiredAt: now,
-          expiresAt,
-        },
-        setWhere: sql`${agentThreadLease.expiresAt} <= ${now}`,
-      })
-      .returning();
-
-    const row = inserted[0];
-    if (row && row.leaseId === newLeaseId) {
-      return { acquired: true, lease: rowToLease(row) };
+      // Lost contention — fetch the live owner to surface in the response.
+      const live = await this.get(params.key);
+      if (live) return { acquired: false, currentLease: live };
+      // The holder released between the two statements: claim again.
+      if (attempt >= ACQUIRE_ATTEMPTS) {
+        throw new Error(
+          `Could not settle the lease of thread ${params.key.namespaceId}/${params.key.threadId} ` +
+            `after ${ACQUIRE_ATTEMPTS} attempts.`,
+        );
+      }
     }
-
-    // Lost contention — fetch the live owner to surface in the response.
-    const liveRows = await this.db
-      .select()
-      .from(agentThreadLease)
-      .where(
-        and(
-          eq(agentThreadLease.namespaceId, params.key.namespaceId),
-          eq(agentThreadLease.threadId, params.key.threadId),
-        ),
-      )
-      .limit(1);
-    const live = liveRows[0];
-    if (!live) {
-      // Race between our INSERT and another worker's release/expire.
-      // Retry once — the second attempt is on a guaranteed-empty key.
-      return this.acquire(params);
-    }
-    return { acquired: false, currentLease: rowToLease(live) };
   }
 
-  async extend(params: { leaseId: string; additionalMs: number }): Promise<ExtendResult> {
-    const now = this.clock();
-    // Update only if leaseId matches AND lease hasn't expired yet.
-    // Drizzle's update returns affected rows via .returning().
-    const updated = await this.db
-      .update(agentThreadLease)
-      .set({ expiresAt: sql`${agentThreadLease.expiresAt} + ${params.additionalMs}` })
-      .where(
-        and(
-          eq(agentThreadLease.leaseId, params.leaseId),
-          sql`${agentThreadLease.expiresAt} > ${now}`,
-        ),
-      )
-      .returning();
-    if (updated[0]) {
-      return { extended: true, lease: rowToLease(updated[0]) };
-    }
-    // Either leaseId doesn't exist, or the lease has expired (and may
-    // have been stolen). Fetch the current state by leaseId so the
-    // caller can see whether it was expired-but-still-theirs or stolen.
-    const liveByLease = await this.db
-      .select()
-      .from(agentThreadLease)
-      .where(eq(agentThreadLease.leaseId, params.leaseId))
-      .limit(1);
-    return {
-      extended: false,
-      currentLease: liveByLease[0] ? rowToLease(liveByLease[0]) : null,
-    };
+  async renew(params: { leaseId: string; ttlMs: number }): Promise<RenewResult> {
+    // The row still carries this lease id only while nobody else acquired
+    // the thread, so an expiry that passed unclaimed is renewable.
+    const [row] = (await execRaw(
+      this.db,
+      sql`UPDATE agent_thread_lease
+          SET expires_at = ${DB_NOW_MS} + ${params.ttlMs}::bigint
+          WHERE lease_id = ${params.leaseId}
+          RETURNING *`,
+    )) as Row[];
+    if (row) return { renewed: true, lease: decode(row) };
+    return { renewed: false, currentLease: null };
   }
 
   async release(params: { leaseId: string }): Promise<void> {
     // Delete only if leaseId matches — protects against deleting
     // someone else's lease that came in after a steal.
-    await this.db.delete(agentThreadLease).where(eq(agentThreadLease.leaseId, params.leaseId));
+    await execRaw(this.db, sql`DELETE FROM agent_thread_lease WHERE lease_id = ${params.leaseId}`);
   }
 
   async get(key: ThreadLeaseKey): Promise<ThreadLease | null> {
-    const rows = await this.db
-      .select()
-      .from(agentThreadLease)
-      .where(
-        and(
-          eq(agentThreadLease.namespaceId, key.namespaceId),
-          eq(agentThreadLease.threadId, key.threadId),
-        ),
-      )
-      .limit(1);
-    const row = rows[0];
-    return row ? rowToLease(row) : null;
+    const [row] = (await execRaw(
+      this.db,
+      sql`SELECT * FROM agent_thread_lease
+          WHERE namespace_id = ${key.namespaceId} AND thread_id = ${key.threadId}`,
+    )) as Row[];
+    return row ? decode(row) : null;
   }
 }
 
-interface DbLeaseRow {
-  namespaceId: string;
-  threadId: string;
-  leaseId: string;
-  ownerId: string;
-  acquiredAt: number;
-  expiresAt: number;
-}
-
-function rowToLease(r: DbLeaseRow): ThreadLease {
+function decode(r: Row): ThreadLease {
   return {
-    key: { namespaceId: r.namespaceId, threadId: r.threadId },
-    ownerId: r.ownerId,
-    leaseId: r.leaseId,
-    acquiredAt: r.acquiredAt,
-    expiresAt: r.expiresAt,
+    key: { namespaceId: r.namespace_id, threadId: r.thread_id },
+    ownerId: r.owner_id,
+    leaseId: r.lease_id,
+    acquiredAt: Number(r.acquired_at),
+    expiresAt: Number(r.expires_at),
+    epoch: Number(r.epoch),
   };
 }

@@ -208,9 +208,19 @@ on one host).
 A clustered layer refuses in-memory stores (`ZoryaClusterConfigError`),
 because each instance would hold its own copy. The server applies the same
 check to its version registry, worker registry, scheduler storage and
-namespace registry. The
+namespace registry, and to everything agents read or write: the agent,
+role, skill, fragment and DAG registries, agent memory, the approvals
+store (which must be set), instances, the budget ledger, the turn gate's
+lease store, secrets, remote deployments, the knowledge-base store, the
+eval stores and gates, the workflow-builder store and a core channel
+runtime's state store. The error names each field at fault. The
 scheduler elects its own leader through its storage, so give each instance
 a distinct `ZoryaScheduler.instanceId`.
+
+In a cluster the agent, skill and fragment folder scans run on every
+instance once at start and then on one leader at a time, and interrupted
+agent turns are recovered by one leader (see
+[DEPLOYMENT.md](https://github.com/spilne/promin/blob/main/packages/zorya/DEPLOYMENT.md#agents-on-several-instances)).
 
 ### Background services and lifecycle
 
@@ -471,13 +481,28 @@ A thread turn is one durable unit (see
   (or continues) the first attempt instead of running the model again; the
   same key with a different message answers 422 `idempotency_key_mismatch`.
 - **Turn gate.** `ZoryaAgents` serializes turns per thread (409
-  `turn_in_progress`) with a gate that is on by default over an in-process
-  lease store. Several replicas sharing a durable memory store pass one gate
-  over a shared lease store: `turnGate: new AgentTurnGate(&#123; leaseStore: new
-PostgresLeaseStore(&#123; db &#125;) &#125;)`. `turnGate: false` turns it off. Scheduled
-  turns into a thread take the same gate. The default gate warns when the
-  memory store is durable, and a clustered server refuses it (and an
-  in-memory memory store).
+  `turn_in_progress`, naming the instance that holds the thread) with a
+  gate that is on by default over an in-process lease store. Several
+  replicas sharing a durable memory store pass one gate over a shared lease
+  store: `turnGate: new AgentTurnGate(&#123; leaseStore: new PostgresLeaseStore(&#123;
+db &#125;) &#125;)` (`SqliteLeaseStore` for processes on one host). `turnGate:
+false` turns it off. Scheduled and recovered turns take the same gate.
+  The gate renews a turn's lease every third of its TTL (`defaultTtlMs`, 5
+  minutes); a turn whose lease is lost — taken over, or not renewable twice
+  in a row — is cancelled and writes nothing more to the thread, and the
+  memory store refuses a transcript write that carries an older lease
+  epoch than one it has seen. The default gate warns when the memory store
+  is durable, and a clustered server refuses it (and every in-memory agent
+  store; see [Clustering](#clustering)).
+- **Interrupted turns.** A turn whose process stopped mid-turn (a crash, a
+  kill, a restart) is found by `AgentTurnRecovery` and carried on from what
+  it had recorded, under the same run, by whichever instance leads the
+  sweep: the answer lands in the thread without the client sending
+  anything again. Recovery waits for the dead process's run lock
+  (`WorkflowRunnerConfig.lock.durationMs`, 2 minutes) and thread lease to
+  run out, so lower both where a few minutes is too long. On by default;
+  tune or turn off with `ZoryaAgents({ turnRecovery })`. One-shot
+  `invoke` / `stream` runs are not recovered.
 - **Streams.** Every event of a turn stream carries `id: <turnId>:<seq>`;
   `turnId` is the turn's workflow id (also in the `thread` frame and the
   `x-turn-id` header). An idle stream sends a heartbeat comment every 15 s.
@@ -489,6 +514,9 @@ PostgresLeaseStore(&#123; db &#125;) &#125;)`. `turnGate: false` turns it off. S
   `idempotency_key_mismatch`). `POST .../cancel` (body scope, optional
   `turnId`; required, 400 `turnId_required`, when there is no turn gate and
   several turns run on the thread) is the only way to cancel a running turn.
+  It works through any replica: one that is not running the turn cancels
+  its run in the shared storage, and the replica running it stops within
+  `streaming.cancelWatchMs` (2 s).
   Streams are kept in the serving process: for 5 minutes after the turn
   ends, up to 4 MiB of frames per turn and 64 MiB across kept turns (the
   oldest finished turns go first; an older event id answers

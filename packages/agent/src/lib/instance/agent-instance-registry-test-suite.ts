@@ -189,6 +189,62 @@ export function agentInstanceRegistryTestSuite(
       await expect(reg.update("acme::writer::ghost", { displayName: "x" })).rejects.toThrow();
     });
 
+    it("update keeps what the patch does not name, clears displayName on null, and never revives a deleted instance", async () => {
+      const reg = await make();
+      const { id } = await reg.resolveOrCreate({
+        registeredAgentId: "writer",
+        namespaceId: "acme",
+        ownerId: "alice",
+        displayName: "Alice",
+        metadata: { color: "blue", priority: 2 },
+      });
+      expect(await reg.update(id, { metadata: { color: "red" } })).toMatchObject({
+        displayName: "Alice",
+        metadata: { color: "red" },
+      });
+      // Metadata is replaced whole, not merged.
+      expect((await reg.get(id))?.metadata).toEqual({ color: "red" });
+      expect(await reg.update(id, { displayName: null })).toMatchObject({
+        displayName: null,
+        metadata: { color: "red" },
+      });
+      expect(await reg.update(id, {})).toMatchObject({
+        id,
+        displayName: null,
+        metadata: { color: "red" },
+      });
+
+      await reg.delete(id);
+      await expect(reg.update(id, { displayName: "ghost" })).rejects.toThrow(
+        "AgentInstance not found",
+      );
+      await expect(reg.update(id, {})).rejects.toThrow("AgentInstance not found");
+      expect(await reg.get(id)).toBeNull();
+    });
+
+    it("updates naming different fields at the same moment both land", async () => {
+      const reg = await make();
+      const { id } = await reg.resolveOrCreate({
+        registeredAgentId: "writer",
+        namespaceId: "acme",
+        ownerId: "alice",
+        displayName: "name 0",
+        metadata: { round: 0 },
+      });
+      for (let round = 1; round <= 5; round++) {
+        const [named, tagged] = await Promise.all([
+          reg.update(id, { displayName: `name ${round}` }),
+          reg.update(id, { metadata: { round } }),
+        ]);
+        expect(named.displayName).toBe(`name ${round}`);
+        expect(tagged.metadata).toEqual({ round });
+        expect(await reg.get(id)).toMatchObject({
+          displayName: `name ${round}`,
+          metadata: { round },
+        });
+      }
+    });
+
     it("get returns null for an unknown id", async () => {
       const reg = await make();
       expect(await reg.get("acme::writer::nobody")).toBeNull();

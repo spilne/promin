@@ -5,6 +5,9 @@
 
 import { describe, it, expect } from "bun:test";
 import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { memoryStoreTestSuite } from "@promin/agent/testing";
 import { SqliteMemoryStore } from "../memory-store.ts";
 
@@ -87,5 +90,64 @@ describe("SqliteMemoryStore — persistence", () => {
     expect(await store.getMessages(key)).toEqual([]);
     expect(await store.listThreadFacts(key)).toEqual([]);
     expect(await store.listThreadEpisodes(key)).toEqual([]);
+  });
+});
+
+describe("SqliteMemoryStore: two connections to one database file", () => {
+  /** Two stores, each on its own connection, like two processes sharing the file. */
+  function twoProcesses() {
+    const dir = mkdtempSync(join(tmpdir(), "promin-memory-"));
+    const connections = [
+      new Database(join(dir, "memory.db")),
+      new Database(join(dir, "memory.db")),
+    ];
+    const [a, b] = connections.map((db) => SqliteMemoryStore.make({ db })) as [
+      SqliteMemoryStore,
+      SqliteMemoryStore,
+    ];
+    const close = () => {
+      for (const db of connections) db.close();
+      rmSync(dir, { recursive: true, force: true });
+    };
+    return { a, b, close };
+  }
+
+  it("writes from both connections interleave without losing or duplicating anything", async () => {
+    const { a, b, close } = twoProcesses();
+    try {
+      const resource = { namespaceId: "acme", resourceId: "alice" };
+      const thread = { ...resource, threadId: "t-1" };
+      const results = await Promise.allSettled([
+        a.appendResourceFact(resource, { text: "User's name is Anton", source: "model" }),
+        b.upsertResource(resource, { staticRules: "- be kind", metadata: { tier: "pro" } }),
+        b.appendResourceFact(resource, { text: "user's name is anton.", source: "model" }),
+        a.upsertResource(resource, { workingMemory: "notes" }),
+        b.appendResourceStaticRule(resource, { text: "be brief", maxChars: 1000 }),
+        a.appendMessages(thread, [{ role: "user", content: "from a" }]),
+        b.appendMessages(thread, [{ role: "user", content: "from b" }]),
+        a.appendThreadFact(thread, { text: "a thread fact", source: "model" }),
+        b.appendThreadEpisode(thread, { summary: "an episode" }),
+      ]);
+      expect(results.filter((r) => r.status === "rejected")).toEqual([]);
+
+      const row = await a.getResource(resource);
+      expect(row).toMatchObject({ workingMemory: "notes", metadata: { tier: "pro" } });
+      expect(row!.staticRules!.split("\n").sort()).toEqual(["- be brief", "- be kind"]);
+      expect(await b.listResourceFacts(resource, { includeRetired: true })).toHaveLength(1);
+      expect((await b.getMessages(thread)).map((m) => m.seq)).toEqual([1, 2]);
+      const [listed] = await a.listThreads({ namespaceId: "acme" });
+      expect(listed).toMatchObject({ threadId: "t-1", resourceId: "alice", messageCount: 2 });
+
+      await Promise.all([
+        a.appendMessages(thread, [{ role: "user", content: "late" }]),
+        b.deleteThread(thread),
+      ]);
+      // The append ran first here, so the delete removed everything.
+      expect(await a.getThread(thread)).toBeNull();
+      expect(await a.getMessages(thread)).toEqual([]);
+      expect(await b.listThreadFacts(thread)).toEqual([]);
+    } finally {
+      close();
+    }
   });
 });

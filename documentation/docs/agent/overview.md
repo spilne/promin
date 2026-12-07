@@ -331,7 +331,7 @@ yourself and connects to the address it checked, which defeats DNS rebinding.
 
 | Factory                         | Description                                                                                           |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `createFilesystemTools()`       | `readFile`, `writeFile`, `listDir`, `statFile`, confined to a root (symlinks resolved)                |
+| `createFilesystemTools()`       | `readFile`, `writeFile` (atomic, `expectedSha256`), `listDir`, `statFile`, confined to a root         |
 | `createShellTool()`             | Run an allowlisted program with argv (no shell), scrubbed env, group-kill on timeout                  |
 | `createLayeredMemoryTool()`     | `memory` tool over a `MemoryStore`: `set`, `setWorking`, `recall`                                     |
 | `createLlmTool()`               | One-shot LLM call from inside the agent                                                               |
@@ -340,6 +340,26 @@ yourself and connects to the address it checked, which defeats DNS rebinding.
 | `createWebSearchTool()`         | Web search                                                                                            |
 | `createDurableSchedulerTools()` | `schedulerCreate` (approval, min interval, atomic per-thread cap), `schedulerList`, `schedulerCancel` |
 | `createWriteToolTool()`         | Let the agent write and hot-load new tools at runtime                                                 |
+
+`writeFile` and `writeTool` replace a file in one step (`writeFileAtomic`:
+a `.<name>.<random>.tmp` file created exclusively beside the target, then
+`rename`), so a reader on another process or host never sees an empty or
+half-written file. For read → modify → write, `readFile` with
+`withSha256: true` starts its result with `[sha256: …]` and `writeFile`
+ends its result with the new content's hash; pass that as `expectedSha256`
+and a write to a file that changed meanwhile returns a result starting with
+`CONFLICT:` instead of overwriting. The check and the rename are two steps:
+this shrinks the window for a lost update from the time an edit takes to
+the moment between two system calls, it does not close it.
+
+`createFileToolRegistry({ dir })` (and `createFileModelCatalog`) follow
+their directory with a file watcher and a poll (`pollIntervalMs`, default
+5 s; `0`/`false` turns it off, and `watch: false` alone loads once). The poll
+is what picks up files written through another host on a shared network
+filesystem. A file is imported only after its content was read twice
+unchanged (the initial load reads everything), imported once per content
+hash, unloaded after two reads in a row found it gone, and dot files,
+`*.tmp` and `*~` are ignored. `clock` injects the timer source.
 
 ### MCP servers
 
@@ -545,11 +565,32 @@ click). Skills pin the same way through `skills: [{ id, version }]`. The folder 
 (`startAgentScanLoop`, `startSkillScanLoop`, `startFragmentScanLoop`, one
 shared `startScanLoop`) register a changed file as a new version with
 `source: "file"` and leave unchanged files alone. A changed file becomes
-active when the active version is the file's own; when an operator made
-another version active, the file's version waits as a draft (a scan never
-undoes an operator's promote). With `sync` they remove only versions they
-wrote — never an operator's — and nothing after a scan that could not read
-every file (an empty, unparsable or misnamed file is a scan error).
+active when the active version is a file-written one; when a version an
+operator authored is active, the file's version waits as a draft. With
+`sync` they remove only versions they wrote — never an operator's — and
+nothing after a scan that could not read every file (an empty, unparsable
+or misnamed file is a scan error).
+
+The loops can run on several hosts over one shared folder and one registry:
+
+- New content is applied once two ticks in a row read the same bytes, so a
+  file caught mid-write is never registered; it is listed in the tick's
+  `pending` meanwhile. The first tick applies everything it reads — await
+  `tick()` at boot and the files are registered before the host serves.
+- Dot entries, `*.tmp` and `*~` files are never scanned, and module files
+  are imported per content hash (an edit always re-imports).
+- Every write is a compare-and-set on the active version the scan read; a
+  lost race is a warning and the entry is decided again on the next tick.
+- When the file's text is stored but another file-written version is active
+  (a host with an older view of the folder put its text back), the next
+  scan that reads the current text makes its version active again. A
+  rollback to an earlier _file-written_ version is therefore undone while
+  the file still holds the newer text: pin with an operator-authored
+  version or a promotion gate (`canAutoPromote`).
+- `sync` removes an id only after `syncAfterMisses` (default 3) complete
+  scans in a row without its file, and never a disabled entry's last
+  version. A one-shot `applyDiscovered({ sync: true })` without
+  `syncMisses` still removes at once.
 
 Agentic DAGs (`createDagWorkflow`) run each node the same way, as a child run
 `<dag run>.node-<id>`. A run names a registered DAG (`&#123; dagId, version,
@@ -844,7 +885,7 @@ Give an item `pricing` (`ModelCostRates`, USD per million tokens) and pass `cost
 
 The runtime-only `llm` field is stripped by `catalog.serialize()` so the catalog can be safely returned over HTTP — Zorya exposes `GET /api/agents/_catalog/models` to populate the designer UI's model dropdown without leaking provider closures or API keys.
 
-For folder-driven discovery (one file per model, hot-reload on change), use `createFileModelCatalog({ dir })` — same shape and ergonomics as `createFileToolRegistry`.
+For folder-driven discovery (one file per model, hot-reload on change), use `createFileModelCatalog({ dir })` — same shape and ergonomics as `createFileToolRegistry`, including the poll (`pollIntervalMs`) that picks up files written through another host.
 
 ---
 

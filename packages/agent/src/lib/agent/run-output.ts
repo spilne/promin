@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import type { AgentResult } from "../agent-action.ts";
+import type { TurnFence } from "../lease/agent-turn-gate.ts";
 import type { Message, ToolCall } from "../message.ts";
 import type { SessionEvent } from "../session-logger.ts";
 import type {
@@ -21,8 +22,10 @@ export interface RunCapture {
   readonly text: PushChannel<string>;
   readonly events: PushChannel<AgentEvent>;
   readonly steps: Step[];
-  /** Aborts the run: `cancel()` and the caller's `signal` both feed it. */
+  /** Aborts the run: `cancel()`, the caller's `signal` and a lost turn lease all feed it. */
   readonly abort: AbortController;
+  /** The turn lease the run holds its thread under, when the caller passed one. */
+  readonly fence?: TurnFence;
   finishReason: FinishReason | null;
   /** An `error` event is on `events` already. */
   failed: boolean;
@@ -30,13 +33,17 @@ export interface RunCapture {
   toolStartByCallId: Map<string, { input: unknown }>;
 }
 
-export function makeCapture(signal?: AbortSignal): RunCapture {
+export function makeCapture(
+  opts: { readonly signal?: AbortSignal; readonly fence?: TurnFence } = {},
+): RunCapture {
   const abort = new AbortController();
-  if (signal) {
+  for (const signal of [opts.signal, opts.fence?.signal]) {
+    if (!signal) continue;
     if (signal.aborted) abort.abort(signal.reason);
     else signal.addEventListener("abort", () => abort.abort(signal.reason), { once: true });
   }
   return {
+    ...(opts.fence !== undefined && { fence: opts.fence }),
     text: new PushChannel<string>(),
     events: new PushChannel<AgentEvent>(),
     steps: [],

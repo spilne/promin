@@ -34,6 +34,7 @@ import {
   startAgentSchedule,
   startAgentScanLoop,
 } from "@promin/agent";
+import { randomBytes } from "node:crypto";
 import type { RunSecurityContext } from "@promin/workflow";
 import type { DurableScheduleConfig, ScheduleTick } from "@promin/workflow/scheduler";
 import type { ScopeAuthorizer } from "../../routes/agent-gateway-kit.ts";
@@ -44,6 +45,9 @@ import {
 } from "../../security/index.ts";
 import type { TurnStreamLimits } from "../../routes/agents/agent-sse.ts";
 import type { AgentScheduleDispatcher, AgentScheduleStart } from "../scheduler/index.ts";
+import type { AgentTurnRecoveryOptions } from "./agent-turn-recovery.ts";
+import { scanLeadershipFor, type ScanLeadership } from "../scan-leadership.ts";
+import type { ZoryaCluster } from "../workflows/cluster.ts";
 
 export interface ZoryaAgentsScanConfig {
   /** Filesystem root to scan for agent recipe modules. */
@@ -52,6 +56,12 @@ export interface ZoryaAgentsScanConfig {
   intervalMs?: number;
   /** Remove scanner-written entries whose file is gone (never operator-authored ones). Default false. */
   sync?: boolean;
+  /**
+   * Complete scans in a row an entry must be missing from before `sync`
+   * removes it. Default 3: a folder listing that is briefly behind (a
+   * network filesystem, a folder being replaced) deletes nothing.
+   */
+  syncAfterMisses?: number;
   /** Fired after each scan tick. */
   onTick?: (tick: ScanLoopTick) => void;
   /** A failed scan tick lands here. Default: console. */
@@ -142,7 +152,7 @@ export interface ZoryaAgentsConfig {
   /**
    * Identifier for THIS process — used as the lease ownerId so 409
    * responses can name which replica holds the conversation. Defaults
-   * to a random hex string.
+   * to `zorya-<random hex>`; pass the pod or host name to make it readable.
    */
   workerId?: string;
   /**
@@ -177,6 +187,14 @@ export interface ZoryaAgentsConfig {
    * `GET /api/agents/_usage`. Remote-backend agents are not budgeted here.
    */
   budgets?: AgentBudgets;
+  /**
+   * Recovery of thread turns whose process stopped mid-turn (a crash, a
+   * kill, a restart): the server finds them and carries each on from what
+   * it had recorded, on whichever instance leads the sweep. On by default;
+   * `false` leaves interrupted turns as they are (`running`, never
+   * finished). See `AgentTurnRecovery`.
+   */
+  turnRecovery?: AgentTurnRecoveryOptions | false;
 }
 
 export class ZoryaAgents implements AgentScheduleDispatcher {
@@ -206,10 +224,11 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
    * it serializes turns in this process only. A clustered server refuses it.
    */
   readonly turnGateInProcess: boolean;
-  readonly workerId?: string;
+  readonly workerId: string;
   readonly authorizeScope?: ScopeAuthorizer;
   readonly streaming?: TurnStreamLimits;
   readonly budgets?: AgentBudgets;
+  readonly turnRecovery: AgentTurnRecoveryOptions | false;
   /**
    * Whether a new, never evaluated version of an agent may become active
    * on a path without a request to refuse (the file scan, remote
@@ -220,6 +239,8 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
   private readonly scanConfig?: ZoryaAgentsScanConfig;
   private knowledgeSecurity?: KnowledgeExecutionSecurity;
   private scanHandle?: ScanLoopHandle<ScanLoopTick>;
+  private cluster?: ZoryaCluster;
+  private scanLeadership?: ScanLeadership;
 
   constructor(config: ZoryaAgentsConfig) {
     this.registry = config.registry;
@@ -273,9 +294,10 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
           "leaseStore: new PostgresLeaseStore({ db }) })` so turns on a thread never interleave.",
       );
     }
-    if (config.workerId) this.workerId = config.workerId;
+    this.workerId = config.workerId ?? `zorya-${randomBytes(6).toString("hex")}`;
     if (config.authorizeScope) this.authorizeScope = config.authorizeScope;
     if (config.streaming) this.streaming = config.streaming;
+    this.turnRecovery = config.turnRecovery ?? {};
   }
 
   /** Installed by ZoryaServer so every LocalAgent knowledge search reauthorizes freshly. */
@@ -308,7 +330,7 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
       // A scheduled turn on a thread takes the thread's turn lease like a
       // gateway send, so it never interleaves with a live conversation.
       ...(this.turnGate !== undefined && { turnGate: this.turnGate }),
-      ...(this.workerId !== undefined && { ownerId: this.workerId }),
+      ownerId: this.workerId,
     });
     if ("done" in started) return { done: started.done };
     if (started.skipped === "recipe_not_found" || started.skipped === "not_agent_schedule") {
@@ -328,8 +350,22 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
     return managed.map((e) => e.id);
   }
 
+  /**
+   * Installed by a clustered ZoryaServer: after the scan at start, one
+   * instance at a time keeps reconciling the folder (see `scanLeadershipFor`).
+   */
+  configureCluster(cluster: ZoryaCluster): void {
+    this.cluster = cluster;
+  }
+
   async start(): Promise<void> {
     if (this.scanHandle || !this.scanConfig) return;
+    const leadership = scanLeadershipFor({
+      cluster: this.cluster,
+      key: "agent-scan",
+      intervalMs: this.scanConfig.intervalMs,
+    });
+    this.scanLeadership = leadership;
     const userOnTick = this.scanConfig.onTick;
     this.scanHandle = startAgentScanLoop({
       registry: this.registry,
@@ -338,6 +374,10 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
         intervalMs: this.scanConfig.intervalMs,
       }),
       ...(this.scanConfig.sync !== undefined && { sync: this.scanConfig.sync }),
+      ...(this.scanConfig.syncAfterMisses !== undefined && {
+        syncAfterMisses: this.scanConfig.syncAfterMisses,
+      }),
+      ...(leadership.shouldScan !== undefined && { shouldScan: leadership.shouldScan }),
       // Read per call: the evals service installs its gates after construction.
       canAutoPromote: (p) => this.canAutoPromote?.(p) ?? true,
       ...(this.scanConfig.onError !== undefined && { onError: this.scanConfig.onError }),
@@ -353,5 +393,7 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
       this.scanHandle.stop();
       this.scanHandle = undefined;
     }
+    await this.scanLeadership?.release();
+    this.scanLeadership = undefined;
   }
 }

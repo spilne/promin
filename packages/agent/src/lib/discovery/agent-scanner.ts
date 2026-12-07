@@ -11,14 +11,22 @@
 // `AgentRegistry` through `applyDiscovered`: unchanged recipes are left
 // alone, changed ones become a new promoted version, and opt-in `sync`
 // removes scanner-written recipes whose file is gone.
+//
+// Dot entries, `*.tmp` and `*~` files are never scanned (see
+// `isIgnoredEntryName`).
 // ---------------------------------------------------------------------------
 
-import { readdir, stat } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import type { AgentBackend, AgentRegistry, RegisterAgentInput } from "../registry/types.ts";
-import { applyDiscovered, type ApplyDiscoveredResult } from "./apply-discovered.ts";
+import {
+  applyDiscovered,
+  DEFAULT_SYNC_AFTER_MISSES,
+  type ApplyDiscoveredResult,
+  type SyncMissTracking,
+} from "./apply-discovered.ts";
+import { isIgnoredEntryName, SettlingFileReader } from "./file-settle.ts";
 import { startScanLoop, type ScanLoopHandle, type ScanLoopTick } from "./scan-loop.ts";
 
 /**
@@ -47,12 +55,20 @@ export interface AgentScannerOptions {
   /** Per-discovery callback — fires once per detected agent. */
   readonly onAgent?: (agent: RegisterAgentInput, sourcePath: string) => void;
   /**
-   * Append `?v=<mtimeMs>` to each `import()` URL so edits to a recipe
-   * file produce a fresh module instance instead of a cached one. Off
-   * by default (one-shot scans don't need it). The scan loop below
-   * turns this on automatically.
+   * Import each file under a URL derived from a hash of its bytes, so an
+   * edited recipe file produces a fresh module instance instead of a cached
+   * one and unchanged bytes are imported once. Off by default (one-shot
+   * scans don't need it). The scan loop below turns this on automatically.
    */
   readonly cacheBust?: boolean;
+  /**
+   * Hold back content that was not there on this instance's previous
+   * `scan()`: a file whose bytes changed is listed in `pending` and left
+   * out of the result until a scan reads the same bytes again. The first
+   * `scan()` reads everything. Makes the instance stateful — run one scan
+   * at a time. Off by default; the scan loop below turns it on.
+   */
+  readonly settle?: boolean;
 }
 
 export interface AgentScanResult {
@@ -63,6 +79,8 @@ export interface AgentScanResult {
   readonly warnings: string[];
   /** Directories or files that could not be read or imported. */
   readonly errors: string[];
+  /** Files held back by `settle`: their content changed since the previous scan. */
+  readonly pending: string[];
 }
 
 const DEFAULT_EXTENSIONS = [".ts", ".tsx", ".js", ".mjs"];
@@ -73,6 +91,7 @@ export class AgentScanner {
   private readonly filter: (absPath: string) => boolean;
   private readonly onAgent?: AgentScannerOptions["onAgent"];
   private readonly cacheBust: boolean;
+  private readonly files: SettlingFileReader;
 
   constructor(options: AgentScannerOptions = {}) {
     this.extensions = options.extensions ?? DEFAULT_EXTENSIONS;
@@ -80,6 +99,7 @@ export class AgentScanner {
     this.filter = options.filter ?? (() => true);
     this.onAgent = options.onAgent;
     this.cacheBust = options.cacheBust ?? false;
+    this.files = new SettlingFileReader({ settle: options.settle ?? false });
   }
 
   /** One-shot helper for callers that don't want to hold an instance. */
@@ -95,8 +115,10 @@ export class AgentScanner {
     const sources: Record<string, string> = {};
     const warnings: string[] = [];
     const errors: string[] = [];
-    await this.walk({ dir: root, depth: 0, agents, sources, warnings, errors });
-    return { agents, sources, warnings, errors };
+    const pending: string[] = [];
+    await this.walk({ dir: root, depth: 0, agents, sources, warnings, errors, pending });
+    this.files.endScan();
+    return { agents, sources, warnings, errors, pending };
   }
 
   private async walk(params: {
@@ -106,8 +128,9 @@ export class AgentScanner {
     sources: Record<string, string>;
     warnings: string[];
     errors: string[];
+    pending: string[];
   }): Promise<void> {
-    const { dir, depth, agents, sources, warnings, errors } = params;
+    const { dir, depth, agents, sources, warnings, errors, pending } = params;
     if (depth > this.maxDepth) return;
     let entries;
     try {
@@ -120,9 +143,11 @@ export class AgentScanner {
     for (const entry of entries) {
       const name = entry.name;
       const full = join(dir, name);
+      // Dot entries and writer leftovers (`.x.ts.123.tmp`, `x.ts~`).
+      if (isIgnoredEntryName(name)) continue;
 
       if (entry.isDirectory()) {
-        if (name === "node_modules" || name.startsWith(".")) continue;
+        if (name === "node_modules") continue;
         await this.walk({ ...params, dir: full, depth: depth + 1 });
         continue;
       }
@@ -133,7 +158,7 @@ export class AgentScanner {
         continue;
       }
 
-      await this.importModule({ absPath: full, agents, sources, warnings, errors });
+      await this.importModule({ absPath: full, agents, sources, warnings, errors, pending });
     }
   }
 
@@ -143,25 +168,17 @@ export class AgentScanner {
     sources: Record<string, string>;
     warnings: string[];
     errors: string[];
+    pending: string[];
   }): Promise<void> {
-    const { absPath, agents, sources, warnings, errors } = params;
-    let mod: Record<string, unknown>;
-    let url = pathToFileURL(absPath).href;
-    if (this.cacheBust) {
-      // Stat for mtime so edits → unique URL → fresh module. Falls back
-      // to Date.now() if the stat fails (e.g. file just deleted between
-      // walk and import); we'd rather over-import than crash the loop.
-      let mtimeMs: number;
-      try {
-        const st = await stat(absPath);
-        mtimeMs = st.mtimeMs;
-      } catch {
-        mtimeMs = Date.now();
-      }
-      url = `${url}?v=${mtimeMs}`;
-    }
+    const { absPath, agents, sources, warnings, errors, pending } = params;
+    let mod: Readonly<Record<string, unknown>>;
     try {
-      mod = (await import(url)) as Record<string, unknown>;
+      const loaded = await this.files.importModule({ absPath, byContent: this.cacheBust });
+      if (loaded.status === "pending") {
+        pending.push(absPath);
+        return;
+      }
+      mod = loaded.module;
     } catch (err) {
       errors.push(`failed to import ${absPath}: ${asMessage(err)}`);
       return;
@@ -212,6 +229,8 @@ export interface ApplyDiscoveredAgentsParams {
   readonly sync?: boolean;
   /** Whether the scan read every file; `false` skips sync deletes. Default `true`. */
   readonly complete?: boolean;
+  /** See `ApplyDiscoveredParams.syncMisses`. Omitted: sync removes at once. */
+  readonly syncMisses?: SyncMissTracking;
   /** Only touch ids with this prefix (partition recipes by tenant / environment). */
   readonly idPrefix?: string;
   /** See `ApplyDiscoveredParams.canAutoPromote`. */
@@ -226,6 +245,7 @@ export async function applyDiscoveredAgents(
     discovered: params.agents,
     ...(params.sync !== undefined && { sync: params.sync }),
     ...(params.complete !== undefined && { complete: params.complete }),
+    ...(params.syncMisses !== undefined && { syncMisses: params.syncMisses }),
     ...(params.idPrefix !== undefined && { idPrefix: params.idPrefix }),
     ...(params.canAutoPromote !== undefined && { canAutoPromote: params.canAutoPromote }),
     // A recipe whose env is missing is still stored — it is just JSON and
@@ -248,10 +268,19 @@ function asMessage(err: unknown): string {
 
 // ---------------------------------------------------------------------------
 // Periodic scan loop — auto-discovers and reconciles agents on a tick.
-// Use this in dev/demo hosts to get hot-reload behaviour: drop a new
-// recipe under the scan root, edit an existing one, and the registry
-// catches up on the next interval. The loop runs `cacheBust: true` so
-// edits to existing files actually re-import.
+// Drop a new recipe under the scan root, edit an existing one, and the
+// registry catches up. The loop is safe to run on several hosts over one
+// shared folder and one registry:
+//
+//   - Files are imported by content hash (`cacheBust`), so an edit always
+//     re-imports and unchanged bytes never do.
+//   - New content is applied once two ticks in a row read the same bytes
+//     (`settle`), so a file caught mid-write is not registered. The first
+//     tick applies everything it reads: await `tick()` at boot and the
+//     recipes are registered before the host serves.
+//   - With `sync`, a recipe is removed only after `syncAfterMisses`
+//     complete scans in a row without it; a scan with unreadable or
+//     unsettled files is not complete.
 // ---------------------------------------------------------------------------
 
 export interface AgentScanLoopOptions {
@@ -261,6 +290,11 @@ export interface AgentScanLoopOptions {
   readonly intervalMs?: number;
   /** Pass through to `applyDiscoveredAgents` — removes recipes whose file is gone. Default: `false`. */
   readonly sync?: boolean;
+  /**
+   * Complete scans in a row a recipe must be missing from before `sync`
+   * removes it. Default: `3`. `1` removes on the first scan without it.
+   */
+  readonly syncAfterMisses?: number;
   /** Pass through to `applyDiscoveredAgents`. */
   readonly idPrefix?: string;
   /** Pass through to `applyDiscoveredAgents`. */
@@ -271,19 +305,26 @@ export interface AgentScanLoopOptions {
   readonly onTick?: (event: ScanLoopTick) => void;
   /** A failed timer tick lands here. Default: `console.error`. */
   readonly onError?: (err: unknown) => void;
+  /** Asked before each timer tick; `false` skips it. See `ScanLoopConfig.shouldScan`. */
+  readonly shouldScan?: () => boolean | Promise<boolean>;
   /** Time source. Default: `SystemWallClock`. Tests pass `FakeWallClock`. */
   readonly clock?: WallClock;
-  /** Forwarded to the underlying scanner. `cacheBust` defaults to `true` for the loop. */
-  readonly scanner?: Omit<AgentScannerOptions, "cacheBust" | "onAgent">;
+  /** Forwarded to the underlying scanner. The loop always sets `cacheBust` and `settle`. */
+  readonly scanner?: Omit<AgentScannerOptions, "cacheBust" | "onAgent" | "settle">;
 }
 
 export function startAgentScanLoop(options: AgentScanLoopOptions): ScanLoopHandle<ScanLoopTick> {
-  const scanner = new AgentScanner({ ...options.scanner, cacheBust: true });
+  const scanner = new AgentScanner({ ...options.scanner, cacheBust: true, settle: true });
+  const syncMisses: SyncMissTracking = {
+    counts: new Map(),
+    threshold: Math.max(1, options.syncAfterMisses ?? DEFAULT_SYNC_AFTER_MISSES),
+  };
   return startScanLoop({
     label: "agent-scan",
     ...(options.intervalMs !== undefined && { intervalMs: options.intervalMs }),
     ...(options.clock !== undefined && { clock: options.clock }),
     ...(options.onError !== undefined && { onError: options.onError }),
+    ...(options.shouldScan !== undefined && { shouldScan: options.shouldScan }),
     run: async () => {
       const clock = options.clock ?? SystemWallClock;
       const start = clock.currentTimeMs();
@@ -293,7 +334,9 @@ export function startAgentScanLoop(options: AgentScanLoopOptions): ScanLoopHandl
         registry: options.registry,
         agents: filtered,
         sync: options.sync ?? false,
-        complete: scan.errors.length === 0,
+        // A file that is still settling is neither applied nor missing.
+        complete: scan.errors.length === 0 && scan.pending.length === 0,
+        syncMisses,
         ...(options.idPrefix !== undefined && { idPrefix: options.idPrefix }),
         ...(options.canAutoPromote !== undefined && { canAutoPromote: options.canAutoPromote }),
       });
@@ -304,6 +347,7 @@ export function startAgentScanLoop(options: AgentScanLoopOptions): ScanLoopHandl
         deleted: apply.deleted,
         warnings: [...scan.warnings, ...apply.warnings],
         errors: scan.errors,
+        pending: scan.pending,
         durationMs: clock.currentTimeMs() - start,
       };
       options.onTick?.(tick);

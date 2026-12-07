@@ -13,9 +13,22 @@
 // reaching a worker attached to another).
 // ---------------------------------------------------------------------------
 
-import { InMemoryMemoryStore } from "@promin/agent";
+import {
+  InMemoryAgentInstanceRegistry,
+  InMemoryKnowledgeBaseStore,
+  InMemoryLeaseStore,
+  InMemoryMemoryStore,
+  InMemoryPendingApprovalStore,
+  InMemoryRemoteDeploymentRegistry,
+  InMemorySecretsStorage,
+  InMemoryUsageLedger,
+  InMemoryVersionedRegistry,
+} from "@promin/agent";
+import { InMemoryEvalDatasetStore, InMemoryEvalRunStore } from "@promin/evals";
+import { InMemoryChannelStateStore } from "../../channel-runtime.ts";
 import {
   InMemoryNamespaceRegistry,
+  InMemoryWorkflowSchemaStore,
   InMemoryWorkflowStorage,
   InMemoryWorkflowVersionRegistry,
 } from "@promin/workflow";
@@ -83,6 +96,20 @@ const IN_MEMORY_STORES: ReadonlyArray<
   ["InMemorySchedulerStorage", InMemorySchedulerStorage],
   ["InMemoryNamespaceRegistry", InMemoryNamespaceRegistry],
   ["InMemoryMemoryStore", InMemoryMemoryStore],
+  // Agent-side stores. The versioned registries (agents, roles, skills,
+  // fragments, DAGs, eval suites and gates) share one in-memory base class.
+  ["in-memory versioned registry", InMemoryVersionedRegistry],
+  ["InMemoryLeaseStore", InMemoryLeaseStore],
+  ["InMemoryPendingApprovalStore", InMemoryPendingApprovalStore],
+  ["InMemoryUsageLedger", InMemoryUsageLedger],
+  ["InMemoryAgentInstanceRegistry", InMemoryAgentInstanceRegistry],
+  ["InMemorySecretsStorage", InMemorySecretsStorage],
+  ["InMemoryRemoteDeploymentRegistry", InMemoryRemoteDeploymentRegistry],
+  ["InMemoryKnowledgeBaseStore", InMemoryKnowledgeBaseStore],
+  ["InMemoryEvalRunStore", InMemoryEvalRunStore],
+  ["InMemoryEvalDatasetStore", InMemoryEvalDatasetStore],
+  ["InMemoryWorkflowSchemaStore", InMemoryWorkflowSchemaStore],
+  ["InMemoryChannelStateStore", InMemoryChannelStateStore],
 ];
 
 /**

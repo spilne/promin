@@ -173,6 +173,11 @@ export class CoreChannelRuntime implements ZoryaChannelRuntime {
     this.clock = config.clock ?? SystemWallClock;
   }
 
+  /** The store behind event dedupe and identity links (a clustered server checks that it is shared). */
+  get stateStore(): ChannelStateStore {
+    return this.store;
+  }
+
   async handle(input: ChannelInboundEvent): Promise<ChannelRuntimeResult> {
     const event = normalizeEvent(input);
     const correlationId = channelCorrelationId(this.channelId, event.eventId);

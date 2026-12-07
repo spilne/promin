@@ -17,16 +17,37 @@
 // over the thread rows (message count and last activity are kept on the
 // row by `appendMessages`), episode lists filter / order / limit in the
 // query, and `resolveContext` reads only the message tail that fits.
+//
+// Several replicas write through this store at once, so no write trusts an
+// earlier read: a patch is one statement that sets only the columns it names,
+// a parent row is created with ON CONFLICT DO NOTHING, and every
+// read-then-write (next message seq, fact uniqueness, caps) runs in a
+// transaction behind a transaction-scoped advisory lock for its scope. The
+// locks assume READ COMMITTED (the Postgres default): a statement issued
+// after the lock is granted sees what the previous holder committed.
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import {
   appendStaticRule,
   DEFAULT_THREAD_PAGE_SIZE,
   loadResolvedContext,
   MAX_DECAY_HALF_LIVES,
   MemoryLimitError,
+  StaleTurnEpochError,
   newEpisode,
   importedFacts,
   newFact,
@@ -87,6 +108,16 @@ import {
 /** The transaction handle `DrizzleDb.transaction` passes to its callback. */
 type PgTransaction = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
 
+/** Hold the advisory lock named by `parts` until the transaction ends. */
+async function lockUntilCommit(params: {
+  readonly tx: PgTransaction;
+  readonly parts: ReadonlyArray<string | null>;
+}): Promise<void> {
+  await params.tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify(params.parts)}, 0))`,
+  );
+}
+
 /**
  * Serialize writers of one kind of record (`topic`) for one resource until the
  * transaction ends, so a count taken before an insert stays true through it.
@@ -97,9 +128,50 @@ async function lockResourceTopic(params: {
   readonly topic: string;
 }): Promise<void> {
   const { tx, key, topic } = params;
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([topic, key.namespaceId, key.resourceId])}, 0))`,
-  );
+  await lockUntilCommit({ tx, parts: [topic, key.namespaceId, key.resourceId] });
+}
+
+/**
+ * Serialize every writer of one thread's rows (messages, facts, episodes, and
+ * the delete of the thread) until the transaction ends.
+ */
+async function lockThread(params: {
+  readonly tx: PgTransaction;
+  readonly key: ThreadKey;
+}): Promise<void> {
+  const { tx, key } = params;
+  await lockUntilCommit({ tx, parts: [key.namespaceId, key.threadId] });
+}
+
+/** The scope a fact or episode row belongs to. */
+interface ScopeOwner {
+  readonly scope: string;
+  readonly namespaceId: string;
+  readonly resourceId: string | null;
+  readonly threadId: string | null;
+}
+
+/** Column values of a scope row created from `patch`: unnamed slots get their defaults. */
+function createdSlots(params: { readonly patch: NamespacePatch; readonly now: number }) {
+  const { patch, now } = params;
+  return {
+    staticRules: patch.staticRules ?? null,
+    workingMemory: patch.workingMemory ?? null,
+    inheritFromParent: patch.inheritFromParent ?? true,
+    metadata: { ...patch.metadata },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/** The columns `patch` names. A slot it omits is absent, so an UPDATE leaves that column alone. */
+function namedSlots(patch: NamespacePatch) {
+  return {
+    ...(patch.staticRules !== undefined && { staticRules: patch.staticRules }),
+    ...(patch.workingMemory !== undefined && { workingMemory: patch.workingMemory }),
+    ...(patch.inheritFromParent !== undefined && { inheritFromParent: patch.inheritFromParent }),
+    ...(patch.metadata !== undefined && { metadata: { ...patch.metadata } }),
+  };
 }
 
 const SCOPE_NS = "namespace";
@@ -134,84 +206,39 @@ export class PostgresMemoryStore implements MemoryStore {
   }
 
   async upsertNamespace(namespaceId: string, patch: NamespacePatch): Promise<NamespaceRow> {
-    const existing = await this.getNamespace(namespaceId);
     const now = this.clock();
-    const next: NamespaceRow = existing
-      ? {
-          ...existing,
-          staticRules: patch.staticRules !== undefined ? patch.staticRules : existing.staticRules,
-          workingMemory:
-            patch.workingMemory !== undefined ? patch.workingMemory : existing.workingMemory,
-          inheritFromParent: patch.inheritFromParent ?? existing.inheritFromParent,
-          metadata: patch.metadata ?? existing.metadata,
-          updatedAt: now,
-        }
-      : {
-          namespaceId,
-          staticRules: patch.staticRules ?? null,
-          workingMemory: patch.workingMemory ?? null,
-          inheritFromParent: patch.inheritFromParent ?? true,
-          metadata: patch.metadata ?? {},
-          createdAt: now,
-          updatedAt: now,
-        };
-    await this.db
+    // One statement: the row is created from the patch, or only the named
+    // columns change. Nothing read earlier is written back.
+    const [row] = await this.db
       .insert(agentNamespace)
-      .values({
-        namespaceId,
-        staticRules: next.staticRules,
-        workingMemory: next.workingMemory,
-        inheritFromParent: next.inheritFromParent,
-        metadata: next.metadata as Record<string, unknown>,
-        createdAt: next.createdAt,
-        updatedAt: next.updatedAt,
-      })
+      .values({ namespaceId, ...createdSlots({ patch, now }) })
       .onConflictDoUpdate({
         target: agentNamespace.namespaceId,
-        set: {
-          staticRules: next.staticRules,
-          workingMemory: next.workingMemory,
-          inheritFromParent: next.inheritFromParent,
-          metadata: next.metadata as Record<string, unknown>,
-          updatedAt: next.updatedAt,
-        },
-      });
-    return next;
+        set: { ...namedSlots(patch), updatedAt: now },
+      })
+      .returning();
+    if (!row) throw new Error(`Namespace upsert returned no row: ${namespaceId}`);
+    return toNamespaceRow(row);
+  }
+
+  /** Create the namespace row with defaults when missing; an existing row is not touched. */
+  private async ensureNamespace(namespaceId: string): Promise<void> {
+    await this.db
+      .insert(agentNamespace)
+      .values({ namespaceId, ...createdSlots({ patch: {}, now: this.clock() }) })
+      .onConflictDoNothing();
   }
 
   async appendNamespaceFact(namespaceId: string, input: FactInput): Promise<Fact> {
-    if (!(await this.getNamespace(namespaceId))) {
-      await this.upsertNamespace(namespaceId, {});
-    }
-    const f = newFact({ input, now: this.clock() });
-    await this.db.transaction(async (tx) => {
-      if (input.supersedes !== undefined) {
-        await tx
-          .update(agentFact)
-          .set({ retiredAt: f.createdAt, supersededBy: f.id })
-          .where(
-            and(
-              eq(agentFact.id, input.supersedes),
-              eq(agentFact.scope, SCOPE_NS),
-              eq(agentFact.namespaceId, namespaceId),
-              isNull(agentFact.retiredAt),
-            ),
-          );
-      }
-      await tx.insert(agentFact).values({
-        id: f.id,
-        scope: SCOPE_NS,
-        namespaceId,
-        resourceId: null,
-        threadId: null,
-        factText: f.text,
-        source: f.source,
-        createdAt: f.createdAt,
-        updatedAt: f.updatedAt,
-        confidence: f.confidence,
+    await this.ensureNamespace(namespaceId);
+    return this.db.transaction(async (tx) => {
+      await lockUntilCommit({ tx, parts: ["fact", namespaceId, null] });
+      return this.writeFact({
+        tx,
+        input,
+        owner: { scope: SCOPE_NS, namespaceId, resourceId: null, threadId: null },
       });
     });
-    return f;
   }
 
   async listNamespaceFacts(namespaceId: string, params?: FactListParams): Promise<Fact[]> {
@@ -242,12 +269,14 @@ export class PostgresMemoryStore implements MemoryStore {
   }
 
   async appendNamespaceEpisode(namespaceId: string, input: EpisodeInput): Promise<EpisodicRecord> {
-    if (!(await this.getNamespace(namespaceId))) {
-      await this.upsertNamespace(namespaceId, {});
-    }
-    const ep = newEpisode({ input, now: this.clock() });
-    await this.insertEpisode(SCOPE_NS, namespaceId, null, null, ep);
-    return ep;
+    await this.ensureNamespace(namespaceId);
+    const episode = newEpisode({ input, now: this.clock() });
+    await this.insertEpisode({
+      db: this.db,
+      owner: { scope: SCOPE_NS, namespaceId, resourceId: null, threadId: null },
+      episode,
+    });
+    return episode;
   }
 
   async listNamespaceEpisodes(
@@ -290,87 +319,54 @@ export class PostgresMemoryStore implements MemoryStore {
   }
 
   async upsertResource(key: ScopedKey, patch: ResourcePatch): Promise<ResourceRow> {
-    const existing = await this.getResource(key);
     const now = this.clock();
-    const next: ResourceRow = existing
-      ? {
-          ...existing,
-          staticRules: patch.staticRules !== undefined ? patch.staticRules : existing.staticRules,
-          workingMemory:
-            patch.workingMemory !== undefined ? patch.workingMemory : existing.workingMemory,
-          inheritFromParent: patch.inheritFromParent ?? existing.inheritFromParent,
-          metadata: patch.metadata ?? existing.metadata,
-          updatedAt: now,
-        }
-      : {
-          namespaceId: key.namespaceId,
-          resourceId: key.resourceId,
-          staticRules: patch.staticRules ?? null,
-          workingMemory: patch.workingMemory ?? null,
-          inheritFromParent: patch.inheritFromParent ?? true,
-          metadata: patch.metadata ?? {},
-          createdAt: now,
-          updatedAt: now,
-        };
+    // One statement, like `upsertNamespace`: a patch of working memory cannot
+    // write back static rules that an append or an approval changed meanwhile.
+    const [row] = await this.db
+      .insert(agentResource)
+      .values({
+        namespaceId: key.namespaceId,
+        resourceId: key.resourceId,
+        ...createdSlots({ patch, now }),
+      })
+      .onConflictDoUpdate({
+        target: [agentResource.namespaceId, agentResource.resourceId],
+        set: { ...namedSlots(patch), updatedAt: now },
+      })
+      .returning();
+    if (!row) {
+      throw new Error(`Resource upsert returned no row: ${key.namespaceId}/${key.resourceId}`);
+    }
+    return toResourceRow(row);
+  }
+
+  /** Create the resource row with defaults when missing; an existing row is not touched. */
+  private async ensureResource(key: ScopedKey): Promise<void> {
     await this.db
       .insert(agentResource)
       .values({
         namespaceId: key.namespaceId,
         resourceId: key.resourceId,
-        staticRules: next.staticRules,
-        workingMemory: next.workingMemory,
-        inheritFromParent: next.inheritFromParent,
-        metadata: next.metadata as Record<string, unknown>,
-        createdAt: next.createdAt,
-        updatedAt: next.updatedAt,
+        ...createdSlots({ patch: {}, now: this.clock() }),
       })
-      .onConflictDoUpdate({
-        target: [agentResource.namespaceId, agentResource.resourceId],
-        set: {
-          staticRules: next.staticRules,
-          workingMemory: next.workingMemory,
-          inheritFromParent: next.inheritFromParent,
-          metadata: next.metadata as Record<string, unknown>,
-          updatedAt: next.updatedAt,
-        },
-      });
-    return next;
+      .onConflictDoNothing();
   }
 
   async appendResourceFact(key: ScopedKey, input: FactInput): Promise<Fact> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
-    const f = newFact({ input, now: this.clock() });
-    await this.db.transaction(async (tx) => {
-      if (input.supersedes !== undefined) {
-        await tx
-          .update(agentFact)
-          .set({ retiredAt: f.createdAt, supersededBy: f.id })
-          .where(
-            and(
-              eq(agentFact.id, input.supersedes),
-              eq(agentFact.scope, SCOPE_RES),
-              eq(agentFact.namespaceId, key.namespaceId),
-              eq(agentFact.resourceId, key.resourceId),
-              isNull(agentFact.retiredAt),
-            ),
-          );
-      }
-      await tx.insert(agentFact).values({
-        id: f.id,
-        scope: SCOPE_RES,
-        namespaceId: key.namespaceId,
-        resourceId: key.resourceId,
-        threadId: null,
-        factText: f.text,
-        source: f.source,
-        createdAt: f.createdAt,
-        updatedAt: f.updatedAt,
-        confidence: f.confidence,
+    await this.ensureResource(key);
+    return this.db.transaction(async (tx) => {
+      await lockResourceTopic({ tx, key, topic: "fact" });
+      return this.writeFact({
+        tx,
+        input,
+        owner: {
+          scope: SCOPE_RES,
+          namespaceId: key.namespaceId,
+          resourceId: key.resourceId,
+          threadId: null,
+        },
       });
     });
-    return f;
   }
 
   async listResourceFacts(key: ScopedKey, params?: FactListParams): Promise<Fact[]> {
@@ -394,9 +390,7 @@ export class PostgresMemoryStore implements MemoryStore {
     input: RelationInput,
     options?: { readonly maxRelations?: number },
   ): Promise<Relation> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    await this.ensureResource(key);
     const identity = relationKey(input);
     const row = await this.db.transaction(async (tx) => {
       await lockResourceTopic({ tx, key, topic: "relation" });
@@ -451,9 +445,7 @@ export class PostgresMemoryStore implements MemoryStore {
     key: ScopedKey,
     params: { readonly text: string; readonly maxChars: number },
   ): Promise<ResourceRow> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    await this.ensureResource(key);
     await this.db.transaction(async (tx) => {
       const [row] = await tx
         .select()
@@ -493,9 +485,7 @@ export class PostgresMemoryStore implements MemoryStore {
     input: { readonly text: string; readonly threadId: string },
     options?: { readonly maxPending?: number },
   ): Promise<RuleProposal> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    await this.ensureResource(key);
     const now = this.clock();
     const textKey = normalizeRuleText(input.text);
     const [row] = await this.db.transaction(async (tx) => {
@@ -616,9 +606,7 @@ export class PostgresMemoryStore implements MemoryStore {
     key: ScopedKey,
     params: { readonly id: string; readonly maxChars: number },
   ): Promise<RuleProposal | null> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
+    await this.ensureResource(key);
     const approved = await this.db.transaction(async (tx) => {
       // Lock the proposal first, then the resource; every other writer takes
       // at most one of them, so the order cannot deadlock.
@@ -712,12 +700,19 @@ export class PostgresMemoryStore implements MemoryStore {
   }
 
   async appendResourceEpisode(key: ScopedKey, input: EpisodeInput): Promise<EpisodicRecord> {
-    if (!(await this.getResource(key))) {
-      await this.upsertResource(key, {});
-    }
-    const ep = newEpisode({ input, now: this.clock() });
-    await this.insertEpisode(SCOPE_RES, key.namespaceId, key.resourceId, null, ep);
-    return ep;
+    await this.ensureResource(key);
+    const episode = newEpisode({ input, now: this.clock() });
+    await this.insertEpisode({
+      db: this.db,
+      owner: {
+        scope: SCOPE_RES,
+        namespaceId: key.namespaceId,
+        resourceId: key.resourceId,
+        threadId: null,
+      },
+      episode,
+    });
+    return episode;
   }
 
   async listResourceEpisodes(
@@ -907,48 +902,25 @@ export class PostgresMemoryStore implements MemoryStore {
   }
 
   async appendThreadFact(key: ThreadKey, input: FactInput): Promise<Fact> {
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
-    const f = newFact({ input, now: this.clock() });
-    await this.db.transaction(async (tx) => {
-      if (input.supersedes !== undefined) {
-        await tx
-          .update(agentFact)
-          .set({ retiredAt: f.createdAt, supersededBy: f.id })
-          .where(
-            and(
-              eq(agentFact.id, input.supersedes),
-              eq(agentFact.scope, SCOPE_THR),
-              eq(agentFact.namespaceId, key.namespaceId),
-              eq(agentFact.threadId, key.threadId),
-              isNull(agentFact.retiredAt),
-            ),
-          );
-      }
-      await tx.insert(agentFact).values({
-        id: f.id,
-        scope: SCOPE_THR,
-        namespaceId: key.namespaceId,
-        resourceId: null,
-        threadId: key.threadId,
-        factText: f.text,
-        source: f.source,
-        createdAt: f.createdAt,
-        updatedAt: f.updatedAt,
-        confidence: f.confidence,
+    return this.db.transaction(async (tx) => {
+      await this.openThread({ tx, key });
+      return this.writeFact({
+        tx,
+        input,
+        owner: {
+          scope: SCOPE_THR,
+          namespaceId: key.namespaceId,
+          resourceId: null,
+          threadId: key.threadId,
+        },
       });
     });
-    return f;
   }
 
   async importThreadFacts(key: ThreadKey, facts: ReadonlyArray<FactImport>): Promise<Fact[]> {
     const stored = importedFacts(facts);
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
-    if (stored.length === 0) return stored;
     await this.db.transaction(async (tx) => {
+      await this.openThread({ tx, key });
       // One statement per fact keeps insertion `seq` in input order.
       for (const f of stored) {
         await tx.insert(agentFact).values({
@@ -1004,24 +976,43 @@ export class PostgresMemoryStore implements MemoryStore {
     msgs: ReadonlyArray<Message>,
     opts?: AppendMessagesOptions,
   ): Promise<StoredMessage[]> {
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
     const appendKey = opts?.idempotencyKey;
     const now = this.clock();
     const stored: StoredMessage[] = [];
     let existing: StoredMessage[] = [];
 
-    // Appends to one thread are serialized by a transaction-scoped advisory
-    // lock: concurrent appends (any keys) take the next seq in turn instead
-    // of colliding on it, and the idempotency check below is atomic.
+    // Appends to one thread are serialized by the thread lock: concurrent
+    // appends (any keys) take the next seq in turn instead of colliding on
+    // it, the idempotency check below is atomic, and the thread row is
+    // created here, behind the lock, so a delete cannot slip in between.
     await this.db.transaction(async (tx) => {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([key.namespaceId, key.threadId])}, 0))`,
-      );
+      await this.openThread({ tx, key });
       if (appendKey !== undefined) {
         existing = await this.messagesByAppendKey({ key, appendKey, db: tx });
         if (existing.length > 0) return;
+      }
+      // Refuse a writer whose turn lease a newer one has already written
+      // under; checked behind the thread lock, so it cannot race that write.
+      const turnEpoch = opts?.turnEpoch;
+      if (turnEpoch !== undefined) {
+        const [fence] = await tx
+          .select({ turnEpoch: agentThread.turnEpoch })
+          .from(agentThread)
+          .where(
+            and(
+              eq(agentThread.namespaceId, key.namespaceId),
+              eq(agentThread.threadId, key.threadId),
+            ),
+          );
+        const currentEpoch = fence?.turnEpoch ?? 0;
+        if (turnEpoch < currentEpoch) {
+          throw new StaleTurnEpochError({
+            namespaceId: key.namespaceId,
+            threadId: key.threadId,
+            epoch: turnEpoch,
+            currentEpoch,
+          });
+        }
       }
       const lastSeqRows = await tx
         .select({ s: sql<number | null>`MAX(${agentMessage.seq})` })
@@ -1059,6 +1050,7 @@ export class PostgresMemoryStore implements MemoryStore {
           updatedAt: now,
           lastActiveAt: now,
           messageCount: sql`${agentThread.messageCount} + ${values.length}`,
+          ...(turnEpoch !== undefined && { turnEpoch }),
         })
         .where(
           and(eq(agentThread.namespaceId, key.namespaceId), eq(agentThread.threadId, key.threadId)),
@@ -1122,12 +1114,21 @@ export class PostgresMemoryStore implements MemoryStore {
   }
 
   async appendThreadEpisode(key: ThreadKey, input: EpisodeInput): Promise<EpisodicRecord> {
-    if (!(await this.getThread(key))) {
-      await this.createThread(key);
-    }
-    const ep = newEpisode({ input, now: this.clock() });
-    await this.insertEpisode(SCOPE_THR, key.namespaceId, null, key.threadId, ep);
-    return ep;
+    const episode = newEpisode({ input, now: this.clock() });
+    await this.db.transaction(async (tx) => {
+      await this.openThread({ tx, key });
+      await this.insertEpisode({
+        db: tx,
+        owner: {
+          scope: SCOPE_THR,
+          namespaceId: key.namespaceId,
+          resourceId: null,
+          threadId: key.threadId,
+        },
+        episode,
+      });
+    });
+    return episode;
   }
 
   async listThreadEpisodes(key: ThreadKey, params?: EpisodeListParams): Promise<EpisodicRecord[]> {
@@ -1156,6 +1157,9 @@ export class PostgresMemoryStore implements MemoryStore {
 
   async deleteThread(key: ThreadKey): Promise<void> {
     await this.db.transaction(async (tx) => {
+      // The lock every thread write takes: a write commits wholly before
+      // these deletes or starts after them, never between two of them.
+      await lockThread({ tx, key });
       await tx
         .delete(agentMessage)
         .where(
@@ -1341,19 +1345,98 @@ export class PostgresMemoryStore implements MemoryStore {
     return row;
   }
 
-  private async insertEpisode(
-    scope: string,
-    namespaceId: string,
-    resourceId: string | null,
-    threadId: string | null,
-    ep: EpisodicRecord,
-  ): Promise<void> {
-    await this.db.insert(agentEpisode).values({
+  /**
+   * Take the thread lock and create the thread row when missing (an existing
+   * row is not touched). Every write of a thread's messages, facts or
+   * episodes starts with this, so concurrent first writes share one row and
+   * none of them interleaves with `deleteThread`.
+   */
+  private async openThread(params: {
+    readonly tx: PgTransaction;
+    readonly key: ThreadKey;
+  }): Promise<void> {
+    const { tx, key } = params;
+    await lockThread({ tx, key });
+    const now = this.clock();
+    await tx
+      .insert(agentThread)
+      .values({
+        namespaceId: key.namespaceId,
+        threadId: key.threadId,
+        resourceId: key.resourceId ?? null,
+        title: null,
+        workingMemory: null,
+        inheritFromParent: true,
+        metadata: {},
+        archivedAt: null,
+        messageCount: 0,
+        lastActiveAt: now,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing();
+  }
+
+  /**
+   * Append `input` to the scope `owner` as `newFact` decides from its current
+   * facts: return the fact that already says the same, or insert a new one,
+   * retiring what it replaces. The caller holds the lock that serializes
+   * appends to the scope, so the read below stays true until commit.
+   */
+  private async writeFact(params: {
+    readonly tx: PgTransaction;
+    readonly owner: ScopeOwner;
+    readonly input: FactInput;
+  }): Promise<Fact> {
+    const { tx, owner, input } = params;
+    const current = and(
+      eq(agentFact.scope, owner.scope),
+      eq(agentFact.namespaceId, owner.namespaceId),
+      owner.resourceId !== null ? eq(agentFact.resourceId, owner.resourceId) : undefined,
+      owner.threadId !== null ? eq(agentFact.threadId, owner.threadId) : undefined,
+      isNull(agentFact.retiredAt),
+    );
+    const rows = await tx
+      .select()
+      .from(agentFact)
+      .where(current)
+      .orderBy(...factOrder());
+    const append = newFact({ input, now: this.clock(), current: rows.map(toFact) });
+    if (append.retire.length > 0) {
+      await tx
+        .update(agentFact)
+        .set({ retiredAt: append.retiredAt, supersededBy: append.fact.id })
+        .where(and(current, inArray(agentFact.id, [...append.retire])));
+    }
+    if (append.insert) {
+      await tx.insert(agentFact).values({
+        id: append.fact.id,
+        scope: owner.scope,
+        namespaceId: owner.namespaceId,
+        resourceId: owner.resourceId,
+        threadId: owner.threadId,
+        factText: append.fact.text,
+        source: append.fact.source,
+        createdAt: append.fact.createdAt,
+        updatedAt: append.fact.updatedAt,
+        confidence: append.fact.confidence,
+      });
+    }
+    return append.fact;
+  }
+
+  private async insertEpisode(params: {
+    readonly db: Pick<DrizzleDb, "insert">;
+    readonly owner: ScopeOwner;
+    readonly episode: EpisodicRecord;
+  }): Promise<void> {
+    const { owner, episode: ep } = params;
+    await params.db.insert(agentEpisode).values({
       id: ep.id,
-      scope,
-      namespaceId,
-      resourceId,
-      threadId,
+      scope: owner.scope,
+      namespaceId: owner.namespaceId,
+      resourceId: owner.resourceId,
+      threadId: owner.threadId,
       summary: ep.summary,
       outcome: ep.outcome,
       salience: ep.salience,
@@ -1362,7 +1445,7 @@ export class PostgresMemoryStore implements MemoryStore {
       sourceMsgToSeq: ep.sourceMessageRange?.toSeq ?? null,
       occurredAt: ep.occurredAt,
       createdAt: ep.createdAt,
-      metadata: ep.metadata as Record<string, unknown>,
+      metadata: { ...ep.metadata },
     });
   }
 }

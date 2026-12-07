@@ -215,6 +215,14 @@ export interface AgentInstanceRegistry {
 
   list(params?: ListAgentInstancesParams): Promise<AgentInstance[]>;
 
+  /**
+   * Change the fields `patch` names, as one atomic step, and return the
+   * stored instance. `displayName: null` clears it; an omitted field is kept,
+   * also when another writer changes it at the same moment. `metadata`, when
+   * given, replaces the whole bag (keys are not merged). Throws when no
+   * instance has this id, including one deleted a moment earlier: an update
+   * never brings an instance back.
+   */
   update(id: string, patch: UpdateAgentInstancePatch): Promise<AgentInstance>;
 
   /**

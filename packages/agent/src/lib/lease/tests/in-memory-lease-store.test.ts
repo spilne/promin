@@ -4,10 +4,19 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
+import { FakeWallClock } from "@promin/workflow";
 import { InMemoryLeaseStore } from "../in-memory-lease-store.ts";
 import { leaseStoreTestSuite } from "../lease-store-test-suite.ts";
 
-leaseStoreTestSuite((getNow) => new InMemoryLeaseStore({ now: getNow }));
+leaseStoreTestSuite(() => {
+  const clock = FakeWallClock.create(1_700_000_000_000);
+  return {
+    store: new InMemoryLeaseStore({ clock }),
+    advance: (ms) => clock.advance(ms),
+    now: () => clock.currentTimeMs(),
+    epochs: false,
+  };
+});
 
 describe("InMemoryLeaseStore — in-process specifics", () => {
   it("two stores in the same process are independent", async () => {

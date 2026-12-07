@@ -103,12 +103,17 @@ describe("applyDiscovered — broken files", () => {
       registry,
       root,
       sync: true,
+      syncAfterMisses: 1, // one complete scan without the file would remove it
       clock: FakeWallClock.create(0),
     });
     try {
       await writeFile(join(root, "tone.md"), "Be polite.");
       await loop.tick();
       await writeFile(join(root, "tone.md"), ""); // emptied mid-save
+      // First the changed file is settling, then it is read as empty.
+      const settling = await loop.tick();
+      expect(settling.pending).toEqual([join(root, "tone.md")]);
+      expect(settling.deleted).toEqual([]);
       const tick = await loop.tick();
       expect(tick.errors).toHaveLength(1);
       expect(tick.deleted).toEqual([]);

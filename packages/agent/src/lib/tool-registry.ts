@@ -1,7 +1,10 @@
-import { watch } from "node:fs";
-import { readdir, access } from "node:fs/promises";
-import { join, extname, relative } from "node:path";
-import { pathToFileURL } from "node:url";
+import { relative } from "node:path";
+import { SystemWallClock, type WallClock } from "@promin/workflow";
+import {
+  resolvePollIntervalMs,
+  startModuleDirSync,
+  type FileReconcileResult,
+} from "./discovery/module-dir-sync.ts";
 import type { AgentTool } from "./tool.ts";
 import type { LLMToolDefinition } from "./llm-provider.ts";
 import { agentToolJsonSchema } from "./tool-json-schema.ts";
@@ -15,8 +18,22 @@ export interface ToolRegistry {
 export interface FileToolRegistryConfig {
   /** Directory to scan and watch for tool files. */
   dir: string;
-  /** Set to false to disable file watching after initial load. Default: true. */
+  /**
+   * Set to false to disable file watching after initial load. Default: true.
+   * With `false` and no `pollIntervalMs`, the tools are loaded once and
+   * never reloaded.
+   */
   watch?: boolean;
+  /**
+   * How often, in ms, the directory is listed and reconciled with the loaded
+   * tools: new files are loaded, files whose content changed are reloaded,
+   * removed files are unloaded. This — not the file watcher — is what picks
+   * up a tool written through another host on a shared network filesystem.
+   * Default: `5_000` while `watch` is on. `0` or `false` disables polling.
+   */
+  pollIntervalMs?: number | false;
+  /** Source of the poll timer. Default: `SystemWallClock`. Tests pass a `FakeWallClock`. */
+  clock?: WallClock;
   /**
    * Scan subdirectories recursively for tool files.
    * Subdirectories act as categories — tool names stay flat (from t.name), only the
@@ -26,6 +43,13 @@ export interface FileToolRegistryConfig {
   onLoad?: (name: string, category?: string) => void;
   onUnload?: (name: string, category?: string) => void;
   onError?: (file: string, error: unknown) => void;
+  /**
+   * Called after every pass over the directory (the initial load, each
+   * poll, each file-watcher event) with the files it loaded, unloaded and
+   * left `pending` — read for the first time with this content, applied
+   * once read again unchanged.
+   */
+  onReconcile?: (result: FileReconcileResult) => void;
 }
 
 const TOOL_EXTENSIONS = new Set([".ts", ".js"]);
@@ -58,8 +82,16 @@ function enrichDescription(t: AgentTool<any, any>): string {
  * Creates a ToolRegistry backed by a directory of tool files.
  *
  * Each file must export a default AgentTool. The tool's `name` field becomes
- * the registry key. On file changes the registry updates automatically and the
- * new tools are available on the next LLM call (next think step / next turn).
+ * the registry key. The registry follows the directory — through a file
+ * watcher and a poll (see `pollIntervalMs`), which share one reconcile path —
+ * and the new tools are available on the next LLM call (next think step /
+ * next turn) after they were loaded.
+ *
+ * Safe on a directory several hosts share: a file is imported only after its
+ * content was read twice unchanged (never mid-write; the initial load reads
+ * everything at once), imported once per content hash, and unloaded only
+ * after two reads in a row found it gone. Dot files, `*.tmp` and `*~` files
+ * are ignored, so an atomic writer's temp file is never loaded as a tool.
  *
  * Example tool file (tools/calculator.ts):
  *   import { tool } from "@promin/agent";
@@ -76,8 +108,6 @@ export async function createFileToolRegistry(
 ): Promise<ToolRegistry> {
   const tools = new Map<string, AgentTool<any, any>>();
   const fileToName = new Map<string, string>();
-  const recursive = config.recursive !== false;
-  let watcher: ReturnType<typeof watch> | null = null;
 
   function categoryOf(filePath: string): string | undefined {
     const rel = relative(config.dir, filePath);
@@ -85,26 +115,24 @@ export async function createFileToolRegistry(
     return parts.length > 1 ? parts[0] : undefined;
   }
 
-  async function loadFile(filePath: string): Promise<void> {
-    try {
-      const url = `${pathToFileURL(filePath).href}?t=${Date.now()}`;
-      const mod = await import(url);
-      const t = mod.default as AgentTool<any, any>;
-      if (!t?.name || typeof t.execute !== "function") {
-        config.onError?.(
-          filePath,
-          new Error("Tool file must export a default AgentTool with name and execute"),
-        );
-        return;
-      }
-      const prev = fileToName.get(filePath);
-      if (prev && prev !== t.name) tools.delete(prev);
-      tools.set(t.name, t);
-      fileToName.set(filePath, t.name);
-      config.onLoad?.(t.name, categoryOf(filePath));
-    } catch (err) {
-      config.onError?.(filePath, err);
+  function loadModule(params: {
+    readonly filePath: string;
+    readonly module: Readonly<Record<string, unknown>>;
+  }): void {
+    const { filePath } = params;
+    const t = params.module["default"] as AgentTool<any, any> | undefined;
+    if (!t?.name || typeof t.execute !== "function") {
+      config.onError?.(
+        filePath,
+        new Error("Tool file must export a default AgentTool with name and execute"),
+      );
+      return;
     }
+    const prev = fileToName.get(filePath);
+    if (prev && prev !== t.name) tools.delete(prev);
+    tools.set(t.name, t);
+    fileToName.set(filePath, t.name);
+    config.onLoad?.(t.name, categoryOf(filePath));
   }
 
   function unloadFile(filePath: string): void {
@@ -115,31 +143,26 @@ export async function createFileToolRegistry(
     config.onUnload?.(name, categoryOf(filePath));
   }
 
-  // Initial load — readdir with recursive:true returns relative paths like "search/google.ts"
-  const entries = await readdir(config.dir, { recursive });
-  await Promise.all(
-    (entries as string[])
-      .filter((f) => TOOL_EXTENSIONS.has(extname(f)))
-      .map((f) => loadFile(join(config.dir, f))),
-  );
-
-  // File watch — recursive option watches subdirectories too
-  if (config.watch !== false) {
-    watcher = watch(config.dir, { recursive }, (_, filename) => {
-      if (!filename || !TOOL_EXTENSIONS.has(extname(filename))) return;
-      const filePath = join(config.dir, filename);
-      access(filePath)
-        .then(() => loadFile(filePath))
-        .catch(() => unloadFile(filePath));
-    });
-  }
+  // Resolves once every tool file in the directory is loaded.
+  const sync = await startModuleDirSync({
+    dir: config.dir,
+    recursive: config.recursive !== false,
+    extensions: TOOL_EXTENSIONS,
+    watch: config.watch !== false,
+    pollIntervalMs: resolvePollIntervalMs(config),
+    clock: config.clock ?? SystemWallClock,
+    onModule: loadModule,
+    onRemoved: ({ filePath }) => unloadFile(filePath),
+    onError: (file, error) => config.onError?.(file, error),
+    ...(config.onReconcile !== undefined && { onReconcile: config.onReconcile }),
+  });
 
   return {
     getTools(): Record<string, AgentTool<any, any>> {
       return Object.fromEntries(tools);
     },
     close() {
-      watcher?.close();
+      sync.close();
       tools.clear();
       fileToName.clear();
     },

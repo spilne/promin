@@ -7,6 +7,8 @@ import { migrate } from "../migrate.ts";
 import { PgStepQueue } from "../pg-step-queue.ts";
 import { PostgresWorkflowStorage } from "../postgres-workflow-storage.ts";
 import { PostgresPendingApprovalStore } from "../agent/pending-approval-store.ts";
+import { PostgresLeaseStore } from "../agent/lease-store.ts";
+import { PostgresMemoryStore } from "../agent/memory-store.ts";
 import { PgSchedulerStorage } from "../pg-scheduler-storage.ts";
 
 // ---------------------------------------------------------------------------
@@ -172,6 +174,36 @@ postgresDescribe("migrate() upgrades an existing database", {}, (pg) => {
       actor: { kind: "service-account", id: "sa-1" },
       effective: { kind: "user", id: "user-7" },
     });
+  });
+
+  it("adds lease epochs and the thread fence to a database at 0008, keeping its threads", async () => {
+    await migrate(pg.db, { migrationsFolder: chainFolder(8) });
+    await pg.sql`INSERT INTO agent_thread
+        (namespace_id, thread_id, last_active_at, created_at, updated_at)
+      VALUES ('acme', 'legacy-thread', 1, 1, 1)`;
+    await pg.sql`INSERT INTO agent_message (namespace_id, thread_id, seq, payload, created_at)
+      VALUES ('acme', 'legacy-thread', 1, '{"role":"user","content":"before"}'::jsonb, 1)`;
+    // A lease a pre-upgrade process holds: it has no epoch and has expired.
+    await pg.sql`INSERT INTO agent_thread_lease
+        (namespace_id, thread_id, lease_id, owner_id, acquired_at, expires_at)
+      VALUES ('acme', 'legacy-thread', 'old-lease', 'old-process', 1, 2)`;
+
+    await migrate(pg.db);
+    await migrate(pg.db);
+
+    const leases = new PostgresLeaseStore({ db: pg.db });
+    const key = { namespaceId: "acme", threadId: "legacy-thread" };
+    expect((await leases.get(key))?.epoch).toBe(0);
+    const taken = await leases.acquire({ key, ownerId: "new-process", ttlMs: 60_000 });
+    if (!taken.acquired) throw new Error("the expired pre-upgrade lease was not taken over");
+    expect(taken.lease.epoch!).toBeGreaterThan(0);
+
+    // The legacy thread accepts a fenced write and keeps its history.
+    const memory = new PostgresMemoryStore({ db: pg.db });
+    await memory.appendMessages(key, [{ role: "user", content: "after" }], {
+      turnEpoch: taken.lease.epoch!,
+    });
+    expect((await memory.getMessages(key)).map((m) => m.content)).toEqual(["before", "after"]);
   });
 
   it("adds nullable schedule security context to a database at 0007", async () => {

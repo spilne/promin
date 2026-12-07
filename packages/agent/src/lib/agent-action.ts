@@ -440,6 +440,12 @@ export interface AgentActionConfig<TOutput = any> {
   scope?: ToolScope;
   /** Durable transcript sink — see `TurnTranscript`. Thread turns set it. */
   transcript?: TurnTranscript;
+  /**
+   * Metadata stored on the run when it is created (`WorkflowState.metadata`).
+   * Thread turns record which thread they belong to here, so a host can
+   * find, cancel or recover a turn from the run alone.
+   */
+  runMetadata?: Readonly<Record<string, unknown>>;
   /** Pending-approval index — see `TurnApprovalIndex`. Thread turns set it. */
   approvalIndex?: TurnApprovalIndex;
   /** Where the committed turn's spend goes — see `TurnUsageRecorder`. Thread turns set it. */
@@ -471,11 +477,11 @@ export interface AgentActionConfig<TOutput = any> {
 /**
  * Engine settings a long-lived agent applies to every turn —
  * `AgentActionConfig` minus the per-run wiring (`bus`, `scope`, `signal`,
- * `transcript`, `approvalIndex`, `usageRecorder`).
+ * `transcript`, `approvalIndex`, `usageRecorder`, `runMetadata`).
  */
 export type AgentEngineConfig<TOutput = any> = Omit<
   AgentActionConfig<TOutput>,
-  "bus" | "scope" | "signal" | "transcript" | "approvalIndex" | "usageRecorder"
+  "bus" | "scope" | "signal" | "transcript" | "approvalIndex" | "usageRecorder" | "runMetadata"
 >;
 
 export class StructuredOutputParseError extends Error {
@@ -618,6 +624,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   return workflow<AgentInput>({
     name: config.name,
     ...(config.engineBudget !== undefined && { budget: config.engineBudget }),
+    ...(config.runMetadata !== undefined && { metadata: { ...config.runMetadata } }),
   })
     .journaled("agent", function* (ctx, input) {
       const workflowId = ctx.workflowId;

@@ -40,6 +40,20 @@ export class TurnKeyConflictError extends Error {
   }
 }
 
+/** `recoverTurn` was given a run that is not a turn of the thread it was called on. */
+export class ThreadTurnNotFoundError extends Error {
+  readonly _tag = "ThreadTurnNotFound";
+  readonly threadId: string;
+  readonly runId: string;
+
+  constructor(params: { threadId: string; runId: string }) {
+    super(`Run "${params.runId}" is not a turn of thread "${params.threadId}".`);
+    this.name = "ThreadTurnNotFoundError";
+    this.threadId = params.threadId;
+    this.runId = params.runId;
+  }
+}
+
 /** `createThread` found a thread with that id already stored in the namespace. */
 export class ThreadExistsError extends Error {
   readonly _tag = "ThreadExists";

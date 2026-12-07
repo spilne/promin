@@ -148,19 +148,30 @@ export class SqliteAgentInstanceRegistry implements AgentInstanceRegistry {
   }
 
   async update(id: string, patch: UpdateAgentInstancePatch): Promise<AgentInstance> {
-    const existing = await this.get(id);
-    if (!existing) {
+    // One UPDATE that sets only the named columns: nothing read earlier is
+    // written back, so concurrent updates of different fields both land, and
+    // a deleted instance matches no row instead of being reported as updated.
+    // `displayName: null` clears; an omitted field is kept.
+    const set: string[] = [];
+    const args: Array<string | null> = [];
+    if ("displayName" in patch) {
+      set.push("display_name = ?");
+      args.push(patch.displayName ?? null);
+    }
+    if (patch.metadata !== undefined) {
+      set.push("metadata = ?");
+      args.push(JSON.stringify(patch.metadata));
+    }
+    const row =
+      set.length === 0
+        ? this.db.query<Row>(`SELECT * FROM ${this.table} WHERE id = ?`).get(id)
+        : this.db
+            .query<Row>(`UPDATE ${this.table} SET ${set.join(", ")} WHERE id = ? RETURNING *`)
+            .get(...args, id);
+    if (!row) {
       throw new Error(`AgentInstance not found: ${id}`);
     }
-    const next: AgentInstance = {
-      ...existing,
-      displayName: "displayName" in patch ? (patch.displayName ?? null) : existing.displayName,
-      metadata: patch.metadata !== undefined ? { ...patch.metadata } : existing.metadata,
-    };
-    this.db
-      .query(`UPDATE ${this.table} SET display_name = ?, metadata = ? WHERE id = ?`)
-      .run(next.displayName ?? null, JSON.stringify(next.metadata), id);
-    return next;
+    return rowToInstance(row);
   }
 
   async delete(id: string): Promise<void> {

@@ -42,7 +42,11 @@ import type { RemoteDeploymentSweeper } from "./routes/remote-deployments.ts";
 import type { WebhookDeliveryRecovery } from "./routes/webhooks.ts";
 import { RegistryBackedWorkersProvider } from "./routes/workers.ts";
 import { AgentStreamHub } from "./services/agent-stream-hub.ts";
-import type { RetainedSubagents, ZoryaAgents } from "./services/agents/index.ts";
+import {
+  AgentTurnRecovery,
+  type RetainedSubagents,
+  type ZoryaAgents,
+} from "./services/agents/index.ts";
 import type { ZoryaDags } from "./services/dags/index.ts";
 import type { ZoryaEvals } from "./services/evals/index.ts";
 import type { ZoryaFragments } from "./services/fragments/index.ts";
@@ -93,6 +97,7 @@ import {
   type ZoryaChannel,
   type ZoryaLlmPolicy,
 } from "./extensions.ts";
+import { CoreChannelRuntime } from "./channel-runtime.ts";
 import {
   OPERATOR_PRINCIPAL,
   createApiKeySecurity,
@@ -159,6 +164,8 @@ export class ZoryaServer {
   readonly namespaces?: NamespaceRegistry;
   /** Deletes ended runs past their retention age. Present with `config.retention`. */
   readonly retention?: RunRetention;
+  /** Carries on thread turns whose process stopped; unset without agents or with `turnRecovery: false`. */
+  readonly agentTurnRecovery?: AgentTurnRecovery;
   /** Authentication and access policy for the operator API. */
   readonly security: ZoryaSecurity;
   /** Trusted channel packages attached to this server. */
@@ -334,6 +341,17 @@ export class ZoryaServer {
         onError: (err) => this.logger.warn("[zorya] retention sweep failed", err),
       });
     }
+    if (this.agents && this.agents.turnRecovery !== false) {
+      this.agentTurnRecovery = new AgentTurnRecovery({
+        ...this.agents.turnRecovery,
+        agents: this.agents,
+        storage,
+        clock,
+        ...(cluster !== undefined && { cluster }),
+        ...(config.security !== undefined && { security: this.security }),
+        onError: (message, err) => this.logger.error(`[zorya] ${message}`, err),
+      });
+    }
     this.lifecycle = new ServiceLifecycle({
       services: managedServices({
         workflows: this.workflows,
@@ -347,7 +365,16 @@ export class ZoryaServer {
           stop: async () => channel.stop?.(),
         })),
         scheduler: this.scheduler,
-        agents: this.agents,
+        agents: this.agents && {
+          start: async () => {
+            await this.agents!.start();
+            this.agentTurnRecovery?.start();
+          },
+          stop: async () => {
+            await this.agentTurnRecovery?.stop();
+            await this.agents!.stop();
+          },
+        },
         retainedSubagents: this.retainedSubagents,
         skills: this.skills,
         fragments: this.fragments,
@@ -384,10 +411,17 @@ export class ZoryaServer {
       new InMemoryWorkerRegistry({ clock });
     if (cluster) {
       this.cluster = cluster;
+      // After their scan at start, one instance at a time keeps reconciling
+      // each scanned folder into the shared registry.
+      this.agents?.configureCluster(cluster);
+      this.skills?.configureCluster(cluster);
+      this.fragments?.configureCluster(cluster);
       // A clustered deployment needs every store this server holds shared
       // too: the version registry (a promote on one instance routes starts
       // on all), the worker registry (every instance shows and routes to
       // the same workers) and the scheduler's storage.
+      const agents = config.agents;
+      const evals = config.evals;
       assertSharedStores({
         owner: "ZoryaServer",
         stores: {
@@ -395,14 +429,53 @@ export class ZoryaServer {
           workerRegistry: this.workerRegistry,
           schedulerStorage: config.scheduler?.storage,
           namespaceRegistry: namespaces,
-          agentMemory: config.agents?.memory,
+          // Everything agents read or write may be reached through any
+          // instance: recipes, a thread's history, the approval a turn waits
+          // on, spend, and the lease that keeps turns on a thread apart.
+          agentMemory: agents?.memory,
+          agentRegistry: agents?.registry,
+          agentApprovals: agents?.approvals,
+          agentInstances: agents?.instances,
+          agentRoles: agents?.roles,
+          agentFragments: agents?.fragments,
+          agentBudgetLedger: agents?.budgets?.ledger,
+          agentTurnGateLeaseStore: agents?.turnGate?.leaseStore,
+          retainedSubagentMemory: config.retainedSubagents?.memory,
+          skillRegistry: config.skills?.registry,
+          fragmentRegistry: config.fragments?.registry,
+          dagRegistry: config.dags?.registry,
+          secrets: config.secrets,
+          remoteDeploymentRegistry: config.remoteDeployments?.registry,
+          knowledgeBaseStore: config.knowledgeBases?.store,
+          evalSuites: evals?.suites,
+          evalRuns: evals?.runs,
+          evalGates: evals?.gates,
+          evalDatasets: evals?.datasets,
+          workflowBuilderStore: config.workflowBuilder?.store,
+          ...Object.fromEntries(
+            this.channels.map((channel) => [
+              `channel "${channel.id}" state store`,
+              channel.runtime instanceof CoreChannelRuntime
+                ? channel.runtime.stateStore
+                : undefined,
+            ]),
+          ),
         },
       });
       // Turns on one thread can reach any instance: they need a shared gate.
-      if (config.agents?.turnGateInProcess) {
+      if (agents?.turnGateInProcess) {
         throw new ZoryaClusterConfigError(
           "ZoryaServer: `cluster` is set, but ZoryaAgents uses its default in-process turn " +
             "gate. Pass `turnGate` over a shared lease store (PostgresLeaseStore).",
+        );
+      }
+      // Without an approvals store each instance's agents keep their own
+      // in-process index: an approval requested on one could never be
+      // decided through another.
+      if (agents && !agents.approvals) {
+        throw new ZoryaClusterConfigError(
+          "ZoryaServer: `cluster` is set, but ZoryaAgents has no `approvals` store. Pass a " +
+            "shared one (PostgresPendingApprovalStore) to ZoryaAgents and to the agents it resolves.",
         );
       }
     }
@@ -474,6 +547,7 @@ export class ZoryaServer {
         namespaces,
         evals: this.evals,
         security: this.security,
+        storage,
         clock,
       });
     }

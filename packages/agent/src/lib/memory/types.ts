@@ -117,7 +117,17 @@ export interface Fact {
  */
 export type FactSource = "operator" | "user" | "model";
 
-/** Caller-facing input to `append*Fact`. The store assigns `id` + timestamps. */
+/**
+ * Caller-facing input to `append*Fact`. The store assigns `id` + timestamps.
+ *
+ * A scope holds one current fact per text: texts are compared by
+ * `normalizeFactText` (case, possessives, trailing punctuation and spacing
+ * ignored). Appending a text the scope already holds returns that fact and
+ * stores nothing, also when several writers append it at once. The one
+ * exception keeps provenance right: an `operator` or `user` fact replaces a
+ * `model` fact with the same text (the model's is retired) instead of being
+ * folded into it.
+ */
 export interface FactInput {
   readonly text: string;
   readonly source: FactSource;
@@ -128,7 +138,9 @@ export interface FactInput {
    * retires it (`retiredAt`, `supersededBy`) in the same write as the
    * append, so a changed fact never leaves both versions current. An id that
    * is unknown, already retired, or in another scope retires nothing and the
-   * fact is still appended.
+   * fact is still appended. The named fact is never the duplicate that stops
+   * an append; when another current fact already has the new text, the named
+   * fact is retired in favour of that one.
    */
   readonly supersedes?: string;
 }
@@ -400,7 +412,15 @@ export interface ThreadSummary {
   readonly createdAt: number;
 }
 
-/** Patch shapes accepted by `upsert*` calls. Caller sets only the slots they care about. */
+/**
+ * Patch shapes accepted by `upsert*` calls. Caller sets only the slots they
+ * care about: an omitted (or `undefined`) slot is left exactly as stored, also
+ * when another writer changes it at the same moment. `null` clears
+ * `staticRules` / `workingMemory`. `metadata`, when given, replaces the whole
+ * bag (keys are not merged). A row that does not exist yet is created with the
+ * given slots and defaults for the rest (`null`, `inheritFromParent: true`,
+ * `{}`).
+ */
 export interface NamespacePatch {
   readonly staticRules?: string | null;
   readonly workingMemory?: string | null;
@@ -466,6 +486,44 @@ export interface AppendMessagesOptions {
    * a crash never duplicates history.
    */
   readonly idempotencyKey?: string;
+  /**
+   * Fencing epoch of the turn lease the writer holds (`ThreadLease.epoch`).
+   * The thread remembers the highest epoch that appended to it; an append
+   * carrying a lower one is refused with `StaleTurnEpochError` and stores
+   * nothing — its lease was taken over, and the newer holder has already
+   * written. Appends without an epoch are not fenced. A repeat of an append
+   * already stored (same `idempotencyKey`) is answered from storage whatever
+   * its epoch.
+   */
+  readonly turnEpoch?: number;
+}
+
+/** An append carried a turn-lease epoch older than one the thread has already seen. */
+export class StaleTurnEpochError extends Error {
+  readonly _tag = "StaleTurnEpoch";
+  readonly namespaceId: string;
+  readonly threadId: string;
+  /** The epoch the refused append carried. */
+  readonly epoch: number;
+  /** The highest epoch that has appended to the thread. */
+  readonly currentEpoch: number;
+
+  constructor(params: {
+    readonly namespaceId: string;
+    readonly threadId: string;
+    readonly epoch: number;
+    readonly currentEpoch: number;
+  }) {
+    super(
+      `Thread ${params.namespaceId}/${params.threadId}: append under turn-lease epoch ` +
+        `${params.epoch} refused; epoch ${params.currentEpoch} has already written.`,
+    );
+    this.name = "StaleTurnEpochError";
+    this.namespaceId = params.namespaceId;
+    this.threadId = params.threadId;
+    this.epoch = params.epoch;
+    this.currentEpoch = params.currentEpoch;
+  }
 }
 
 /** Range for `getMessages`. Defaults to "last `limit` messages, oldest first". */
@@ -587,7 +645,16 @@ export type ConsolidationReservation =
 export interface MemoryStore {
   // --- Namespace --------------------------------------------------------
   getNamespace(namespaceId: string): Promise<NamespaceRow | null>;
+  /**
+   * Create the namespace row or change the slots `patch` names, as one atomic
+   * step (see `NamespacePatch`). Returns the row as stored afterwards.
+   */
   upsertNamespace(namespaceId: string, patch: NamespacePatch): Promise<NamespaceRow>;
+  /**
+   * Add a fact, creating the namespace row when missing (an existing row is
+   * left untouched). Returns the current fact that already says the same
+   * instead of storing a second one; see `FactInput`.
+   */
   appendNamespaceFact(namespaceId: string, fact: FactInput): Promise<Fact>;
   listNamespaceFacts(namespaceId: string, params?: FactListParams): Promise<Fact[]>;
   deleteNamespaceFact(namespaceId: string, factId: string): Promise<void>;
@@ -597,7 +664,18 @@ export interface MemoryStore {
 
   // --- Resource (user / persona) ---------------------------------------
   getResource(key: ScopedKey): Promise<ResourceRow | null>;
+  /**
+   * Create the resource row or change the slots `patch` names, as one atomic
+   * step (see `NamespacePatch`): a patch of `workingMemory` never undoes a
+   * rule `appendResourceStaticRule` or an approval wrote meanwhile. Returns
+   * the row as stored afterwards. Every other resource write creates a
+   * missing row with defaults and leaves an existing one untouched.
+   */
   upsertResource(key: ScopedKey, patch: ResourcePatch): Promise<ResourceRow>;
+  /**
+   * Add a fact. Returns the current fact that already says the same instead
+   * of storing a second one; see `FactInput`.
+   */
   appendResourceFact(key: ScopedKey, fact: FactInput): Promise<Fact>;
   listResourceFacts(key: ScopedKey, params?: FactListParams): Promise<Fact[]>;
   deleteResourceFact(key: ScopedKey, factId: string): Promise<void>;
@@ -669,6 +747,13 @@ export interface MemoryStore {
   deleteResourceEpisode(key: ScopedKey, episodeId: string): Promise<void>;
 
   // --- Thread ----------------------------------------------------------
+  /**
+   * Create the thread row. Throws `ThreadExistsError` when the thread exists,
+   * also when another writer created it a moment earlier. The writes that
+   * create a missing thread themselves (`appendMessages`, `appendThreadFact`,
+   * `importThreadFacts`, `appendThreadEpisode`) never throw it: concurrent
+   * first writes to a new thread all succeed against one row.
+   */
   createThread(key: ThreadKey, init?: ThreadInit): Promise<ThreadRow>;
   getThread(key: ThreadKey): Promise<ThreadRow | null>;
   /**
@@ -680,10 +765,15 @@ export interface MemoryStore {
   setThreadWorking(key: ThreadKey, content: string | null): Promise<void>;
   /** Set the thread's display title. `null` clears it (UI falls back to threadId). */
   setThreadTitle(key: ThreadKey, title: string | null): Promise<void>;
+  /** Replace the thread's whole metadata bag with `metadata` (keys are not merged). */
   setThreadMetadata(key: ThreadKey, metadata: Readonly<Record<string, unknown>>): Promise<void>;
   setThreadInheritFromParent(key: ThreadKey, inherit: boolean): Promise<void>;
   /** Archive or restore a thread. Pass `null` to restore (clear archivedAt). */
   setThreadArchived(key: ThreadKey, archivedAt: number | null): Promise<void>;
+  /**
+   * Add a fact, creating the thread when missing. Returns the current fact
+   * that already says the same instead of storing a second one; see `FactInput`.
+   */
   appendThreadFact(key: ThreadKey, fact: FactInput): Promise<Fact>;
   listThreadFacts(key: ThreadKey, params?: FactListParams): Promise<Fact[]>;
   deleteThreadFact(key: ThreadKey, factId: string): Promise<void>;
@@ -714,6 +804,12 @@ export interface MemoryStore {
   appendThreadEpisode(key: ThreadKey, input: EpisodeInput): Promise<EpisodicRecord>;
   listThreadEpisodes(key: ThreadKey, params?: EpisodeListParams): Promise<EpisodicRecord[]>;
   deleteThreadEpisode(key: ThreadKey, episodeId: string): Promise<void>;
+  /**
+   * Remove the thread with its messages, facts and episodes. A write to the
+   * thread running at the same moment lands wholly before the delete (and is
+   * removed) or wholly after it (in a new, otherwise empty thread); it never
+   * leaves rows behind for a later thread with the same id to inherit.
+   */
   deleteThread(key: ThreadKey): Promise<void>;
 
   // --- Consolidation rate limit ---------------------------------------

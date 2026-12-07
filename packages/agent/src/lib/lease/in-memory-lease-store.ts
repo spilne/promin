@@ -1,36 +1,41 @@
 // ---------------------------------------------------------------------------
-// InMemoryLeaseStore — single-process LeaseStore for tests and dev. Same
-// contract as PgLeaseStore (which see in @promin/postgres); both pass
-// `leaseStoreTestSuite`.
+// InMemoryLeaseStore — single-process LeaseStore for tests, dev and hosts
+// that run one instance. Same contract as PostgresLeaseStore (in
+// @promin/postgres); both pass `leaseStoreTestSuite`.
 //
-// Concurrency: per-call `acquire` / `extend` / `release` are synchronous
+// Concurrency: per-call `acquire` / `renew` / `release` are synchronous
 // JS — there's only one event-loop turn between read and write — so no
 // explicit lock is needed within a single process.
+//
+// Leases carry no `epoch`: the fencing token only means something between
+// processes, and a counter kept here would restart below what a durable
+// memory store has already recorded.
 // ---------------------------------------------------------------------------
 
 import { randomUUID } from "node:crypto";
+import { SystemWallClock, type WallClock } from "@promin/workflow";
 import type {
   AcquireResult,
-  ExtendResult,
   LeaseStore,
+  RenewResult,
   ThreadLease,
   ThreadLeaseKey,
 } from "./types.ts";
 
 export interface InMemoryLeaseStoreConfig {
-  /** Optional clock override for tests. Defaults to `Date.now()`. */
-  readonly now?: () => number;
+  /** Time source. Default: `SystemWallClock`. Tests pass a `FakeWallClock`. */
+  readonly clock?: WallClock;
 }
 
 export class InMemoryLeaseStore implements LeaseStore {
-  private readonly clock: () => number;
+  private readonly clock: WallClock;
   /** Keyed by `${namespaceId}|${threadId}`. */
   private readonly byKey = new Map<string, ThreadLease>();
-  /** leaseId → key, for fast extend/release lookup. */
+  /** leaseId → key, for fast renew/release lookup. */
   private readonly leaseIdToKey = new Map<string, string>();
 
   constructor(config: InMemoryLeaseStoreConfig = {}) {
-    this.clock = config.now ?? (() => Date.now());
+    this.clock = config.clock ?? SystemWallClock;
   }
 
   async acquire(params: {
@@ -39,7 +44,7 @@ export class InMemoryLeaseStore implements LeaseStore {
     ttlMs: number;
   }): Promise<AcquireResult> {
     const k = encodeKey(params.key);
-    const now = this.clock();
+    const now = this.clock.currentTimeMs();
     const existing = this.byKey.get(k);
     if (existing && existing.expiresAt > now) {
       return { acquired: false, currentLease: existing };
@@ -61,24 +66,22 @@ export class InMemoryLeaseStore implements LeaseStore {
     return { acquired: true, lease };
   }
 
-  async extend(params: { leaseId: string; additionalMs: number }): Promise<ExtendResult> {
+  async renew(params: { leaseId: string; ttlMs: number }): Promise<RenewResult> {
     const k = this.leaseIdToKey.get(params.leaseId);
     if (!k) {
-      return { extended: false, currentLease: null };
+      return { renewed: false, currentLease: null };
     }
     const current = this.byKey.get(k);
     if (!current || current.leaseId !== params.leaseId) {
       this.leaseIdToKey.delete(params.leaseId);
-      return { extended: false, currentLease: current ?? null };
+      return { renewed: false, currentLease: current ?? null };
     }
-    const now = this.clock();
-    if (current.expiresAt <= now) {
-      // Already expired (and possibly stealable) — caller must re-acquire.
-      return { extended: false, currentLease: current };
-    }
-    const updated: ThreadLease = { ...current, expiresAt: current.expiresAt + params.additionalMs };
+    const updated: ThreadLease = {
+      ...current,
+      expiresAt: this.clock.currentTimeMs() + params.ttlMs,
+    };
     this.byKey.set(k, updated);
-    return { extended: true, lease: updated };
+    return { renewed: true, lease: updated };
   }
 
   async release(params: { leaseId: string }): Promise<void> {

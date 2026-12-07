@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // Turn-gate lease lifecycle on the thread routes: the lease is released
 // when opening the thread or starting the stream throws, when the stream
-// finishes, and when the request is refused; it is extended on the gateway
-// clock while a streamed turn runs; approve takes the lease too.
+// finishes, and when the request is refused; it is renewed on the gateway
+// clock while a streamed turn runs; a turn whose lease is lost stops and
+// commits nothing; approve takes the lease too.
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
@@ -85,7 +86,7 @@ describe("turn lease — streaming", () => {
     );
   });
 
-  it("extends the lease on the gateway clock while a streamed turn is open", async () => {
+  it("renews the lease on the gateway clock while a streamed turn is open", async () => {
     let release!: () => void;
     const hold = new Promise<void>((r) => (release = r));
     const { server, leaseStore, clock } = await bootAgents({
@@ -138,9 +139,9 @@ describe("turn lease — streaming", () => {
     const reading = drain(res);
     const first = (await leaseStore.get(key))!;
     expect(first).not.toBeNull();
-    // Well past the 60s TTL: the extension timer keeps it alive.
-    for (let i = 0; i < 6; i++) {
-      clock.advance(30_000);
+    // Well past the 60s TTL: a renewal every third of it keeps the lease alive.
+    for (let i = 0; i < 9; i++) {
+      clock.advance(20_000);
       await new Promise((r) => setTimeout(r, 0));
     }
     const held = (await leaseStore.get(key))!;
@@ -152,7 +153,7 @@ describe("turn lease — streaming", () => {
     release();
     expect(await reading).toContain("event: finish");
     expect(await waitFor(async () => (await leaseStore.get(key)) === null)).toBe(true);
-    // The extension timer is gone with the lease; what is left is the
+    // The renewal timer is gone with the lease; what is left is the
     // finished turn stream's retention, which ends on schedule.
     clock.advance(DEFAULT_TURN_STREAM_RETENTION_MS);
     expect(clock.pendingCount()).toBe(0);

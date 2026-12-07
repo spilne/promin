@@ -12,15 +12,16 @@
 // reject (HTTP 409 with current owner), matching OpenAI Assistants
 // semantics.
 //
-// The lease is purely advisory — the underlying tables don't reject
-// writes from non-leaseholders. Discipline is enforced at the agent-
-// action layer (turn = "claim → run → release"). Storage stays simple
-// and writes from misbehaving callers don't corrupt structure, only
-// linearization.
+// Holding the lease is what lets a turn write. A holder keeps it by
+// renewing it; one that can no longer renew must stop (`AgentTurnGate.hold`
+// aborts the turn). For the case where it cannot stop in time — a process
+// paused past its expiry — a shared store also hands out an `epoch` with
+// every lease, a fencing token: the memory store refuses a transcript write
+// that carries an epoch older than one it has already seen on the thread.
 //
 // Implementations:
-//   - InMemoryLeaseStore — single-process tests + dev
-//   - PgLeaseStore       — production, colocated with PgMemoryStore
+//   - InMemoryLeaseStore  — one process (tests, dev, single-instance hosts)
+//   - PostgresLeaseStore  — several processes; expiry on the database clock
 //
 // Both must pass `leaseStoreTestSuite`.
 // ---------------------------------------------------------------------------
@@ -37,19 +38,27 @@ export interface ThreadLeaseKey {
 
 /**
  * A live lease on a thread. `leaseId` is the unique handle returned to
- * the holder; `release()` and `extend()` require it. `expiresAt` is
+ * the holder; `release()` and `renew()` require it. `expiresAt` is
  * when the lease becomes claimable again by anyone.
  */
 export interface ThreadLease {
   readonly key: ThreadLeaseKey;
   /** Worker / process / actor that holds the lease. */
   readonly ownerId: string;
-  /** Unique handle for release / extend. Random per acquire(). */
+  /** Unique handle for release / renew. Random per acquire(). */
   readonly leaseId: string;
   /** Millisecond unix epoch — when the lease was first granted. */
   readonly acquiredAt: number;
-  /** Millisecond unix epoch — when the lease expires absent extension. */
+  /** Millisecond unix epoch — when the lease expires unless renewed. */
   readonly expiresAt: number;
+  /**
+   * Fencing token: greater than the epoch of every lease the store granted
+   * on this thread before, across process restarts. Only stores shared by
+   * several processes set it; `InMemoryLeaseStore` leaves it out (its one
+   * process has nobody to fence against, and a counter that restarts would
+   * fall below what a durable memory store already recorded).
+   */
+  readonly epoch?: number;
 }
 
 /**
@@ -62,14 +71,14 @@ export type AcquireResult =
   | { readonly acquired: false; readonly currentLease: ThreadLease };
 
 /**
- * Outcome of `extend()`. Extension fails when the caller's lease has
- * already expired (so a different owner may have claimed) or the
- * lease was never registered. The store reports the current state so
- * the caller can react (give up, retry the whole turn, etc.).
+ * Outcome of `renew()`. `renewed: false` means the lease is no longer the
+ * caller's: it was released, or it expired and another owner took the
+ * thread. `currentLease` is the thread's lease now, when the store can
+ * tell (else null). The caller must stop its turn.
  */
-export type ExtendResult =
-  | { readonly extended: true; readonly lease: ThreadLease }
-  | { readonly extended: false; readonly currentLease: ThreadLease | null };
+export type RenewResult =
+  | { readonly renewed: true; readonly lease: ThreadLease }
+  | { readonly renewed: false; readonly currentLease: ThreadLease | null };
 
 export interface LeaseStore {
   /**
@@ -82,6 +91,8 @@ export interface LeaseStore {
    * an expired lease is intentional — a worker that crashed mid-turn
    * loses its lease after TTL and the next worker resumes the thread
    * from the journal (caller is responsible for journal-driven replay).
+   * "Now" is the store's own clock: the database server's for a shared
+   * store, never the calling process's.
    */
   acquire(params: {
     readonly key: ThreadLeaseKey;
@@ -91,14 +102,13 @@ export interface LeaseStore {
   }): Promise<AcquireResult>;
 
   /**
-   * Extend a lease the caller already holds. The store verifies
-   * `leaseId` matches the current lease AND the current lease has
-   * not expired; on success, `expiresAt` advances by `additionalMs`.
+   * Keep a lease the caller holds: `expiresAt` becomes now + `ttlMs`.
+   * Succeeds while the thread's lease is still `leaseId` — also after its
+   * expiry passed, as long as nobody acquired the thread meanwhile (no
+   * other turn ran, so nothing was interleaved). A holder that renews on a
+   * timer therefore survives a missed renewal.
    */
-  extend(params: {
-    readonly leaseId: string;
-    readonly additionalMs: number;
-  }): Promise<ExtendResult>;
+  renew(params: { readonly leaseId: string; readonly ttlMs: number }): Promise<RenewResult>;
 
   /**
    * Release a lease the caller holds. No-op when `leaseId` does not

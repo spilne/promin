@@ -8,6 +8,8 @@
 
 import type { ScanLoopHandle, ScanLoopTick, SkillRegistry } from "@promin/agent";
 import { FILE_SOURCE, listAllVersioned, startSkillScanLoop } from "@promin/agent";
+import { scanLeadershipFor, type ScanLeadership } from "../scan-leadership.ts";
+import type { ZoryaCluster } from "../workflows/cluster.ts";
 
 export interface ZoryaSkillsScanConfig {
   /** Filesystem root to scan for skill manifests (.ts modules or SKILL.md). */
@@ -16,6 +18,12 @@ export interface ZoryaSkillsScanConfig {
   intervalMs?: number;
   /** Remove scanner-written entries whose file is gone (never operator-authored ones). Default false. */
   sync?: boolean;
+  /**
+   * Complete scans in a row an entry must be missing from before `sync`
+   * removes it. Default 3: a folder listing that is briefly behind (a
+   * network filesystem, a folder being replaced) deletes nothing.
+   */
+  syncAfterMisses?: number;
   /**
    * The operator vouches for every skill under `root` (first-party skills
    * in the host's own repo): they register as trusted. Default false —
@@ -38,6 +46,8 @@ export class ZoryaSkills {
   readonly registry: SkillRegistry;
   private readonly scanConfig?: ZoryaSkillsScanConfig;
   private scanHandle?: ScanLoopHandle<ScanLoopTick>;
+  private cluster?: ZoryaCluster;
+  private scanLeadership?: ScanLeadership;
 
   constructor(config: ZoryaSkillsConfig) {
     this.registry = config.registry;
@@ -53,14 +63,32 @@ export class ZoryaSkills {
     return managed.map((e) => e.id);
   }
 
+  /**
+   * Installed by a clustered ZoryaServer: after the scan at start, one
+   * instance at a time keeps reconciling the folder (see `scanLeadershipFor`).
+   */
+  configureCluster(cluster: ZoryaCluster): void {
+    this.cluster = cluster;
+  }
+
   async start(): Promise<void> {
     if (this.scanHandle || !this.scanConfig) return;
+    const leadership = scanLeadershipFor({
+      cluster: this.cluster,
+      key: "skill-scan",
+      intervalMs: this.scanConfig.intervalMs,
+    });
+    this.scanLeadership = leadership;
     const userOnTick = this.scanConfig.onTick;
     this.scanHandle = startSkillScanLoop({
       registry: this.registry,
       root: this.scanConfig.root,
       ...(this.scanConfig.intervalMs !== undefined && { intervalMs: this.scanConfig.intervalMs }),
       ...(this.scanConfig.sync !== undefined && { sync: this.scanConfig.sync }),
+      ...(this.scanConfig.syncAfterMisses !== undefined && {
+        syncAfterMisses: this.scanConfig.syncAfterMisses,
+      }),
+      ...(leadership.shouldScan !== undefined && { shouldScan: leadership.shouldScan }),
       ...(this.scanConfig.onError !== undefined && { onError: this.scanConfig.onError }),
       ...(this.scanConfig.trusted !== undefined && { trusted: this.scanConfig.trusted }),
       ...(userOnTick !== undefined && { onTick: userOnTick }),
@@ -75,5 +103,7 @@ export class ZoryaSkills {
       this.scanHandle.stop();
       this.scanHandle = undefined;
     }
+    await this.scanLeadership?.release();
+    this.scanLeadership = undefined;
   }
 }

@@ -138,7 +138,13 @@ import {
   completeSignal,
   hasCapability,
 } from "@promin/workflow";
-import { InvalidForkPointError, ThreadNotFoundError, TurnKeyConflictError } from "./errors.ts";
+import {
+  InvalidForkPointError,
+  ThreadNotFoundError,
+  ThreadTurnNotFoundError,
+  TurnKeyConflictError,
+} from "./errors.ts";
+import type { TurnFence } from "../lease/agent-turn-gate.ts";
 import { FORK_IN_PROGRESS_METADATA_KEY, THREAD_AGENT_METADATA_KEY } from "./types.ts";
 import type { AgentTool, ApprovalDecision } from "../tool.ts";
 import { resolveLocalAgent } from "../registry/resolve-local-agent.ts";
@@ -469,13 +475,13 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   // --- One-shot ---------------------------------------------------------
 
   async invoke(input: AgentInput, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
-    const capture = makeCapture(opts?.signal);
+    const capture = makeCapture(opts);
     const result = await this.runOnce({ input, ...(opts && { opts }), capture });
     return resolvedOutput<TOutput>({ result, capture });
   }
 
   stream(input: AgentInput, opts?: AgentInvokeOpts): AgentRunOutput<TOutput> {
-    const capture = makeCapture(opts?.signal);
+    const capture = makeCapture(opts);
     return liveOutput<TOutput>({
       promise: this.runOnce({ input, ...(opts && { opts }), capture }),
       capture,
@@ -1196,13 +1202,13 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   }
 
   async send(input: AgentInput, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
-    const capture = makeCapture(opts?.signal);
+    const capture = makeCapture(opts);
     const result = await this.runTurn({ input, ...(opts && { opts }), capture });
     return resolvedOutput<TOutput>({ result, capture });
   }
 
   stream(input: AgentInput, opts?: AgentInvokeOpts): AgentRunOutput<TOutput> {
-    const capture = makeCapture(opts?.signal);
+    const capture = makeCapture(opts);
     return liveOutput<TOutput>({
       promise: this.runTurn({ input, ...(opts && { opts }), capture }),
       capture,
@@ -1214,7 +1220,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     decision: ApprovalDecision,
     opts?: ApprovalResumeOpts,
   ): Promise<AgentRunOutput<TOutput>> {
-    const capture = makeCapture(opts?.signal);
+    const capture = makeCapture(opts);
     const result = await this.resumeTurn({
       callId,
       decision,
@@ -1229,7 +1235,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     decision: ApprovalDecision,
     opts?: ApprovalResumeOpts,
   ): AgentRunOutput<TOutput> {
-    const capture = makeCapture(opts?.signal);
+    const capture = makeCapture(opts);
     return liveOutput<TOutput>({
       promise: this.resumeTurn({
         callId,
@@ -1239,6 +1245,37 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       }),
       capture,
     });
+  }
+
+  /**
+   * Carry on a turn of this thread that its process left unfinished: run
+   * its workflow again under the same id, on the input it was started
+   * with. Replay reads everything the turn already did from its journal,
+   * so nothing runs twice and the transcript gains only what was missing.
+   * A turn that already ended answers with its stored result. Throws
+   * `ThreadTurnNotFoundError` when `runId` is not a turn of this thread.
+   */
+  async recoverTurn(runId: string, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
+    const capture = makeCapture(opts);
+    const existing = await this.deps.runner.storage.loadWorkflow(runId);
+    const turn = existing ? threadTurnOfRun(existing.metadata) : null;
+    if (
+      !existing ||
+      !turn ||
+      turn.threadId !== this.deps.key.threadId ||
+      turn.agentId !== this.deps.agentId ||
+      (existing.namespace ?? this.deps.key.namespaceId) !== this.deps.key.namespaceId
+    ) {
+      throw new ThreadTurnNotFoundError({ threadId: this.deps.key.threadId, runId });
+    }
+    const result = await this.runWorkflow({
+      workflowId: runId,
+      input: existing.input as AgentRunInput,
+      persona: this.persona(),
+      capture,
+    });
+    await this.afterTurn();
+    return resolvedOutput<TOutput>({ result, capture });
   }
 
   /**
@@ -1783,7 +1820,12 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       bus,
       scope: this.toolScope(),
       signal: capture.abort.signal,
-      transcript: this.transcript(source),
+      transcript: this.transcript({ source, fence: capture.fence }),
+      runMetadata: threadTurnRunMetadata({
+        agentId: this.deps.agentId,
+        threadId: this.deps.key.threadId,
+        ...(this.deps.key.resourceId !== undefined && { resourceId: this.deps.key.resourceId }),
+      }),
       approvalIndex: this.approvalIndex(),
       ...(this.deps.budgets && {
         usageRecorder: ledgerRecorder({
@@ -1812,7 +1854,11 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
    * idempotency key of the turn's workflow id, so a step re-run after a
    * crash (or on another worker) never duplicates history.
    */
-  private transcript(source: AgentInputSource | undefined): TurnTranscript {
+  private transcript(params: {
+    source: AgentInputSource | undefined;
+    fence: TurnFence | undefined;
+  }): TurnTranscript {
+    const { source, fence } = params;
     return {
       open: async ({ workflowId, message }) => {
         // Stamp non-interactive sources onto the user message so the UI can
@@ -1821,13 +1867,14 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
           source && source.kind !== "user" && message.role === "user"
             ? { ...message, metadata: { source: serializeSource(source) } }
             : message;
-        await this.appendTranscript({ workflowId, phase: "open", messages: [stamped] });
+        await this.appendTranscript({ workflowId, phase: "open", messages: [stamped], fence });
       },
       commit: async ({ workflowId, messages }) => {
         await this.appendTranscript({
           workflowId,
           phase: "commit",
           messages: messages.filter(isTranscriptMessage),
+          fence,
         });
       },
     };
@@ -1837,13 +1884,20 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     workflowId: string;
     phase: "open" | "commit";
     messages: Message[];
+    fence: TurnFence | undefined;
   }): Promise<void> {
-    const { workflowId, phase, messages } = params;
+    const { workflowId, phase, messages, fence } = params;
     if (messages.length === 0) return;
+    // A turn that lost its thread's lease writes nothing more: another turn
+    // may be running on the thread by now.
+    if (fence?.signal.aborted) throw leaseLostError(fence.signal);
     const idempotencyKey = `${workflowId}:${phase}`;
     if (this.deps.memory) {
       await this.ensureThreadRow();
-      await this.deps.memory.appendMessages(this.deps.key, messages, { idempotencyKey });
+      await this.deps.memory.appendMessages(this.deps.key, messages, {
+        idempotencyKey,
+        ...(fence?.epoch !== undefined && { turnEpoch: fence.epoch }),
+      });
       return;
     }
     if (this.inMemoryAppends.has(idempotencyKey)) return;
@@ -2106,6 +2160,12 @@ const SYSTEM_DECIDER = "system";
 const RESUME_WAIT_MS = 5_000;
 const RESUME_POLL_MS = 25;
 
+/** The error a lost turn lease aborted `signal` with. */
+function leaseLostError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  return reason instanceof Error ? reason : new Error("The turn lost its thread lease.");
+}
+
 function isTerminal(status: WorkflowStatus): boolean {
   return status === "completed" || status === "failed" || status === "tripwire";
 }
@@ -2223,6 +2283,42 @@ export function threadTurnWorkflowId(params: {
   return `thread-turn-${digest.slice(0, 40)}`;
 }
 
+/** `WorkflowState.metadata` keys a thread turn's run carries. */
+export const THREAD_TURN_RUN_METADATA = {
+  agentId: "agentTurnAgentId",
+  threadId: "agentTurnThreadId",
+  resourceId: "agentTurnResourceId",
+} as const;
+
+/** Which thread a turn's run belongs to. */
+export interface ThreadTurnRef {
+  readonly agentId: string;
+  readonly threadId: string;
+  readonly resourceId?: string;
+}
+
+/** The metadata a thread turn's run is created with. */
+export function threadTurnRunMetadata(turn: ThreadTurnRef): Record<string, string> {
+  return {
+    [THREAD_TURN_RUN_METADATA.agentId]: turn.agentId,
+    [THREAD_TURN_RUN_METADATA.threadId]: turn.threadId,
+    ...(turn.resourceId !== undefined && {
+      [THREAD_TURN_RUN_METADATA.resourceId]: turn.resourceId,
+    }),
+  };
+}
+
+/** The thread a run is a turn of, read from its metadata; null for any other run. */
+export function threadTurnOfRun(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): ThreadTurnRef | null {
+  const agentId = metadata?.[THREAD_TURN_RUN_METADATA.agentId];
+  const threadId = metadata?.[THREAD_TURN_RUN_METADATA.threadId];
+  const resourceId = metadata?.[THREAD_TURN_RUN_METADATA.resourceId];
+  if (typeof agentId !== "string" || typeof threadId !== "string") return null;
+  return { agentId, threadId, ...(typeof resourceId === "string" && { resourceId }) };
+}
+
 /**
  * Build one turn's workflow: the agent's engine config plus this run's
  * bus, tool scope, cancellation signal and (for thread turns) durable
@@ -2236,12 +2332,14 @@ function buildTurnWorkflow<TOutput>(params: {
   transcript?: TurnTranscript;
   approvalIndex?: TurnApprovalIndex;
   usageRecorder?: TurnUsageRecorder;
+  runMetadata?: Readonly<Record<string, unknown>>;
 }): ReturnType<typeof agentAction> {
   const config: AgentActionConfig<TOutput> = {
     ...params.engine,
     bus: params.bus,
     scope: params.scope,
     signal: params.signal,
+    ...(params.runMetadata && { runMetadata: params.runMetadata }),
     ...(params.transcript && { transcript: params.transcript }),
     ...(params.approvalIndex && { approvalIndex: params.approvalIndex }),
     ...(params.usageRecorder && { usageRecorder: params.usageRecorder }),

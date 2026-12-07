@@ -19,6 +19,64 @@ async function until(done: () => boolean): Promise<void> {
   for (let i = 0; i < 100 && !done(); i++) await new Promise((r) => setTimeout(r, 0));
 }
 
+describe("startScanLoop — shouldScan", () => {
+  it("skips timer ticks while it answers false, and scans again once it answers true", async () => {
+    const clock = FakeWallClock.create(0);
+    let leader = false;
+    let asked = 0;
+    let runs = 0;
+    const loop = startScanLoop({
+      clock,
+      intervalMs: 1_000,
+      shouldScan: async () => {
+        asked += 1;
+        return leader;
+      },
+      run: async () => ++runs,
+    });
+    clock.advance(1_000);
+    await until(() => asked === 1);
+    clock.advance(1_000);
+    await until(() => asked === 2);
+    expect(runs).toBe(0);
+
+    leader = true;
+    clock.advance(1_000);
+    await until(() => runs === 1);
+    expect(runs).toBe(1);
+
+    // A direct tick scans whatever the check says.
+    leader = false;
+    expect(await loop.tick()).toBe(2);
+    loop.stop();
+  });
+
+  it("treats a failing check as a skipped tick and reports it", async () => {
+    const clock = FakeWallClock.create(0);
+    const errors: unknown[] = [];
+    let fail = true;
+    let runs = 0;
+    const loop = startScanLoop({
+      clock,
+      intervalMs: 1_000,
+      onError: (err) => errors.push(err),
+      shouldScan: () => {
+        if (fail) throw new Error("lease store unavailable");
+        return true;
+      },
+      run: async () => ++runs,
+    });
+    clock.advance(1_000);
+    await until(() => errors.length === 1);
+    expect(runs).toBe(0);
+    fail = false;
+    clock.advance(1_000);
+    await until(() => runs === 1);
+    expect(runs).toBe(1);
+    loop.stop();
+  });
+});
+
 describe("startScanLoop", () => {
   it("reports a failing timer tick to onError and keeps polling", async () => {
     const clock = FakeWallClock.create(0);

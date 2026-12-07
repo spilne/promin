@@ -55,8 +55,10 @@ const CREDENTIAL_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE
  * no shell, so `;`, `|`, `$(…)` and globs in arguments are plain text.
  *
  * The child gets a scrubbed environment (only `inheritEnv` + `env`), runs
- * in its own process group, and the whole group is killed on timeout or
- * when output passes `maxOutputBytes`. Approval is required by default.
+ * in its own process group, and the whole group is killed on timeout,
+ * when output passes `maxOutputBytes`, or when the turn is aborted
+ * (cancelled, or stopped because it lost its thread's lease) — a turn that
+ * stopped leaves no process behind. Approval is required by default.
  *
  * Usage:
  *   agentAction({
@@ -100,7 +102,7 @@ export function createShellTool(config: ShellToolConfig) {
         .describe("Arguments, one per element, e.g. ['log', '--oneline', '-5']"),
     }),
     requireApproval: config.requireApproval ?? true,
-    execute: async ({ command, args }) => {
+    execute: async ({ command, args }, ctx) => {
       if (!allowed.has(command)) {
         return `Rejected: "${command}" is not an allowed program. Allowed: ${config.allowedCommands.join(", ")}.`;
       }
@@ -116,6 +118,7 @@ export function createShellTool(config: ShellToolConfig) {
         timeoutMs,
         maxOutput,
         clock,
+        signal: ctx?.signal,
       });
     },
   });
@@ -140,8 +143,10 @@ async function runCommand(params: {
   timeoutMs: number;
   maxOutput: number;
   clock: WallClock;
+  signal: AbortSignal | undefined;
 }): Promise<string> {
-  const { timeoutMs, maxOutput, clock } = params;
+  const { timeoutMs, maxOutput, clock, signal } = params;
+  if (signal?.aborted) return "aborted before the program started";
   const proc = Bun.spawn(params.argv, {
     ...(params.cwd !== undefined && { cwd: params.cwd }),
     env: params.env,
@@ -152,8 +157,8 @@ async function runCommand(params: {
     detached: true,
   });
 
-  let stopReason: "timeout" | "output" | undefined;
-  const killGroup = (reason: "timeout" | "output") => {
+  let stopReason: "timeout" | "output" | "aborted" | undefined;
+  const killGroup = (reason: "timeout" | "output" | "aborted") => {
     if (stopReason) return;
     stopReason = reason;
     try {
@@ -164,6 +169,8 @@ async function runCommand(params: {
     }
   };
   const timer = clock.setTimeout(() => killGroup("timeout"), timeoutMs);
+  const onAbort = () => killGroup("aborted");
+  signal?.addEventListener("abort", onAbort, { once: true });
   // Background children the program left behind would hold the pipes open;
   // once the program itself exits, the rest of its group goes too.
   void proc.exited.then(() => {
@@ -202,8 +209,12 @@ async function runCommand(params: {
     if (stopReason === "output") {
       return `output exceeded ${maxOutput} bytes; process group killed\n${combined}\n[…output truncated]`;
     }
+    if (stopReason === "aborted") {
+      return `aborted; process group killed\n${combined || "(no output)"}`;
+    }
     return `exit ${exitCode}\n${combined || "(no output)"}`;
   } finally {
     timer.clear();
+    signal?.removeEventListener("abort", onAbort);
   }
 }

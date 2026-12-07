@@ -1051,6 +1051,8 @@ export const agentThread = pgTable(
     lastActiveAt: bigint("last_active_at", { mode: "number" }).notNull(),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
     updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    /** Highest turn-lease epoch that wrote the transcript; a lower one is refused. */
+    turnEpoch: bigint("turn_epoch", { mode: "number" }).notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.namespaceId, t.threadId] }),
@@ -1215,11 +1217,15 @@ export const agentThreadLease = pgTable(
     ownerId: text("owner_id").notNull(),
     acquiredAt: bigint("acquired_at", { mode: "number" }).notNull(),
     expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    /** Fencing token from `agent_thread_lease_epoch_seq`; grows with every lease granted. */
+    epoch: bigint("epoch", { mode: "number" }).notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.namespaceId, t.threadId] }),
     // Hot-path index for stealing expired leases on the next acquire.
     index("agent_thread_lease_expires_idx").on(t.expiresAt),
+    // Renew and release address a lease by its id.
+    index("agent_thread_lease_lease_idx").on(t.leaseId),
   ],
 );
 

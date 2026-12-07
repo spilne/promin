@@ -199,6 +199,11 @@ export class RetainedSubagents {
   };
   readonly definition: Workflow<RetainedInput, void>;
 
+  /** The store holding children's inboxes and transcripts (a clustered server checks that it is shared). */
+  get memory(): MemoryStore {
+    return this.config.memory;
+  }
+
   constructor(config: RetainedSubagentsConfig) {
     this.config = config;
     const service: RetainedRuntimeConfig = {

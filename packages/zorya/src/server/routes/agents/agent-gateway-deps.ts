@@ -89,7 +89,12 @@ import type {
   SecretsStorage,
   TurnBudget,
 } from "@promin/agent";
-import type { NamespaceRegistry, RunSecurityContext, WallClock } from "@promin/workflow";
+import type {
+  NamespaceRegistry,
+  RunSecurityContext,
+  WallClock,
+  WorkflowStorage,
+} from "@promin/workflow";
 import type { McpRecipeChecker, ScopeAuthorizer } from "../agent-gateway-kit.ts";
 import type { PromotionGate } from "../evals.ts";
 import type { TurnStreamHub } from "./agent-sse.ts";
@@ -284,8 +289,9 @@ export interface AgentGatewayDeps {
    * `POST /threads/:threadId/approve`) so two replicas processing the
    * same conversation atomically: only one runs the turn at a time;
    * concurrent attempts are rejected with 409 Conflict + current owner.
-   * The lease is extended on the gateway clock while a turn runs and
-   * released when it ends, fails, or the client disconnects.
+   * The gate renews the lease while a turn runs; it is released when the
+   * turn ends or fails. A turn whose lease is lost (taken over, or not
+   * renewable in time) is cancelled and writes nothing more.
    *
    * When unset, no coordination is enforced — fine for single-process
    * deployments. Multi-replica deployments (sharing a PgMemoryStore)
@@ -295,7 +301,7 @@ export interface AgentGatewayDeps {
   /**
    * Identifier for THIS gateway process. Used as `ownerId` when the
    * gate acquires a lease, so 409 responses can name which replica
-   * holds the conversation. Default: `"gateway"`.
+   * holds the conversation. `ZoryaAgents` passes a per-process id.
    */
   readonly workerId?: string;
   /**
@@ -331,6 +337,13 @@ export interface AgentGatewayDeps {
    * through it, so clients can detach, reattach and resume by event id.
    */
   readonly turnStreams: TurnStreamHub;
+  /**
+   * The workflow storage thread turns run on. With it, the cancel route
+   * reaches a turn that another instance is running: it cancels the turn's
+   * run in storage, where the running instance sees it. Without it, cancel
+   * only finds turns streaming from this process.
+   */
+  readonly storage?: WorkflowStorage;
   /** Thread and namespace budgets (`ZoryaAgents.budgets`): 429 refusals and the usage routes. */
   readonly budgets?: AgentBudgets;
   /**

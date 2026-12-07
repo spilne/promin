@@ -13,14 +13,21 @@ import {
   ApprovalExpiredError,
   ApprovalNotFoundError,
   ApprovalNotReadyError,
+  threadTurnOfRun,
   threadTurnWorkflowId,
   ThreadAwaitingApprovalError,
+  THREAD_TURN_RUN_METADATA,
   TurnKeyConflictError,
   type AgentThread,
   type PendingApproval,
   type PendingApprovalBoundary,
 } from "@promin/agent";
-import { WorkflowSuspendedError } from "@promin/workflow";
+import {
+  SystemWallClock,
+  WorkflowSuspendedError,
+  type WorkflowState,
+  type WorkflowStorage,
+} from "@promin/workflow";
 import { sameRunSecurityContext } from "@promin/workflow/storage-kit";
 import { json, jsonError, readJson, type ResolvedRouteAccess } from "../../router.ts";
 import { requestPrincipal, requestSecurityContext } from "../../security/index.ts";
@@ -193,7 +200,10 @@ export function sendThreadMessage(deps: AgentGatewayDeps) {
         }),
       });
       if (thread instanceof Response) return thread;
-      const out = await thread.send({ task: parsed.task }, turn);
+      const out = await thread.send(
+        { task: parsed.task },
+        { ...turn, ...(lease.fence !== undefined && { fence: lease.fence }) },
+      );
       const response: ThreadInvokeResponse = {
         threadId: thread.id,
         isNew: thread.isNew,
@@ -302,7 +312,10 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
         await lease.release();
         return overBudget;
       }
-      const out = thread.stream({ task: parsed.task }, { turnKey });
+      const out = thread.stream(
+        { task: parsed.task },
+        { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
+      );
       const stream = deps.turnStreams.start({
         id: turnId,
         owner,
@@ -310,6 +323,7 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
         meta: { ...threadMetaOf({ thread, scoped }), turnId },
         announce: true,
         task: parsed.task,
+        runId: turnId,
         onSettled: () => lease.release(),
       });
       return deps.turnStreams.respond({ stream, fromSeq: 0, onDisconnect: "detach" });
@@ -354,11 +368,20 @@ export function reattachThreadStream(deps: AgentGatewayDeps) {
 /**
  * `POST /api/agents/:id/threads/:threadId/cancel` — cancel a running turn
  * (body scope as for other thread writes, optional `turnId`; default: the
- * thread's latest turn). The turn ends as `cancelled` and commits what it
- * has; attached clients get its `finish` frame. Answers once the run has
- * stopped; 404 `turn_not_running` when no such turn runs on this server.
- * Without a turn gate several turns can run on one thread at once: then
- * `turnId` is required (400 `turnId_required`) rather than guessed.
+ * thread's latest turn).
+ *
+ * A turn streaming from this server ends as `cancelled` and commits what
+ * it has; attached clients get its `finish` frame; the answer comes once
+ * the run has stopped. A turn another instance is running is cancelled
+ * through the shared workflow storage: its run ends as cancelled there,
+ * the instance running it stops its model call and tools when it next
+ * checks (`TurnStreamLimits.cancelWatchMs`) — the turn's answer is never
+ * produced — and the response comes once that instance has let go of the
+ * thread, or after `REMOTE_CANCEL_WAIT_MS` with `stopped: false`. 404
+ * `turn_not_running`
+ * when no such turn is running anywhere. Without a turn gate several turns
+ * can run on one thread at once: then `turnId` is required (400
+ * `turnId_required`) rather than guessed.
  */
 export function cancelThreadTurn(deps: AgentGatewayDeps) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
@@ -390,10 +413,105 @@ export function cancelThreadTurn(deps: AgentGatewayDeps) {
       typeof body.turnId === "string"
         ? deps.turnStreams.find({ id: body.turnId, owner })
         : deps.turnStreams.latest(owner);
-    if (!stream || stream.done) return jsonError(404, "turn_not_running");
-    await stream.cancel();
-    return json(200, { turnId: stream.id, cancelled: true });
+    if (stream && !stream.done) {
+      await stream.cancel();
+      return json(200, { turnId: stream.id, cancelled: true });
+    }
+    return cancelTurnElsewhere({
+      deps,
+      owner,
+      ...(typeof body.turnId === "string" && { turnId: body.turnId }),
+    });
   };
+}
+
+/** Longest the cancel route waits for another instance to let go of the thread. */
+export const REMOTE_CANCEL_WAIT_MS = 5_000;
+const REMOTE_CANCEL_POLL_MS = 100;
+
+/**
+ * Cancel a turn of `owner`'s thread that is not streaming from this
+ * process: find its run in the shared storage (by the thread identity the
+ * run carries, so a caller can only reach turns of the thread it was
+ * authorized for) and cancel it there.
+ */
+async function cancelTurnElsewhere(params: {
+  readonly deps: AgentGatewayDeps;
+  readonly owner: TurnStreamOwner;
+  readonly turnId?: string;
+}): Promise<Response> {
+  const { deps, owner } = params;
+  const storage = deps.storage;
+  if (!storage) return jsonError(404, "turn_not_running");
+  const run = await findThreadTurnRun({
+    storage,
+    owner,
+    ...(params.turnId !== undefined && { turnId: params.turnId }),
+  });
+  if (!run || (run.status !== "running" && run.status !== "pending")) {
+    return jsonError(404, "turn_not_running");
+  }
+  const leaseKey = { namespaceId: owner.namespaceId, threadId: owner.threadId };
+  const heldBefore = await deps.turnGate?.leaseStore.get(leaseKey);
+  await storage.cancelWorkflow({ workflowId: run.workflowId, cascade: true });
+
+  // The instance running the turn releases the thread once it has stopped.
+  let stopped = heldBefore === undefined || heldBefore === null;
+  if (!stopped && deps.turnGate) {
+    const clock = deps.clock ?? SystemWallClock;
+    const deadline = clock.currentTimeMs() + REMOTE_CANCEL_WAIT_MS;
+    for (;;) {
+      const held = await deps.turnGate.leaseStore.get(leaseKey);
+      if (!held || held.leaseId !== heldBefore!.leaseId) {
+        stopped = true;
+        break;
+      }
+      if (clock.currentTimeMs() >= deadline) break;
+      await new Promise<void>((resolve) => clock.setTimeout(resolve, REMOTE_CANCEL_POLL_MS));
+    }
+  }
+  return json(200, { turnId: params.turnId ?? run.workflowId, cancelled: true, stopped });
+}
+
+/** The run of a turn of `owner`'s thread: the one `turnId` names, else the one in flight. */
+async function findThreadTurnRun(params: {
+  readonly storage: WorkflowStorage;
+  readonly owner: TurnStreamOwner;
+  readonly turnId?: string;
+}): Promise<WorkflowState | null> {
+  const { storage, owner } = params;
+  const belongs = (run: WorkflowState): boolean => {
+    const turn = threadTurnOfRun(run.metadata);
+    return (
+      turn !== null &&
+      run.namespace === owner.namespaceId &&
+      turn.agentId === owner.agentId &&
+      turn.threadId === owner.threadId &&
+      (turn.resourceId === undefined || turn.resourceId === owner.resourceId)
+    );
+  };
+  if (params.turnId !== undefined) {
+    // The stream of a resumed turn is named `<run id>/approve/<call id>`.
+    const runId = params.turnId.split("/approve/")[0]!;
+    const run = await storage.loadWorkflow(runId);
+    return run && belongs(run) ? run : null;
+  }
+  for (const status of ["running", "pending"] as const) {
+    const runs = await storage.listWorkflows({
+      status,
+      namespace: owner.namespaceId,
+      metadata: {
+        [THREAD_TURN_RUN_METADATA.agentId]: owner.agentId,
+        [THREAD_TURN_RUN_METADATA.threadId]: owner.threadId,
+      },
+      orderBy: "createdAt",
+      orderDir: "desc",
+      limit: 5,
+    });
+    const run = runs.find(belongs);
+    if (run) return run;
+  }
+  return null;
 }
 
 /** The frame a (re)attaching client starts from: after `Last-Event-ID` of `turnId`, else `?from=`, else 0. */
@@ -526,6 +644,7 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
       // The resumed turn's stream is named after the suspended turn and
       // the call it waited on.
       let turnId = `approve-${crypto.randomUUID()}`;
+      let runId: string | undefined;
       if (thread.pendingApprovals) {
         const pending = await thread.pendingApprovals();
         const currentEntry = pending.find((p) => p.toolCallId === parsed.toolCallId);
@@ -538,6 +657,7 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
           return jsonError(409, "approval_changed");
         }
         turnId = `${currentEntry.workflowId}/approve/${currentEntry.toolCallId}`;
+        runId = currentEntry.workflowId;
       }
       const out = thread.resumeStream(
         parsed.toolCallId,
@@ -549,6 +669,7 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
         },
         {
           expectedApproval: authorized.expected,
+          ...(lease.fence !== undefined && { fence: lease.fence }),
         },
       );
       const stream = deps.turnStreams.start({
@@ -557,6 +678,7 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
         out,
         meta: { ...threadMetaOf({ thread, scoped }), turnId },
         announce: true,
+        ...(runId !== undefined && { runId }),
         onSettled: () => lease.release(),
       });
       return deps.turnStreams.respond({ stream, fromSeq: 0, onDisconnect: "detach" });

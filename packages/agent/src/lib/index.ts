@@ -130,6 +130,7 @@ export {
   MAX_FACT_CHARS,
   MAX_STATIC_RULES_CHARS,
   MemoryLimitError,
+  StaleTurnEpochError,
   MAX_WORKING_MEMORY_CHARS,
 } from "./memory/types.ts";
 export {
@@ -317,13 +318,21 @@ export type {
   AgentScope,
 } from "./agent/types.ts";
 
-export { LocalAgent, threadTurnWorkflowId } from "./agent/local-agent.ts";
+export {
+  LocalAgent,
+  threadTurnWorkflowId,
+  threadTurnOfRun,
+  threadTurnRunMetadata,
+  THREAD_TURN_RUN_METADATA,
+  type ThreadTurnRef,
+} from "./agent/local-agent.ts";
 export { THREAD_AGENT_METADATA_KEY } from "./agent/types.ts";
 export {
   InvalidForkPointError,
   ThreadExistsError,
   ThreadNotFoundError,
   TurnKeyConflictError,
+  ThreadTurnNotFoundError,
 } from "./agent/errors.ts";
 export type { LocalAgentConfig } from "./agent/local-agent.ts";
 
@@ -542,7 +551,12 @@ export type { WipeAgentInstanceResult } from "./instance/wipe.ts";
 
 // Discovery — scan folders for agent recipes, skills and prompt fragments
 // and reconcile them into their registries (one shared reconcile + loop).
-export { applyDiscovered, FILE_SOURCE } from "./discovery/apply-discovered.ts";
+export {
+  applyDiscovered,
+  FILE_SOURCE,
+  DEFAULT_SYNC_AFTER_MISSES,
+  type SyncMissTracking,
+} from "./discovery/apply-discovered.ts";
 export type { ApplyDiscoveredParams, ApplyDiscoveredResult } from "./discovery/apply-discovered.ts";
 export { startScanLoop } from "./discovery/scan-loop.ts";
 export type { ScanLoopConfig, ScanLoopHandle, ScanLoopTick } from "./discovery/scan-loop.ts";
@@ -588,7 +602,7 @@ export type {
   ThreadLeaseKey,
   ThreadLease,
   AcquireResult,
-  ExtendResult,
+  RenewResult,
 } from "./lease/types.ts";
 export {
   InMemoryLeaseStore,
@@ -598,9 +612,12 @@ export {
   AgentTurnGate,
   type AgentTurnGateConfig,
   type AgentTurnPolicy,
-  type AgentTurnLease,
+  type AcquireParams as AgentTurnAcquireParams,
   type RunParams as AgentTurnRunParams,
+  type HeldTurnLease,
+  type TurnFence,
   TurnInProgressError,
+  TurnLeaseLostError,
   DEFAULT_TURN_LEASE_TTL_MS,
 } from "./lease/agent-turn-gate.ts";
 
@@ -858,8 +875,13 @@ export {
   createListDirTool,
   createStatTool,
   safePath,
+  writeFileAtomic,
 } from "./tools/filesystem-tools.ts";
-export type { FilesystemToolsConfig, FilesystemTools } from "./tools/filesystem-tools.ts";
+export type {
+  FilesystemToolsConfig,
+  FilesystemTools,
+  WriteFileAtomicResult,
+} from "./tools/filesystem-tools.ts";
 
 export { createShellTool, DEFAULT_INHERITED_ENV } from "./tools/shell-tool.ts";
 export type { ShellToolConfig } from "./tools/shell-tool.ts";

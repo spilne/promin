@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { PendingApproval, PendingApprovalKey, PendingApprovalStore } from "@promin/agent";
-import { SystemWallClock } from "@promin/workflow";
+import { InMemoryWorkflowStorage, SystemWallClock } from "@promin/workflow";
 import { Router, type RouteAccessGuard } from "../../router.ts";
 import { approvalBodyTarget } from "../agent-route-security.ts";
 import { mountAgents } from "../mount-agents.ts";
@@ -33,6 +33,7 @@ function mounted(accessGuard?: RouteAccessGuard): Router {
     namespaces: {} as never,
     evals: { datasets: {} } as never,
     security: undefined,
+    storage: new InMemoryWorkflowStorage(),
     clock: SystemWallClock,
   });
   return router;

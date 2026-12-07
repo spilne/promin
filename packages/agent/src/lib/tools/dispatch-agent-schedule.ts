@@ -36,9 +36,9 @@
 
 import type { ScheduleTick, DurableScheduleConfig } from "@promin/workflow/scheduler";
 import { scheduleTickRunId } from "@promin/workflow/scheduler";
-import { SystemWallClock, type RunSecurityContext, type WallClock } from "@promin/workflow";
+import type { RunSecurityContext } from "@promin/workflow";
 import { THREAD_AGENT_METADATA_KEY, type Agent } from "../agent/types.ts";
-import type { AgentTurnGate, AgentTurnLease } from "../lease/agent-turn-gate.ts";
+import type { AgentTurnGate, HeldTurnLease } from "../lease/agent-turn-gate.ts";
 import type { AgentRegistry, RegisteredAgent } from "../registry/types.ts";
 
 export interface AgentScheduleMetadata {
@@ -112,8 +112,6 @@ export interface DispatchAgentScheduleDeps {
   readonly turnGate?: AgentTurnGate;
   /** Lease owner id. Default `"scheduler"`. */
   readonly ownerId?: string;
-  /** Extends the held lease. Default: `SystemWallClock`. */
-  readonly clock?: WallClock;
 }
 
 export interface ScheduleFireContext {
@@ -209,12 +207,15 @@ export async function startAgentSchedule(
   const runId = scheduleTickRunId(tick);
 
   // A turn into a thread holds the thread's turn lease until it settles.
-  const release = meta.threadId
+  const held = meta.threadId
     ? await holdTurnLease({
         deps,
         key: { namespaceId: meta.namespaceId, threadId: meta.threadId },
       })
-    : async () => {};
+    : undefined;
+  const release = async () => {
+    await held?.release();
+  };
   let turn: Promise<{ text: Promise<string> }>;
   try {
     // A thread this tick creates is stamped with the recipe it runs, so the
@@ -231,7 +232,7 @@ export async function startAgentSchedule(
     // Kick the turn off; only its outcome is awaited, in `done`.
     turn = Promise.resolve(
       thread
-        ? thread.send(input, { runId })
+        ? thread.send(input, { runId, ...(held !== undefined && { fence: held.fence }) })
         : agent.invoke(input, {
             runId,
             ...(schedule.securityContext !== undefined && {
@@ -264,32 +265,19 @@ export async function startAgentSchedule(
 
 /**
  * Take the thread's turn lease when a gate is configured and keep it
- * extended (every half TTL) until the returned release is called.
+ * renewed until the returned lease is released.
  */
 async function holdTurnLease(params: {
   deps: DispatchAgentScheduleDeps;
   key: { namespaceId: string; threadId: string };
-}): Promise<() => Promise<void>> {
+}): Promise<HeldTurnLease | undefined> {
   const gate = params.deps.turnGate;
-  if (!gate) return async () => {};
-  const lease: AgentTurnLease = await gate.acquire({
+  if (!gate) return undefined;
+  return gate.hold({
     key: params.key,
     ownerId: params.deps.ownerId ?? "scheduler",
     policy: "strict",
   });
-  const clock = params.deps.clock ?? SystemWallClock;
-  const periodMs = Math.max(1, Math.floor((lease.expiresAt - lease.acquiredAt) / 2));
-  const timer = clock.setInterval(() => {
-    lease.extend(periodMs).catch(() => {});
-  }, periodMs);
-  timer.unref?.();
-  let released = false;
-  return async () => {
-    if (released) return;
-    released = true;
-    timer.clear();
-    await gate.release(lease.leaseId);
-  };
 }
 
 /** Run one schedule turn to the end: `startAgentSchedule`, then await it. */

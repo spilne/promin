@@ -1,8 +1,9 @@
-import { writeFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { tool } from "../tool.ts";
 import type { AgentTool } from "../tool.ts";
+import { writeFileAtomic } from "./filesystem-tools.ts";
 
 export interface WriteToolConfig {
   /** Directory where new tool files are written. Must match the FileToolRegistry dir. */
@@ -22,8 +23,13 @@ export interface WriteToolConfig {
 
 /**
  * Returns a built-in tool that lets the agent write new tool files to a directory
- * watched by a FileToolRegistry. Newly written tools become available on the
- * next think step without any restart.
+ * watched by a FileToolRegistry. A written tool becomes available without a
+ * restart once the registry has read the file twice unchanged: moments later
+ * on the host that wrote it (its file watcher), after the next polls on every
+ * other host that shares the directory.
+ *
+ * The file is replaced in one step (`writeFileAtomic`), so a registry never
+ * imports a half-written tool.
  *
  * Pair with createFileToolRegistry({ dir }) pointing at the same directory.
  */
@@ -51,7 +57,7 @@ export function createWriteToolTool(
     name: "writeTool",
     description:
       "Write a new TypeScript tool file to the tools directory. " +
-      "The tool becomes available immediately on the next think step. " +
+      "The tool becomes available shortly after, without a restart. " +
       `The file must export a default AgentTool created with the tool() helper from "${importPath}". ` +
       "Required file structure:\n\n" +
       `import { tool } from "${importPath}";\n` +
@@ -66,7 +72,7 @@ export function createWriteToolTool(
       "Use when you need a capability that no existing tool provides. " +
       "Prefer small, focused tools with a single responsibility. " +
       "Group related tools under a category (e.g. category='search' for web/google/bing tools). " +
-      "After writing, call the new tool by name in the same or next turn.",
+      "After writing, call the new tool by name once it appears in your tool list (usually the next turn).",
     examples: [
       {
         input: {
@@ -74,7 +80,8 @@ export function createWriteToolTool(
           description: "Fetch the text content of a URL",
           code: exampleCode,
         },
-        output: 'Tool "fetch-url" written to tools/fetch-url.ts and registered.',
+        output:
+          'Tool "fetch-url" written to tools/fetch-url.ts; the tool registry loads it shortly.',
       },
     ],
     parameters: z.object({
@@ -109,10 +116,11 @@ export function createWriteToolTool(
         finalCode = code.replaceAll(importPath, `../${importPath}`);
       }
 
-      const filePath = join(dir, `${name}.ts`);
-      await writeFile(filePath, finalCode, "utf8");
+      // Replaced in one step: a registry that reads the directory meanwhile
+      // sees the previous file or this one, never a partial module.
+      await writeFileAtomic({ target: join(dir, `${name}.ts`), content: finalCode });
       const location = category ? `tools/${category}/${name}.ts` : `tools/${name}.ts`;
-      return `Tool "${name}" written to ${location} and registered.`;
+      return `Tool "${name}" written to ${location}; the tool registry loads it shortly.`;
     },
   });
 }

@@ -98,20 +98,26 @@ export class PostgresAgentInstanceRegistry implements AgentInstanceRegistry {
   }
 
   async update(id: string, patch: UpdateAgentInstancePatch): Promise<AgentInstance> {
-    const existing = await this.get(id);
-    if (!existing) {
+    // One UPDATE that sets only the named columns: nothing read earlier is
+    // written back, so concurrent updates of different fields both land, and
+    // an instance deleted meanwhile matches no row instead of being reported
+    // as updated. `displayName: null` clears; an omitted field is kept.
+    const named = {
+      ...("displayName" in patch && { displayName: patch.displayName ?? null }),
+      ...(patch.metadata !== undefined && { metadata: { ...patch.metadata } }),
+    };
+    const [row] =
+      Object.keys(named).length === 0
+        ? await this.db.select().from(agentInstance).where(eq(agentInstance.id, id))
+        : await this.db
+            .update(agentInstance)
+            .set(named)
+            .where(eq(agentInstance.id, id))
+            .returning();
+    if (!row) {
       throw new Error(`AgentInstance not found: ${id}`);
     }
-    const next: AgentInstance = {
-      ...existing,
-      displayName: "displayName" in patch ? (patch.displayName ?? null) : existing.displayName,
-      metadata: patch.metadata !== undefined ? { ...patch.metadata } : existing.metadata,
-    };
-    await this.db
-      .update(agentInstance)
-      .set({ displayName: next.displayName, metadata: next.metadata })
-      .where(eq(agentInstance.id, id));
-    return next;
+    return rowToInstance(row);
   }
 
   async delete(id: string): Promise<void> {

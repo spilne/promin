@@ -4,7 +4,8 @@
 //
 // Each .md file is one fragment: the **id** is the file basename without
 // the `.md` extension; the **content** is the entire file body. README.md
-// is skipped by convention (it's prose, not a fragment).
+// is skipped by convention (it's prose, not a fragment), and so are dot
+// entries, `*.tmp` and `*~` files (see `isIgnoredEntryName`).
 //
 // `applyDiscoveredFragments` reconciles a discovered set into a
 // `FragmentRegistry` through `applyDiscovered`: unchanged fragments are
@@ -13,7 +14,7 @@
 // operator-authored one.
 // ---------------------------------------------------------------------------
 
-import { readFile, readdir } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import {
@@ -21,7 +22,13 @@ import {
   type FragmentRegistry,
   type RegisterFragmentInput,
 } from "../fragments/types.ts";
-import { applyDiscovered, type ApplyDiscoveredResult } from "./apply-discovered.ts";
+import {
+  applyDiscovered,
+  DEFAULT_SYNC_AFTER_MISSES,
+  type ApplyDiscoveredResult,
+  type SyncMissTracking,
+} from "./apply-discovered.ts";
+import { isIgnoredEntryName, SettlingFileReader } from "./file-settle.ts";
 import { startScanLoop, type ScanLoopHandle, type ScanLoopTick } from "./scan-loop.ts";
 
 /** A discovered fragment: its id (file basename) and content. */
@@ -39,6 +46,14 @@ export interface FragmentScannerOptions {
   readonly filter?: (absPath: string) => boolean;
   /** Per-discovery callback — fires once per detected fragment. */
   readonly onFragment?: (frag: FragmentSpec, sourcePath: string) => void;
+  /**
+   * Hold back content that was not there on this instance's previous
+   * `scan()`: a file whose bytes changed is listed in `pending` and left
+   * out of the result until a scan reads the same bytes again. The first
+   * `scan()` reads everything. Makes the instance stateful — run one scan
+   * at a time. Off by default; the scan loop turns it on.
+   */
+  readonly settle?: boolean;
 }
 
 export interface FragmentScanResult {
@@ -49,6 +64,8 @@ export interface FragmentScanResult {
   readonly warnings: string[];
   /** Directories or fragment files that could not be read, or are empty or misnamed. */
   readonly errors: string[];
+  /** Files held back by `settle`: their content changed since the previous scan. */
+  readonly pending: string[];
 }
 
 const DEFAULT_EXTENSIONS = [".md"];
@@ -58,12 +75,14 @@ export class FragmentScanner {
   private readonly maxDepth: number;
   private readonly filter: (absPath: string) => boolean;
   private readonly onFragment?: FragmentScannerOptions["onFragment"];
+  private readonly files: SettlingFileReader;
 
   constructor(options: FragmentScannerOptions = {}) {
     this.extensions = options.extensions ?? DEFAULT_EXTENSIONS;
     this.maxDepth = options.maxDepth ?? 10;
     this.filter = options.filter ?? (() => true);
     this.onFragment = options.onFragment;
+    this.files = new SettlingFileReader({ settle: options.settle ?? false });
   }
 
   /** One-shot helper for callers that don't want to hold an instance. */
@@ -75,8 +94,15 @@ export class FragmentScanner {
   }
 
   async scan(root: string): Promise<FragmentScanResult> {
-    const out: FragmentScanResult = { fragments: [], sources: {}, warnings: [], errors: [] };
+    const out: FragmentScanResult = {
+      fragments: [],
+      sources: {},
+      warnings: [],
+      errors: [],
+      pending: [],
+    };
     await this.walk({ dir: root, depth: 0, out });
+    this.files.endScan();
     return out;
   }
 
@@ -97,8 +123,10 @@ export class FragmentScanner {
     for (const entry of entries) {
       const name = entry.name;
       const full = join(dir, name);
+      // Dot entries and writer leftovers (`.x.md.123.tmp`, `x.md~`).
+      if (isIgnoredEntryName(name)) continue;
       if (entry.isDirectory()) {
-        if (name === "node_modules" || name.startsWith(".")) continue;
+        if (name === "node_modules") continue;
         await this.walk({ dir: full, depth: depth + 1, out });
         continue;
       }
@@ -121,7 +149,12 @@ export class FragmentScanner {
     const { fragments, sources, warnings } = out;
     let text: string;
     try {
-      text = await readFile(absPath, "utf8");
+      const read = await this.files.read(absPath);
+      if (read.status === "pending") {
+        out.pending.push(absPath);
+        return;
+      }
+      text = read.bytes.toString("utf8");
     } catch (err) {
       out.errors.push(`failed to read ${absPath}: ${asMessage(err)}`);
       return;
@@ -165,6 +198,8 @@ export interface ApplyDiscoveredFragmentsParams {
   readonly sync?: boolean;
   /** Whether the scan read every file; `false` skips sync deletes. Default `true`. */
   readonly complete?: boolean;
+  /** See `ApplyDiscoveredParams.syncMisses`. Omitted: sync removes at once. */
+  readonly syncMisses?: SyncMissTracking;
 }
 
 export async function applyDiscoveredFragments(
@@ -179,12 +214,16 @@ export async function applyDiscoveredFragments(
     discovered,
     ...(params.sync !== undefined && { sync: params.sync }),
     ...(params.complete !== undefined && { complete: params.complete }),
+    ...(params.syncMisses !== undefined && { syncMisses: params.syncMisses }),
   });
 }
 
 // ---------------------------------------------------------------------------
 // Periodic scan loop — auto-discovers and reconciles fragments on a tick.
-// Mirrors startSkillScanLoop / startAgentScanLoop.
+// Mirrors startSkillScanLoop / startAgentScanLoop: new content is applied
+// once two ticks in a row read the same bytes (the first tick applies
+// everything), and sync removes a fragment only after `syncAfterMisses`
+// complete scans in a row without its file.
 // ---------------------------------------------------------------------------
 
 export interface FragmentScanLoopOptions {
@@ -194,23 +233,36 @@ export interface FragmentScanLoopOptions {
   readonly intervalMs?: number;
   /** Pass through to `applyDiscoveredFragments`. Default: `false`. */
   readonly sync?: boolean;
+  /**
+   * Complete scans in a row a fragment must be missing from before `sync`
+   * removes it. Default: `3`. `1` removes on the first scan without it.
+   */
+  readonly syncAfterMisses?: number;
   readonly onTick?: (event: ScanLoopTick) => void;
   /** A failed timer tick lands here. Default: `console.error`. */
   readonly onError?: (err: unknown) => void;
+  /** Asked before each timer tick; `false` skips it. See `ScanLoopConfig.shouldScan`. */
+  readonly shouldScan?: () => boolean | Promise<boolean>;
   readonly clock?: WallClock;
-  readonly scanner?: FragmentScannerOptions;
+  /** Forwarded to the underlying scanner. The loop always sets `settle`. */
+  readonly scanner?: Omit<FragmentScannerOptions, "settle">;
 }
 
 export function startFragmentScanLoop(
   options: FragmentScanLoopOptions,
 ): ScanLoopHandle<ScanLoopTick> {
   const clock = options.clock ?? SystemWallClock;
-  const scanner = new FragmentScanner(options.scanner ?? {});
+  const scanner = new FragmentScanner({ ...options.scanner, settle: true });
+  const syncMisses: SyncMissTracking = {
+    counts: new Map(),
+    threshold: Math.max(1, options.syncAfterMisses ?? DEFAULT_SYNC_AFTER_MISSES),
+  };
   return startScanLoop({
     label: "fragment-scan",
     clock,
     ...(options.intervalMs !== undefined && { intervalMs: options.intervalMs }),
     ...(options.onError !== undefined && { onError: options.onError }),
+    ...(options.shouldScan !== undefined && { shouldScan: options.shouldScan }),
     run: async () => {
       const start = clock.currentTimeMs();
       const scan = await scanner.scan(options.root);
@@ -218,7 +270,9 @@ export function startFragmentScanLoop(
         registry: options.registry,
         fragments: scan.fragments,
         sync: options.sync ?? false,
-        complete: scan.errors.length === 0,
+        // A file that is still settling is neither applied nor missing.
+        complete: scan.errors.length === 0 && scan.pending.length === 0,
+        syncMisses,
       });
       const tick: ScanLoopTick = {
         added: apply.added,
@@ -227,6 +281,7 @@ export function startFragmentScanLoop(
         deleted: apply.deleted,
         warnings: [...scan.warnings, ...apply.warnings],
         errors: scan.errors,
+        pending: scan.pending,
         durationMs: clock.currentTimeMs() - start,
       };
       options.onTick?.(tick);

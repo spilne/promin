@@ -6,6 +6,7 @@ explains the architecture and the configuration fields used below.
 
 - [Single node with SQLite](#single-node-with-sqlite)
 - [Production with Postgres](#production-with-postgres)
+  ([agents on several instances](#agents-on-several-instances))
 - [Redis-backed parts and their limits](#redis-backed-parts-and-their-limits)
 - [Docker image](#docker-image)
 - [MCP servers](#mcp-servers)
@@ -197,8 +198,13 @@ the shared workflow storage.
 
 A clustered layer refuses in-memory stores at construction
 (`ZoryaClusterConfigError`), including the server's worker registry,
-version registry, scheduler storage and namespace registry. That catches a store you forgot to
-share.
+version registry, scheduler storage and namespace registry, and every
+agent-side store the server is given (registries, memory, approvals,
+instances, budget ledger, the turn gate's lease store, secrets, remote
+deployments, knowledge bases, evals, the workflow builder, channel state).
+That catches a store you forgot to share. It cannot see inside your
+`resolve` callback: pass the same shared `memory` and `approvals` to
+`resolveLocalAgent` that you pass to `ZoryaAgents`.
 
 ### Multiple instances behind a load balancer
 
@@ -246,14 +252,117 @@ share.
   `pollWorkflowStarts: false`, identifies as not claiming and gets no
   "work available" messages.
 
-- Agent threads: set a `turnGate` on `ZoryaAgents` (an `AgentTurnGate`
-  over `PostgresLeaseStore`) so two instances never run the same
-  conversation turn at once.
+- Agents: see [Agents on several instances](#agents-on-several-instances).
 - Configure the load balancer to send SSE through unbuffered, with an idle
   timeout above the stream heartbeat, and to allow WebSocket upgrades on
   `/ws/worker`.
 - Health-check every instance with `/api/ready` and take it out of the
   pool on 503 (see [probes](#health-and-readiness-probes)).
+
+### Agents on several instances
+
+Any instance can take any agent request: a thread's turns may alternate
+between instances, an approval requested through one can be decided
+through another, and a running turn can be cancelled through any of them.
+What makes that hold:
+
+```ts
+import {
+  PostgresAgentInstanceRegistry,
+  PostgresAgentRegistry,
+  PostgresLeaseStore,
+  PostgresMemoryStore,
+  PostgresPendingApprovalStore,
+  PostgresUsageLedger,
+} from "@promin/postgres";
+import { AgentTurnGate, resolveLocalAgent } from "@promin/agent";
+
+const memory = new PostgresMemoryStore({ db });
+const approvals = new PostgresPendingApprovalStore({ db });
+const agents = new ZoryaAgents({
+  registry: new PostgresAgentRegistry({ db }),
+  memory,
+  approvals,
+  instances: new PostgresAgentInstanceRegistry({ db }),
+  budgets: { ledger: new PostgresUsageLedger({ db }) },
+  turnGate: new AgentTurnGate({ leaseStore: new PostgresLeaseStore({ db }) }),
+  workerId: instanceId, // names this instance in 409 turn_in_progress
+  resolve: (recipe) => resolveLocalAgent(recipe, { runner, memory, approvals, llm, tools }),
+});
+```
+
+- **One turn per thread.** The turn gate's lease lives in Postgres and
+  expires on the database clock, so instance clocks never decide who owns
+  a thread. A second turn on a busy thread answers 409 `turn_in_progress`
+  from whichever instance receives it. The holder renews its lease every
+  third of the TTL; a turn that loses it (the instance was paused or cut
+  off from the database for most of a TTL) is cancelled and writes nothing
+  more, and the memory store refuses a transcript write carrying a lease
+  epoch older than one it has already seen.
+- **A dead instance's turns are finished by a peer.** `AgentTurnRecovery`
+  (on by default, one leader at a time) finds thread turns whose driver is
+  gone and carries each on under the same run, from its journal. It can
+  start once the dead instance's run lock and thread lease have run out:
+  with the defaults that is up to about 5 minutes after the crash, during
+  which the thread answers 409. To recover faster, shorten both, for
+  example `createWorkflowRunner({ storage, lock: { durationMs: 30_000,
+heartbeatIntervalMs: 10_000 } })` and `new AgentTurnGate({ leaseStore,
+defaultTtlMs: 30_000 })`. One-shot `invoke` / `stream` runs and
+  non-thread scheduled agent ticks are not recovered.
+- **Cancel reaches any instance.** An instance that is not running the
+  turn cancels its run in the shared storage; the instance running it
+  notices within `streaming.cancelWatchMs` (2 s) and stops the model call
+  and tools.
+- **Reattaching to a live stream needs the same instance.** A turn's event
+  frames are buffered in the process that runs it. `GET .../stream` through
+  another instance answers 404 `turn_stream_not_found`; clients then read
+  the thread's messages (the turn itself is unaffected and its answer
+  lands in the thread). Route `/api/agents/*/threads/*/stream` by thread id
+  if you need mid-turn reattach to always work.
+- **Folder scans.** With `scan` set on `ZoryaAgents`, `ZoryaSkills` or
+  `ZoryaFragments`, every instance scans once at start; afterwards one
+  leader at a time reconciles the folder into the shared registry, so
+  instances that briefly see different files (a rolling deploy with recipes
+  in the image, a network filesystem catching up) do not take turns
+  promoting their own view.
+
+#### Shared files
+
+Agents that read and write files (`createFilesystemTools`,
+`createShellTool`, `writeTool`) see only their own instance's disk unless
+every instance mounts the same directory at the same path. With one
+shared volume (NFS, EFS, CephFS; `ReadWriteMany` in Kubernetes) a file
+written through one instance is there for a turn that continues on
+another, which is also what makes a recovered turn safe: replay skips the
+tool calls the turn already journaled, so their files must still exist.
+
+What the shared directory does and does not give you:
+
+- `writeFile` and `writeTool` write a temporary file beside the target and
+  rename it into place, so another instance never reads a half-written
+  file. Publish files you copy into scanned folders the same way.
+- Nothing serializes two threads that edit the same file. `writeFile`
+  takes an `expectedSha256` (from `readFile({ withSha256: true })`) and
+  answers `CONFLICT:` when the file changed in between; use it, or give
+  each thread its own subdirectory.
+- Change notifications do not cross hosts on network filesystems. The scan
+  loops poll; `createFileToolRegistry` and `createFileModelCatalog` poll
+  as well as watch (`pollIntervalMs`, 5 s). A change is applied once two
+  consecutive reads agree, and `sync` removes an entry only after it has
+  been missing from three complete scans.
+- Give the shell tool an explicit `cwd` on the shared volume and keep
+  `TMPDIR` and `HOME` on local disk: a command's scratch files are not
+  expected on the next instance. A cancelled or aborted turn kills its
+  command's whole process group.
+- A stdio MCP server runs once per instance (and tenant); keep such
+  servers stateless or run them as one shared HTTP server.
+- Keep SQLite database files off a network filesystem. SQLite stores are
+  for processes on one host (they share the file through the host's
+  kernel); across hosts use Postgres.
+
+`packages/zorya/e2e/agent-replicas.e2e.ts` runs all of this with real
+processes: two replicas on one Postgres and one directory, requests
+alternating between them, and one replica killed mid-turn.
 
 ## Redis-backed parts and their limits
 
@@ -452,7 +561,9 @@ seconds. A second signal to the demo exits at once.
 
 Runs survive any shutdown, graceful or not: a run that was in flight is
 picked up by orphan recovery (after `orphanGraceMs`) on a surviving
-instance, or on this one after it restarts. Workers stopped with
+instance, or on this one after it restarts. Agent thread turns are
+recovered the same way by `AgentTurnRecovery` (see
+[Agents on several instances](#agents-on-several-instances)). Workers stopped with
 `worker.stop({ timeoutMs })` finish or release their runs the same way.
 
 ## Checklist
@@ -465,6 +576,11 @@ instance, or on this one after it restarts. Workers stopped with
 - `cluster` set on every workflows layer when there is more than one
   instance; sticky routing for `/ws/worker` if you use query handlers or
   agent streams.
+- Agents on several instances: every agent store on Postgres, `turnGate`
+  over `PostgresLeaseStore`, the same `memory` and `approvals` passed to
+  `resolveLocalAgent`, run-lock and lease TTLs chosen for how fast a dead
+  instance's turns must be taken over, and one shared directory mounted at
+  the same path if agents use file or shell tools.
 - `retention` set to how long ended runs must stay visible, so run history
   stays bounded.
 - Readiness probe on `/api/ready`; grace period above `shutdownTimeoutMs`.

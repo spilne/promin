@@ -36,6 +36,7 @@ import {
   type FactListParams,
   type ListThreadsParams,
   MemoryLimitError,
+  StaleTurnEpochError,
   type MemoryStore,
   type MessageRange,
   type NamespacePatch,
@@ -76,6 +77,8 @@ export class InMemoryMemoryStore implements MemoryStore {
   /** Idempotent appends per thread: idempotency key → the messages stored. */
   private readonly appendsByThread = new Map<string, Map<string, StoredMessage[]>>();
   private readonly lastActiveByThread = new Map<string, number>();
+  /** Highest turn-lease epoch that appended to each thread. */
+  private readonly turnEpochByThread = new Map<string, number>();
   private readonly namespaceEpisodes = new Map<string, EpisodicRecord[]>();
   private readonly resourceEpisodes = new Map<string, EpisodicRecord[]>();
   private readonly threadEpisodes = new Map<string, EpisodicRecord[]>();
@@ -139,12 +142,7 @@ export class InMemoryMemoryStore implements MemoryStore {
     if (!this.namespaces.has(namespaceId)) {
       await this.upsertNamespace(namespaceId, {});
     }
-    const f = newFact({ input, now: this.now() });
-    const list = this.namespaceFacts.get(namespaceId) ?? [];
-    this.retireSuperseded({ list, input, successor: f });
-    list.push(f);
-    this.namespaceFacts.set(namespaceId, list);
-    return f;
+    return this.appendFact({ facts: this.namespaceFacts, scope: namespaceId, input });
   }
 
   async listNamespaceFacts(namespaceId: string, params?: FactListParams): Promise<Fact[]> {
@@ -250,12 +248,7 @@ export class InMemoryMemoryStore implements MemoryStore {
     if (!this.resources.has(this.resourceK(key))) {
       await this.upsertResource(key, {});
     }
-    const f = newFact({ input, now: this.now() });
-    const list = this.resourceFacts.get(this.resourceK(key)) ?? [];
-    this.retireSuperseded({ list, input, successor: f });
-    list.push(f);
-    this.resourceFacts.set(this.resourceK(key), list);
-    return f;
+    return this.appendFact({ facts: this.resourceFacts, scope: this.resourceK(key), input });
   }
 
   async appendResourceRelation(
@@ -587,12 +580,7 @@ export class InMemoryMemoryStore implements MemoryStore {
     if (!this.threads.has(this.threadK(key))) {
       await this.createThread(key);
     }
-    const f = newFact({ input, now: this.now() });
-    const list = this.threadFacts.get(this.threadK(key)) ?? [];
-    this.retireSuperseded({ list, input, successor: f });
-    list.push(f);
-    this.threadFacts.set(this.threadK(key), list);
-    return f;
+    return this.appendFact({ facts: this.threadFacts, scope: this.threadK(key), input });
   }
 
   async importThreadFacts(key: ThreadKey, facts: ReadonlyArray<FactImport>): Promise<Fact[]> {
@@ -633,6 +621,18 @@ export class InMemoryMemoryStore implements MemoryStore {
     if (idempotencyKey !== undefined) {
       const done = this.appendsByThread.get(k)?.get(idempotencyKey);
       if (done) return done;
+    }
+    if (opts?.turnEpoch !== undefined) {
+      const currentEpoch = this.turnEpochByThread.get(k) ?? 0;
+      if (opts.turnEpoch < currentEpoch) {
+        throw new StaleTurnEpochError({
+          namespaceId: key.namespaceId,
+          threadId: key.threadId,
+          epoch: opts.turnEpoch,
+          currentEpoch,
+        });
+      }
+      this.turnEpochByThread.set(k, opts.turnEpoch);
     }
     const now = this.now();
     let seq = this.seqByThread.get(k) ?? 0;
@@ -705,6 +705,7 @@ export class InMemoryMemoryStore implements MemoryStore {
     this.threadFacts.delete(k);
     this.threadEpisodes.delete(k);
     this.messages.delete(k);
+    this.turnEpochByThread.delete(k);
     this.seqByThread.delete(k);
     this.appendsByThread.delete(k);
     this.lastActiveByThread.delete(k);
@@ -775,17 +776,22 @@ export class InMemoryMemoryStore implements MemoryStore {
     return row;
   }
 
-  /** Retire the current fact `input.supersedes` names in `list`, in place. */
-  private retireSuperseded(params: {
-    readonly list: Fact[];
+  /** Apply `newFact`'s decision to one scope's list. No await: the read and the writes are one step. */
+  private appendFact(params: {
+    readonly facts: Map<string, Fact[]>;
+    readonly scope: string;
     readonly input: FactInput;
-    readonly successor: Fact;
-  }): void {
-    const { list, input, successor } = params;
-    if (input.supersedes === undefined) return;
-    const at = list.findIndex((f) => f.id === input.supersedes && f.retiredAt === null);
-    if (at < 0) return;
-    list[at] = { ...list[at]!, retiredAt: successor.createdAt, supersededBy: successor.id };
+  }): Fact {
+    const list = params.facts.get(params.scope) ?? [];
+    const append = newFact({ input: params.input, now: this.now(), current: list });
+    for (const [at, f] of list.entries()) {
+      if (append.retire.includes(f.id)) {
+        list[at] = { ...f, retiredAt: append.retiredAt, supersededBy: append.fact.id };
+      }
+    }
+    if (append.insert) list.push(append.fact);
+    params.facts.set(params.scope, list);
+    return append.fact;
   }
 
   private queryEpisodes(

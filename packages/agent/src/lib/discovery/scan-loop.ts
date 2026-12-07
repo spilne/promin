@@ -27,6 +27,12 @@ export interface ScanLoopTick {
   readonly warnings: string[];
   /** Files that could not be read or imported; sync deletes were skipped. */
   readonly errors: string[];
+  /**
+   * Files whose content changed since the previous tick. They are applied
+   * once a tick reads the same bytes again; until then nothing of theirs is
+   * registered and sync deletes are skipped.
+   */
+  readonly pending?: string[];
   readonly durationMs: number;
 }
 
@@ -41,6 +47,12 @@ export interface ScanLoopConfig<TTick> {
   readonly onError?: (err: unknown) => void;
   /** Names the loop in the default error log. */
   readonly label?: string;
+  /**
+   * Asked before each timer tick; `false` skips it. Several processes
+   * scanning one folder into one registry pass a leader check here, so one
+   * of them reconciles at a time. A direct `tick()` always scans.
+   */
+  readonly shouldScan?: () => boolean | Promise<boolean>;
 }
 
 export function startScanLoop<TTick>(config: ScanLoopConfig<TTick>): ScanLoopHandle<TTick> {
@@ -60,15 +72,25 @@ export function startScanLoop<TTick>(config: ScanLoopConfig<TTick>): ScanLoopHan
     return p;
   }
 
+  const report = (err: unknown): void => {
+    try {
+      onError(err);
+    } catch {
+      // A throwing error hook must not turn into an unhandled rejection.
+    }
+  };
   const handle = clock.setInterval(() => {
     if (stopped) return;
-    tick().catch((err: unknown) => {
-      try {
-        onError(err);
-      } catch {
-        // A throwing error hook must not turn into an unhandled rejection.
-      }
-    });
+    const shouldScan = config.shouldScan;
+    if (!shouldScan) {
+      tick().catch(report);
+      return;
+    }
+    // A check that fails counts as "not now": the next tick asks again.
+    Promise.resolve()
+      .then(shouldScan)
+      .then((go) => (go && !stopped ? tick() : undefined))
+      .catch(report);
   }, config.intervalMs ?? 5_000);
   handle.unref?.();
 

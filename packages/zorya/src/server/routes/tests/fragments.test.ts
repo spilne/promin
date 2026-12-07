@@ -214,7 +214,8 @@ describe("fragments HTTP routes — _sources + scanner", () => {
       const registry = new InMemoryFragmentRegistry();
       const fragments = new ZoryaFragments({
         registry,
-        scan: { root, intervalMs: 60_000, sync: true },
+        // Remove on the first scan without the file (the default waits for three).
+        scan: { root, intervalMs: 60_000, sync: true, syncAfterMisses: 1 },
       });
       const server = new ZoryaServer({ insecure: true, workflows, fragments });
       await fragments.start();

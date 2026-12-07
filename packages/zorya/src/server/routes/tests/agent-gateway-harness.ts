@@ -74,9 +74,9 @@ export async function bootAgents(opts: HarnessOpts = {}) {
   const instances = new InMemoryAgentInstanceRegistry();
   const roles = new InMemoryRoleRegistry();
   const secrets = opts.secrets ? new InMemorySecretsStorage() : undefined;
-  const leaseStore = new InMemoryLeaseStore({ now: () => clock.currentTimeMs() });
+  const leaseStore = new InMemoryLeaseStore({ clock });
   const turnGate = opts.turnGate
-    ? new AgentTurnGate({ leaseStore, defaultTtlMs: 60_000 })
+    ? new AgentTurnGate({ leaseStore, defaultTtlMs: 60_000, clock })
     : undefined;
   await registry.register({
     id: "support",

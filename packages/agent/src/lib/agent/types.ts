@@ -31,6 +31,7 @@ import type {
 import type { ApprovalDecision } from "../tool.ts";
 import type { CompactThreadOptions, DistillThreadOptions } from "../memory/consolidator.ts";
 import type { EpisodicRecord } from "../memory/types.ts";
+import type { TurnFence } from "../lease/agent-turn-gate.ts";
 import type { RunSecurityContext } from "@promin/workflow";
 
 /** Streaming + resolved view of one agent run. */
@@ -172,6 +173,14 @@ export interface AgentInvokeOpts {
    * Ignored when `runId` is set. Omitted: every send is a new turn.
    */
   readonly turnKey?: string;
+  /**
+   * Thread turns only: the turn lease the caller holds the thread under
+   * (`AgentTurnGate.hold`). When its signal aborts — the lease was lost —
+   * the turn is cancelled and writes nothing more to the thread; its
+   * epoch, when present, rides on the turn's transcript writes so the
+   * memory store refuses them after a newer lease has written.
+   */
+  readonly fence?: TurnFence;
   /**
    * One-shot `invoke` / `stream` only: decides the turn's tool approvals
    * instead of suspending on them (e.g. refuse every approval-gated call
@@ -436,6 +445,13 @@ export interface AgentThread<Input = AgentInput, Output = unknown> {
     decision: ApprovalDecision,
     opts?: ApprovalResumeOpts,
   ): AgentRunOutput<Output>;
+  /**
+   * Carry on the turn `runId` of this thread after the process running it
+   * stopped: the turn continues from what it had recorded, under the same
+   * run id. Durable backends implement it; a host calls it from its
+   * recovery loop. Backends whose turns are not durable omit it.
+   */
+  recoverTurn?(runId: string, opts?: AgentInvokeOpts): Promise<AgentRunOutput<Output>>;
 
   /** Read the persisted message history (paginated). */
   messages(range?: MessageRange): Promise<Message[]>;

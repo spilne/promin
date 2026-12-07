@@ -92,9 +92,16 @@ unsafe outside local development. Set `ZORYA_API_KEY`,
 `ZORYA_WORKER_API_KEY`, both agent keys, and
 `PROMIN_SECRETS_PASSPHRASE` to secret-manager values before deployment.
 Terminate TLS at an ingress or service mesh, remove host-published agent ports
-when direct debugging is unnecessary, and replace the example SQLite stores
-with the deployment's durable/shared storage strategy where horizontal
-coordinator or agent replicas are required.
+when direct debugging is unnecessary.
+
+Each agent node here keeps its own SQLite file, so it runs as exactly one
+replica. To run several replicas of an agent node, give them one Postgres
+database for every agent store, a turn gate over `PostgresLeaseStore`, one
+shared directory if the agents use file or shell tools, and one service
+name the coordinator reaches them through (a second node registering the
+same agent from a different endpoint is refused). The stores, what each
+guarantees and the tuning are in
+[Agents on several instances](../../../packages/zorya/DEPLOYMENT.md#agents-on-several-instances).
 
 Stop the stack and remove its example data with:
 

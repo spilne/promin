@@ -1,6 +1,17 @@
 import { describe, it, expect, afterEach } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  writeFile,
+  rm,
+  stat,
+  symlink,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -91,6 +102,182 @@ describe("createWriteFileTool", () => {
     const root = "/tmp";
     const t = createWriteFileTool({ rootDir: root });
     expect(t.requireApproval).toBe(true);
+  });
+});
+
+// ---- writeFile: replacing a file other processes read ----
+
+const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+
+describe("createWriteFileTool — atomic replace", () => {
+  it("a reader that opened the file before the write keeps reading the old content", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const before = "old ".repeat(2_000);
+    await writeFile(join(root, "doc.txt"), before);
+    const reader = await open(join(root, "doc.txt"), "r");
+    try {
+      await createWriteFileTool({ rootDir: root }).execute({ path: "doc.txt", content: "new" });
+      // The old file was never truncated or rewritten: the name now points
+      // at a new file, and the open one still holds every old byte.
+      expect(await reader.readFile("utf8")).toBe(before);
+      expect(await readFile(join(root, "doc.txt"), "utf8")).toBe("new");
+    } finally {
+      await reader.close();
+    }
+  });
+
+  it("leaves no temp file behind after a write", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const t = createWriteFileTool({ rootDir: root });
+    await t.execute({ path: "a.txt", content: "one" });
+    await t.execute({ path: "a.txt", content: "two" });
+    await t.execute({ path: "sub/b.txt", content: "three" });
+    expect((await readdir(root)).sort()).toEqual(["a.txt", "sub"]);
+    expect(await readdir(join(root, "sub"))).toEqual(["b.txt"]);
+  });
+
+  it("removes its temp file when the write fails", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    // The target is a non-empty directory: nothing can be renamed over it.
+    await mkdir(join(root, "taken"));
+    await writeFile(join(root, "taken", "keep.txt"), "keep");
+    const t = createWriteFileTool({ rootDir: root });
+    await expect(t.execute({ path: "taken", content: "x" })).rejects.toThrow();
+    expect(await readdir(root)).toEqual(["taken"]);
+    expect(await readdir(join(root, "taken"))).toEqual(["keep.txt"]);
+  });
+
+  it("simultaneous writers leave exactly one writer's content", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const t = createWriteFileTool({ rootDir: root });
+    const contents = Array.from({ length: 12 }, (_, i) =>
+      String.fromCharCode(97 + i).repeat(i % 2 === 0 ? 200_000 : 7),
+    );
+    await Promise.all(contents.map((content) => t.execute({ path: "shared.txt", content })));
+    expect(contents).toContain(await readFile(join(root, "shared.txt"), "utf8"));
+    expect(await readdir(root)).toEqual(["shared.txt"]);
+  });
+
+  it("keeps the permissions of the file it replaces", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    await writeFile(join(root, "run.sh"), "#!/bin/sh\n");
+    await chmod(join(root, "run.sh"), 0o750);
+    await createWriteFileTool({ rootDir: root }).execute({
+      path: "run.sh",
+      content: "#!/bin/sh\necho hi\n",
+    });
+    expect((await stat(join(root, "run.sh"))).mode & 0o777).toBe(0o750);
+  });
+
+  it("writes to the real file behind an in-root symlink, and nowhere else", async () => {
+    const root = await tempDir();
+    const outside = await tempDir();
+    dirs.push(root, outside);
+    await writeFile(join(outside, "victim.txt"), "untouched");
+    await mkdir(join(root, "d"));
+    const t = createWriteFileTool({ rootDir: root });
+    // In-root link to an in-root file: the write goes to the real file.
+    await writeFile(join(root, "d", "real.txt"), "v1");
+    await symlink(join(root, "d", "real.txt"), join(root, "alias.txt"));
+    await t.execute({ path: "alias.txt", content: "v2" });
+    expect(await readFile(join(root, "d", "real.txt"), "utf8")).toBe("v2");
+    expect(await readFile(join(outside, "victim.txt"), "utf8")).toBe("untouched");
+  });
+});
+
+describe("createWriteFileTool — expectedSha256", () => {
+  it("returns the sha256 of what it wrote", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const result = await createWriteFileTool({ rootDir: root }).execute({
+      path: "out.txt",
+      content: "héllo",
+    });
+    expect(result).toContain("Wrote 5 chars to out.txt");
+    expect(result).toContain(`sha256: ${sha256("héllo")}`);
+  });
+
+  it("readFile returns the content's sha256 on request, and only then", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    await writeFile(join(root, "a.txt"), "hello world");
+    const read = createReadFileTool({ rootDir: root, maxReadBytes: 5 });
+    expect(await read.execute({ path: "a.txt" })).toBe(
+      "[truncated — file is 11 bytes, showing first 5]\nhello",
+    );
+    // The hash covers the whole file, also when the text is cut short.
+    expect(await read.execute({ path: "a.txt", withSha256: true })).toBe(
+      `[sha256: ${sha256("hello world")}]\n[truncated — file is 11 bytes, showing first 5]\nhello`,
+    );
+    const whole = createReadFileTool({ rootDir: root });
+    expect(await whole.execute({ path: "a.txt", withSha256: true })).toBe(
+      `[sha256: ${sha256("hello world")}]\nhello world`,
+    );
+  });
+
+  it("read, modify, conditional write: applies while the file is what was read", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    await writeFile(join(root, "notes.md"), "v1");
+    const read = createReadFileTool({ rootDir: root });
+    const write = createWriteFileTool({ rootDir: root });
+    const seen = await read.execute({ path: "notes.md", withSha256: true });
+    const hash = /^\[sha256: ([0-9a-f]{64})\]/.exec(seen)?.[1];
+    expect(hash).toBe(sha256("v1"));
+    const first = await write.execute({ path: "notes.md", content: "v2", expectedSha256: hash });
+    expect(first).toContain(`sha256: ${sha256("v2")}`);
+    expect(await readFile(join(root, "notes.md"), "utf8")).toBe("v2");
+    // Chained on the hash the write returned (upper case is accepted).
+    await write.execute({
+      path: "notes.md",
+      content: "v3",
+      expectedSha256: sha256("v2").toUpperCase(),
+    });
+    expect(await readFile(join(root, "notes.md"), "utf8")).toBe("v3");
+  });
+
+  it("refuses with a conflict when the file changed since it was read", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    await writeFile(join(root, "notes.md"), "v1");
+    const write = createWriteFileTool({ rootDir: root });
+    await writeFile(join(root, "notes.md"), "someone else's edit");
+    const result = await write.execute({
+      path: "notes.md",
+      content: "mine",
+      expectedSha256: sha256("v1"),
+    });
+    expect(result).toStartWith("CONFLICT:");
+    expect(result).toContain("notes.md");
+    expect(result).toContain(sha256("someone else's edit"));
+    expect(await readFile(join(root, "notes.md"), "utf8")).toBe("someone else's edit");
+    expect(await readdir(root)).toEqual(["notes.md"]);
+  });
+
+  it("refuses with a conflict when the file is gone, creating nothing", async () => {
+    const root = await tempDir();
+    dirs.push(root);
+    const result = await createWriteFileTool({ rootDir: root }).execute({
+      path: "gone/notes.md",
+      content: "mine",
+      expectedSha256: sha256("v1"),
+    });
+    expect(result).toStartWith("CONFLICT:");
+    expect(result).toContain("does not exist");
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("rejects a malformed expectedSha256 at the schema", () => {
+    const t = createWriteFileTool({ rootDir: "/tmp" });
+    expect(() => t.parameters.parse({ path: "a", content: "b", expectedSha256: "abc" })).toThrow();
+    expect(
+      t.parameters.parse({ path: "a", content: "b", expectedSha256: sha256("x") }),
+    ).toMatchObject({ path: "a" });
   });
 });
 

@@ -1,27 +1,49 @@
 // ---------------------------------------------------------------------------
 // `applyDiscovered` — reconcile what a folder scan found into a
-// `VersionedRegistry`, the same way for every kind:
+// `VersionedRegistry`, the same way for every kind. Several scanners (one
+// per replica) and operators write to the same registry, so every decision
+// is made on what the registry holds now and written compare-and-set:
 //
-//   - A file whose body matches the last version the scanner wrote (or the
-//     active version) is left alone: an unchanged file costs one read, no
-//     write — and never undoes an operator's promote.
-//   - A changed body is registered as a version with `source: "file"` (an
-//     earlier version with the same body is reused). It becomes active when
-//     the active version is the file's own (or there is none); when an
-//     operator made another version active, it waits as a draft.
+//   - A file whose text is the active version is left alone: an unchanged
+//     file costs one read, no write.
+//   - A file whose text is stored but not active is made active again when
+//     the active version is another file-written one — a scanner with an
+//     older view of the folder put its own text back. When an operator's
+//     version is active, or `canAutoPromote` refuses, it keeps waiting as a
+//     draft: no write, no warning, pass after pass.
+//   - New text is registered as a version with `source: "file"`. It becomes
+//     active when the active version is file-written (or there is none);
+//     when an operator's version is active, or `canAutoPromote` refuses, it
+//     waits as a draft and the pass says so once.
+//   - Every write names the active version the pass read (`expectedActive`).
+//     When someone else changed it in between, the entry is skipped with a
+//     warning and decided again on the next pass.
+//   - The id's kill switch is never written. An id an operator disabled
+//     stays disabled through every edit of its file.
 //   - Whether an entry is file-managed is stored, not tracked per process:
 //     its active version's `source` is `"file"` (`list({ source: "file" })`).
 //   - `sync` removes entries whose file is gone — but only versions the
 //     scanner wrote (`source: "file"`). Operator-authored versions are never
 //     deleted, and nothing is deleted at all when the scan could not read
 //     every file (`complete: false`): a file that failed to import is not a
-//     file that was removed.
+//     file that was removed. With `syncMisses`, an id is removed only after
+//     it was missing from several complete scans in a row, so one stale or
+//     half-replaced directory listing removes nothing. A disabled entry whose
+//     every version is file-written is kept: removing its last version would
+//     drop the kill switch, and the file coming back would re-enable it.
+//
+// A version an operator promoted and a version a scanner promoted look the
+// same in the registry. Rolling back to an earlier *file-written* version is
+// therefore undone by the next pass while the file still holds the newer
+// text; to pin a version, publish it as an operator version or guard the id
+// with `canAutoPromote`.
 // ---------------------------------------------------------------------------
 
-import { sameBody } from "../versioned-registry/store-helpers.ts";
+import { bodyOf, contentHash, prepareRegister } from "../versioned-registry/store-helpers.ts";
 import {
   isRegistryConflict,
   isRegistryInputError,
+  isRegistryNotFound,
   listAllVersioned,
   type RegisterVersionInput,
   type Versioned,
@@ -31,6 +53,22 @@ import {
 
 /** `source` of every version a scanner writes. */
 export const FILE_SOURCE = "file";
+
+/** Sync removals a scan loop makes by default only after this many misses in a row. */
+export const DEFAULT_SYNC_AFTER_MISSES = 3;
+
+/**
+ * State a scan loop keeps between passes so `sync` can tell a removed file
+ * from one stale directory listing. A plain object: create it once per loop
+ * (`{ counts: new Map(), threshold: 3 }`) and pass the same one to every
+ * pass.
+ */
+export interface SyncMissTracking {
+  /** Complete scans in a row each id has been missing from. Updated by `applyDiscovered`. */
+  readonly counts: Map<string, number>;
+  /** Complete scans in a row an id must be missing from before it is removed. */
+  readonly threshold: number;
+}
 
 export interface ApplyDiscoveredParams<TBody, TFilter, TInput> {
   readonly registry: VersionedRegistry<TBody, TFilter, TInput>;
@@ -42,18 +80,26 @@ export interface ApplyDiscoveredParams<TBody, TFilter, TInput> {
    * pass. Default `true`.
    */
   readonly complete?: boolean;
+  /**
+   * Miss counts kept across passes: `sync` then removes an id only once it
+   * was missing from `threshold` complete scans in a row. Omitted (a
+   * one-shot call): an id missing from this scan is removed at once.
+   */
+  readonly syncMisses?: SyncMissTracking;
   /** Only touch ids with this prefix. */
   readonly idPrefix?: string;
   /** Review state of versions this pass creates. Default `"trusted"`. */
   readonly trust?: VersionTrust;
   /** Called before a changed entry is registered (e.g. to warn about missing env). */
   readonly beforeRegister?: (input: RegisterVersionInput<TInput>) => void;
-  /** Called with the active entry when the scanned body is already stored. */
+  /** Called with the stored version that already holds the scanned body. */
   readonly onUnchanged?: (entry: Versioned<TBody>) => Promise<void>;
   /**
-   * Whether a changed file may make its new (never evaluated) version of
-   * `id` active, e.g. `false` while the id has a promotion gate. A refused
-   * version waits as a draft with a warning. Default: always.
+   * Whether the file's version of `id` may replace another file-written
+   * active version, e.g. `false` while the id has a promotion gate. A
+   * refused version waits as a draft (with a warning when it is first
+   * stored) and becomes active on the first pass that is allowed to.
+   * Default: always.
    */
   readonly canAutoPromote?: (params: { readonly id: string }) => boolean | Promise<boolean>;
 }
@@ -63,7 +109,7 @@ export interface ApplyDiscoveredResult {
   readonly upserted: string[];
   /** Ids that did not exist before this pass. */
   readonly added: string[];
-  /** Ids whose file changed this pass (a new file version was stored). */
+  /** Ids this pass wrote: a new file version was stored, or the file's version was made active. */
   readonly changed: string[];
   /** Ids removed by `sync`. */
   readonly deleted: string[];
@@ -75,7 +121,10 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
   params: ApplyDiscoveredParams<TBody, TFilter, TInput>,
 ): Promise<ApplyDiscoveredResult> {
   const { registry, idPrefix } = params;
+  const kindName = registry.kind.name;
   const inScope = (id: string): boolean => idPrefix === undefined || id.startsWith(idPrefix);
+  const mayPromote = async (id: string): Promise<boolean> =>
+    params.canAutoPromote === undefined || (await params.canAutoPromote({ id }));
   const upserted: string[] = [];
   const added: string[] = [];
   const changed: string[] = [];
@@ -84,35 +133,42 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
 
   for (const input of params.discovered) {
     if (!inScope(input.id)) continue;
+    upserted.push(input.id);
     const versions = await registry.versions({ id: input.id });
     const active = versions.find((v) => v.active) ?? null;
-    const lastFile = versions.findLast((v) => v.source === FILE_SOURCE) ?? null;
     try {
-      // Unchanged since the scanner last wrote it — or already what is
-      // active (an operator published the same text).
-      const unchanged = [lastFile, active].find(
-        (v) => v !== null && sameBody({ kind: registry.kind, entry: v, input }),
-      );
-      if (unchanged) {
-        upserted.push(input.id);
-        await params.onUnchanged?.(unchanged);
+      const stored = findStored({ registry, versions, active, input });
+      if (stored) {
+        // The text is stored but another file-written version is active: a
+        // scanner that read older text put its own version back. The folder
+        // holds this text now, so its version is the one to be active.
+        if (
+          !stored.active &&
+          active !== null &&
+          active.source === FILE_SOURCE &&
+          (await mayPromote(input.id))
+        ) {
+          await registry.promote({
+            id: input.id,
+            version: stored.version,
+            expectedActive: active.version,
+          });
+          changed.push(input.id);
+        }
+        await params.onUnchanged?.(stored);
         continue;
       }
       params.beforeRegister?.(input);
-      // A file edit replaces what a file published. An operator's choice of
-      // active version (one they authored or promoted) stays active; the
-      // file's new text waits as a draft.
+      // A file edit replaces what a file published. A version an operator
+      // authored stays active; the file's new text waits as a draft.
       const fileOwnsActive = active === null || active.source === FILE_SOURCE;
-      const gated =
-        active !== null &&
-        fileOwnsActive &&
-        params.canAutoPromote !== undefined &&
-        !(await params.canAutoPromote({ id: input.id }));
+      const gated = active !== null && fileOwnsActive && !(await mayPromote(input.id));
       const promote = fileOwnsActive && !gated;
       const written = await registry.register({
         ...input,
-        // Registry state is the scanner's to set, never the file's.
-        expectedActive: undefined,
+        // Registry state is the scanner's to set, never the file's. The
+        // write applies only while the active version is the one read above.
+        expectedActive: active?.version ?? null,
         enabled: undefined,
         source: FILE_SOURCE,
         trust: params.trust ?? "trusted",
@@ -120,41 +176,104 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
       });
       if (gated) {
         warnings.push(
-          `${registry.kind.name} "${input.id}": the file changed; ${written.version} waits as a ` +
-            `draft because a promotion gate guards "${input.id}" (${active!.version} stays active)`,
+          `${kindName} "${input.id}": the file changed; ${written.version} waits as a ` +
+            `draft because a promotion gate guards "${input.id}" (${active.version} stays active)`,
         );
-      } else if (!promote) {
+      } else if (!promote && active !== null) {
         warnings.push(
-          `${registry.kind.name} "${input.id}": the file changed; ${written.version} waits as a ` +
-            `draft because an operator made ${active!.version} active`,
+          `${kindName} "${input.id}": the file changed; ${written.version} waits as a ` +
+            `draft because an operator made ${active.version} active`,
         );
       }
     } catch (err) {
+      if (isRegistryConflict(err) && err.code === "active_mismatch") {
+        // Someone promoted, registered or removed a version between the
+        // read and the write. Nothing was written; the next pass decides
+        // again on what is active then.
+        warnings.push(
+          `${kindName} "${input.id}": the active version changed during the scan ` +
+            `(read ${String(err.version)}, found ${String(err.actual)}); skipped, decided again on the next scan`,
+        );
+        continue;
+      }
+      if (isRegistryNotFound(err)) {
+        warnings.push(
+          `${kindName} "${input.id}": ${err.message} (removed during the scan); skipped, decided again on the next scan`,
+        );
+        continue;
+      }
       // One bad file (a changed body under a pinned version, an invalid
       // version label) is reported; it does not stop the pass.
       if (!isRegistryConflict(err) && !isRegistryInputError(err)) throw err;
-      warnings.push(`${registry.kind.name} "${input.id}": ${err.message}`);
-      upserted.push(input.id);
+      warnings.push(`${kindName} "${input.id}": ${err.message}`);
       continue;
     }
-    upserted.push(input.id);
     changed.push(input.id);
     if (!active) added.push(input.id);
   }
 
-  if (params.sync && params.complete !== false) {
+  if (params.sync) {
     const discovered = new Set(params.discovered.map((d) => d.id));
-    for (const entry of await listAllVersioned({ registry })) {
-      if (!inScope(entry.id) || discovered.has(entry.id)) continue;
-      const fileVersions = (await registry.versions({ id: entry.id })).filter(
-        (v) => v.source === FILE_SOURCE,
-      );
-      for (const version of fileVersions) {
-        await registry.unregister({ id: entry.id, version: version.version });
+    const misses = params.syncMisses;
+    // An id the scan found is not missing, whatever else the scan could not read.
+    if (misses) for (const id of discovered) misses.counts.delete(id);
+    if (params.complete !== false) {
+      const missing = new Set<string>();
+      for (const entry of await listAllVersioned({ registry })) {
+        if (!inScope(entry.id) || discovered.has(entry.id)) continue;
+        const all = await registry.versions({ id: entry.id });
+        const fileVersions = all.filter((v) => v.source === FILE_SOURCE);
+        if (fileVersions.length === 0) continue;
+        // Removing a disabled id's last version would drop its kill switch:
+        // the file coming back would register it enabled.
+        if (!entry.enabled && fileVersions.length === all.length) continue;
+        missing.add(entry.id);
+        if (misses) {
+          const count = (misses.counts.get(entry.id) ?? 0) + 1;
+          if (count < misses.threshold) {
+            misses.counts.set(entry.id, count);
+            continue;
+          }
+        }
+        for (const version of fileVersions) {
+          await registry.unregister({ id: entry.id, version: version.version });
+        }
+        misses?.counts.delete(entry.id);
+        deleted.push(entry.id);
       }
-      if (fileVersions.length > 0) deleted.push(entry.id);
+      if (misses) {
+        for (const id of misses.counts.keys()) {
+          if (inScope(id) && !missing.has(id)) misses.counts.delete(id);
+        }
+      }
     }
   }
 
   return { upserted, added, changed, deleted, warnings };
+}
+
+/**
+ * The live version that already holds the scanned body, if any: the version
+ * the file pins when it pins one, else the active version, else the latest
+ * one with that body (the one `register` would reuse).
+ */
+function findStored<TBody, TFilter, TInput>(params: {
+  readonly registry: VersionedRegistry<TBody, TFilter, TInput>;
+  readonly versions: ReadonlyArray<Versioned<TBody>>;
+  readonly active: Versioned<TBody> | null;
+  readonly input: RegisterVersionInput<TInput>;
+}): Versioned<TBody> | undefined {
+  const { versions, active, input } = params;
+  const hash = prepareRegister({ kind: params.registry.kind, input }).hash;
+  const matching = versions.filter((v) => contentHash(bodyOf(v)) === hash);
+  const activeMatch = active !== null && matching.includes(active) ? active : undefined;
+  if (input.version === undefined) return activeMatch ?? matching.at(-1);
+  // A pinned label names its own version. Text that is already active, or
+  // what the scanner last wrote, under another label is not stored again.
+  const lastFile = versions.findLast((v) => v.source === FILE_SOURCE);
+  return (
+    matching.find((v) => v.version === input.version) ??
+    activeMatch ??
+    (lastFile !== undefined && matching.includes(lastFile) ? lastFile : undefined)
+  );
 }

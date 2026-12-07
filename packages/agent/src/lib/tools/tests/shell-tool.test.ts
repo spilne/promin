@@ -98,6 +98,44 @@ describe("createShellTool", () => {
     expect(alive(grandchild)).toBe(false);
   });
 
+  it("kills the whole process group when the turn is aborted", async () => {
+    const cwd = await workspace();
+    const shell = createShellTool({ cwd, allowedCommands: ["sh"], timeoutMs: 600_000 });
+    const turn = new AbortController();
+    const done = shell.execute(
+      { command: "sh", args: ["-c", "sleep 300 & echo $! > pid; wait"] },
+      { signal: turn.signal },
+    );
+    const pidFile = join(cwd, "pid");
+    for (
+      let i = 0;
+      i < 2_000 && !(existsSync(pidFile) && (await readFile(pidFile, "utf8")).endsWith("\n"));
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    turn.abort();
+    const out = await done;
+    expect(out).toStartWith("aborted; process group killed");
+    const grandchild = Number((await readFile(pidFile, "utf8")).trim());
+    expect(grandchild).toBeGreaterThan(0);
+    for (let i = 0; i < 200 && alive(grandchild); i++) await new Promise((r) => setTimeout(r, 5));
+    expect(alive(grandchild)).toBe(false);
+  });
+
+  it("does not start a program for a turn that is already aborted", async () => {
+    const cwd = await workspace();
+    const shell = createShellTool({ cwd, allowedCommands: ["sh"] });
+    const turn = new AbortController();
+    turn.abort();
+    const out = await shell.execute(
+      { command: "sh", args: ["-c", "echo ran > marker"] },
+      { signal: turn.signal },
+    );
+    expect(out).toStartWith("aborted before the program started");
+    expect(existsSync(join(cwd, "marker"))).toBe(false);
+  });
+
   it("caps output and stops a runaway producer", async () => {
     const shell = createShellTool({ allowedCommands: ["yes"], maxOutputBytes: 1_000 });
     const out = await shell.execute({ command: "yes", args: [] });
