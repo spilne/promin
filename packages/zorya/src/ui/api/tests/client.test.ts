@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { ApiError, api } from "../client.ts";
+import { ApiError, api, dispatchAgentStreamMessage } from "../client.ts";
 
 const realFetch = globalThis.fetch;
 const realStorage = (globalThis as { localStorage?: unknown }).localStorage;
@@ -13,7 +13,9 @@ const realLocation = (globalThis as { location?: unknown }).location;
 
 function stub(handler: (req: Request) => Response): Request[] {
   const seen: Request[] = [];
-  (globalThis as { localStorage?: unknown }).localStorage = { getItem: () => null };
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: () => null,
+  };
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(new URL(String(input), "http://ui.test"), init);
     seen.push(req);
@@ -49,6 +51,34 @@ describe("ApiError", () => {
     const err = new ApiError(502, "Bad Gateway");
     expect(err.code).toBeUndefined();
     expect(err.message).toBe("HTTP 502: Bad Gateway");
+  });
+});
+
+describe("dispatchAgentStreamMessage", () => {
+  it("passes frame sequences to deltas and recovery resets", () => {
+    const seen: Array<unknown> = [];
+    const handlers = {
+      onDelta: (delta: string, seq?: number) => seen.push(["delta", delta, seq]),
+      onReset: (info: { fromSeq: number }) => seen.push(["reset", info.fromSeq]),
+    };
+
+    dispatchAgentStreamMessage({
+      message: {
+        event: "message",
+        id: "turn-1:7",
+        data: '{"delta":"partial"}',
+      },
+      handlers,
+    });
+    dispatchAgentStreamMessage({
+      message: { event: "reset", id: "turn-1:8", data: '{"fromSeq":7}' },
+      handlers,
+    });
+
+    expect(seen).toEqual([
+      ["delta", "partial", 7],
+      ["reset", 7],
+    ]);
   });
 });
 

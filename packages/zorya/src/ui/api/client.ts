@@ -192,7 +192,10 @@ function versionedWrite<T>(params: {
 }): Promise<T> {
   return req<T>(params.path, {
     method: params.method,
-    headers: { "content-type": "application/json", ...ifMatch(params.expectedVersion) },
+    headers: {
+      "content-type": "application/json",
+      ...ifMatch(params.expectedVersion),
+    },
     ...(params.body !== undefined && { body: JSON.stringify(params.body) }),
   });
 }
@@ -210,7 +213,10 @@ export interface VersionedEditOptions {
 export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(authHeader());
   new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
-  const res = await fetchWithRetry({ url: `${BASE}${path}`, init: { ...init, headers } });
+  const res = await fetchWithRetry({
+    url: `${BASE}${path}`,
+    init: { ...init, headers },
+  });
   if (!res.ok) throw new ApiError(res.status, await res.text());
   if (res.status === 204) return undefined as T;
   const text = await res.text();
@@ -382,7 +388,9 @@ export const api = {
     return req(`/api/runs/${encodeURIComponent(id)}/journal/${encodeURIComponent(stepName)}`);
   },
   markRunSuccess(id: string): Promise<RunActionResponse> {
-    return req(`/api/runs/${encodeURIComponent(id)}/mark-success`, { method: "POST" });
+    return req(`/api/runs/${encodeURIComponent(id)}/mark-success`, {
+      method: "POST",
+    });
   },
   markRunFailed(id: string, reason?: string): Promise<RunActionResponse> {
     return req(`/api/runs/${encodeURIComponent(id)}/mark-failed`, {
@@ -480,7 +488,11 @@ export const api = {
     return req(`/api/runs/${encodeURIComponent(workflowId)}/signal`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ signalName, payload, ifAbsent: true } satisfies SignalRequest),
+      body: JSON.stringify({
+        signalName,
+        payload,
+        ifAbsent: true,
+      } satisfies SignalRequest),
     });
   },
   /**
@@ -577,11 +589,15 @@ export const api = {
     });
   },
   deleteSchedule(id: string): Promise<void> {
-    return req<void>(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return req<void>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   },
   /** Fire one tick now (202): names the tick and the run it started. */
   emitSchedule(id: string): Promise<ScheduleEmitResponse> {
-    return req(`/api/schedules/${encodeURIComponent(id)}/emit`, { method: "POST" });
+    return req(`/api/schedules/${encodeURIComponent(id)}/emit`, {
+      method: "POST",
+    });
   },
   getSchedule(id: string): Promise<ScheduleDto> {
     return req(`/api/schedules/${encodeURIComponent(id)}`);
@@ -614,7 +630,12 @@ export const api = {
    * `total` counts every matching agent; page with `limit` / `offset`.
    */
   listAgents(
-    opts: { capability?: string; tag?: string; limit?: number; offset?: number } = {},
+    opts: {
+      capability?: string;
+      tag?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
   ): Promise<AgentsListResponse> {
     const qs = new URLSearchParams();
     if (opts.capability) qs.set("capability", opts.capability);
@@ -660,7 +681,9 @@ export const api = {
   },
   deleteAgent(id: string, version?: string): Promise<void> {
     const qp = version ? `?version=${encodeURIComponent(version)}` : "";
-    return req<void>(`/api/agents/${encodeURIComponent(id)}${qp}`, { method: "DELETE" });
+    return req<void>(`/api/agents/${encodeURIComponent(id)}${qp}`, {
+      method: "DELETE",
+    });
   },
   listAgentVersions(id: string): Promise<AgentVersionsResponse> {
     return req<AgentVersionsResponse>(`/api/agents/${encodeURIComponent(id)}/versions`);
@@ -668,7 +691,11 @@ export const api = {
   /** Make `version` the active one (publish a draft, or roll back). */
   promoteAgent(
     id: string,
-    body: { version: string; expectedVersion?: string; overrideEvalGate?: boolean },
+    body: {
+      version: string;
+      expectedVersion?: string;
+      overrideEvalGate?: boolean;
+    },
   ): Promise<RegisteredAgent> {
     return versionedWrite<RegisteredAgent>({
       method: "POST",
@@ -677,7 +704,9 @@ export const api = {
         version: body.version,
         ...(body.overrideEvalGate === true && { overrideEvalGate: true }),
       },
-      ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
+      ...(body.expectedVersion !== undefined && {
+        expectedVersion: body.expectedVersion,
+      }),
     });
   },
   cloneAgent(
@@ -717,7 +746,9 @@ export const api = {
     });
   },
   deleteDraft(id: string): Promise<void> {
-    return req<void>(`/api/agents/_draft/${encodeURIComponent(id)}`, { method: "DELETE" });
+    return req<void>(`/api/agents/_draft/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   },
   listCatalogTools(): Promise<ToolCatalogDto> {
     return req<ToolCatalogDto>(`/api/agents/_catalog/tools`);
@@ -802,12 +833,16 @@ export const api = {
       method: "POST",
       path: `/api/skills/${encodeURIComponent(id)}/promote`,
       body: { version: body.version },
-      ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
+      ...(body.expectedVersion !== undefined && {
+        expectedVersion: body.expectedVersion,
+      }),
     });
   },
   deleteSkill(id: string, version?: string): Promise<void> {
     const qp = version ? `?version=${encodeURIComponent(version)}` : "";
-    return req<void>(`/api/skills/${encodeURIComponent(id)}${qp}`, { method: "DELETE" });
+    return req<void>(`/api/skills/${encodeURIComponent(id)}${qp}`, {
+      method: "DELETE",
+    });
   },
   listCatalogSkills(): Promise<SkillsCatalogResponse> {
     return req<SkillsCatalogResponse>(`/api/agents/_catalog/skills`);
@@ -857,12 +892,16 @@ export const api = {
       method: "POST",
       path: `/api/fragments/${encodeURIComponent(id)}/promote`,
       body: { version: body.version },
-      ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
+      ...(body.expectedVersion !== undefined && {
+        expectedVersion: body.expectedVersion,
+      }),
     });
   },
   deleteFragment(id: string, version?: string): Promise<void> {
     const qp = version ? `?version=${encodeURIComponent(version)}` : "";
-    return req<void>(`/api/fragments/${encodeURIComponent(id)}${qp}`, { method: "DELETE" });
+    return req<void>(`/api/fragments/${encodeURIComponent(id)}${qp}`, {
+      method: "DELETE",
+    });
   },
   listFragmentSources(): Promise<FragmentSourcesResponse> {
     return req<FragmentSourcesResponse>(`/api/fragments/_sources`);
@@ -902,7 +941,9 @@ export const api = {
   },
   deleteKnowledgeBase(params: { namespaceId: string; id: string; force?: boolean }): Promise<void> {
     const force = params.force ? "&force=true" : "";
-    return req<void>(`${kbPath(params)}?${kbScope(params)}${force}`, { method: "DELETE" });
+    return req<void>(`${kbPath(params)}?${kbScope(params)}${force}`, {
+      method: "DELETE",
+    });
   },
   listKnowledgeSources(params: {
     namespaceId: string;
@@ -1085,17 +1126,25 @@ export const api = {
       method: "POST",
       path: `/api/roles/${encodeURIComponent(id)}/promote`,
       body: { version: body.version },
-      ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
+      ...(body.expectedVersion !== undefined && {
+        expectedVersion: body.expectedVersion,
+      }),
     });
   },
   deleteRole(id: string, version?: string): Promise<void> {
     const qp = version ? `?version=${encodeURIComponent(version)}` : "";
-    return req<void>(`/api/roles/${encodeURIComponent(id)}${qp}`, { method: "DELETE" });
+    return req<void>(`/api/roles/${encodeURIComponent(id)}${qp}`, {
+      method: "DELETE",
+    });
   },
   /** Lift an agent's inline role into the registry and rebind it to a ref. */
   extractRole(
     agentId: string,
-    body: { roleId: string; roleVersion?: string; metadata?: RegisteredRole["metadata"] },
+    body: {
+      roleId: string;
+      roleVersion?: string;
+      metadata?: RegisteredRole["metadata"];
+    },
   ): Promise<{ role: RegisteredRole; agent: RegisteredAgent }> {
     return req(`/api/agents/${encodeURIComponent(agentId)}/extract-role`, {
       method: "POST",
@@ -1116,7 +1165,9 @@ export const api = {
       method: "POST",
       path: `/api/dags/${encodeURIComponent(id)}/promote`,
       body: { version: body.version },
-      ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
+      ...(body.expectedVersion !== undefined && {
+        expectedVersion: body.expectedVersion,
+      }),
     });
   },
   /** Flip a DAG's kill switch. */
@@ -1125,7 +1176,9 @@ export const api = {
       method: "PATCH",
       path: `/api/dags/${encodeURIComponent(id)}`,
       body: { enabled: body.enabled },
-      ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
+      ...(body.expectedVersion !== undefined && {
+        expectedVersion: body.expectedVersion,
+      }),
     });
   },
   getDag(id: string, version?: string): Promise<DagDto> {
@@ -1169,7 +1222,9 @@ export const api = {
       method: "POST",
       path: `/api/evals/suites/${encodeURIComponent(params.id)}/promote`,
       body: { version: params.version },
-      ...(params.expectedVersion !== undefined && { expectedVersion: params.expectedVersion }),
+      ...(params.expectedVersion !== undefined && {
+        expectedVersion: params.expectedVersion,
+      }),
     });
   },
   startEvalRun(body: {
@@ -1263,7 +1318,12 @@ export const api = {
     params: { namespaceId: string; resourceId?: string },
   ): Promise<{
     total: number;
-    trend: Array<{ day: string; positive: number; negative: number; negativeRate: number }>;
+    trend: Array<{
+      day: string;
+      positive: number;
+      negative: number;
+      negativeRate: number;
+    }>;
     alert: { kind: string } | null;
   }> {
     const qp = new URLSearchParams({ namespaceId: params.namespaceId });
@@ -1307,7 +1367,12 @@ export const api = {
   },
   listAgentThreads(
     id: string,
-    params: { namespaceId: string; resourceId?: string; limit?: number; q?: string },
+    params: {
+      namespaceId: string;
+      resourceId?: string;
+      limit?: number;
+      q?: string;
+    },
   ): Promise<AgentThreadsResponse> {
     const qp = new URLSearchParams({ namespaceId: params.namespaceId });
     if (params.resourceId) qp.set("resourceId", params.resourceId);
@@ -1319,7 +1384,11 @@ export const api = {
     id: string,
     threadId: string,
     body: { namespaceId: string; resourceId?: string; title: string | null },
-  ): Promise<{ threadId: string; title: string | null; metadata: Record<string, unknown> }> {
+  ): Promise<{
+    threadId: string;
+    title: string | null;
+    metadata: Record<string, unknown>;
+  }> {
     return req(`/api/agents/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -1329,7 +1398,11 @@ export const api = {
   archiveAgentThread(
     id: string,
     threadId: string,
-    body: { namespaceId: string; resourceId?: string; archivedAt: number | null },
+    body: {
+      namespaceId: string;
+      resourceId?: string;
+      archivedAt: number | null;
+    },
   ): Promise<{ threadId: string; archivedAt: number | null }> {
     return req(
       `/api/agents/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}/archive`,
@@ -1583,7 +1656,13 @@ export interface TraceUsageDto {
   cacheWriteTokens?: number;
 }
 export type TurnSpanDto =
-  | { kind: "think"; step: number; startedAt: number; durationMs: number; usage?: TraceUsageDto }
+  | {
+      kind: "think";
+      step: number;
+      startedAt: number;
+      durationMs: number;
+      usage?: TraceUsageDto;
+    }
   | {
       kind: "tool";
       step: number;
@@ -1623,7 +1702,12 @@ export interface TurnTimingDto {
   spans: TurnSpanDto[];
 }
 export type TraceChildDto =
-  | { kind: "user"; seq: number; content: string; metadata?: Record<string, unknown> }
+  | {
+      kind: "user";
+      seq: number;
+      content: string;
+      metadata?: Record<string, unknown>;
+    }
   | {
       kind: "assistant";
       seq: number;
@@ -1784,7 +1868,9 @@ export interface AgentStreamHandlers {
     /** The turn's id: event ids are `<turnId>:<seq>`. */
     turnId?: string;
   }) => void;
-  onDelta: (delta: string) => void;
+  onDelta: (delta: string, seq?: number) => void;
+  /** Recovery restarted an unfinished model call; discard deltas from this sequence. */
+  onReset?: (info: { fromSeq: number }) => void;
   /** Workflow suspended on an approval gate — banner should render. */
   onApprovalRequested?: (info: { toolCallId: string; toolName: string; input?: unknown }) => void;
   /** Convenience: equivalent to `onSuspended` but typed for the resume side. */
@@ -1843,8 +1929,15 @@ export function dispatchAgentStreamMessage(params: {
     handlers.onSuspended?.(
       payload as Parameters<NonNullable<AgentStreamHandlers["onSuspended"]>>[0],
     );
+  } else if (event === "reset" && typeof payload?.fromSeq === "number") {
+    handlers.onReset?.({ fromSeq: payload.fromSeq });
   } else if (typeof payload?.delta === "string") {
-    handlers.onDelta(payload.delta);
+    const rawSeq = message.id?.slice((message.id.lastIndexOf(":") ?? -1) + 1);
+    const seq = rawSeq === undefined ? undefined : Number(rawSeq);
+    handlers.onDelta(
+      payload.delta,
+      seq !== undefined && Number.isSafeInteger(seq) && seq >= 0 ? seq : undefined,
+    );
   }
 }
 

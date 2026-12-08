@@ -42,6 +42,7 @@ import {
   type WorkflowStorage,
 } from "@promin/workflow";
 import type { Principal, ZoryaSecurity } from "../../security/index.ts";
+import type { TurnStreamHub, TurnStreamOwner } from "../../routes/agents/agent-sse.ts";
 import { leaderElectionFor, type ZoryaCluster } from "../workflows/cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, type OrphanRef } from "../workflows/run-maintenance.ts";
 import type { ZoryaAgents } from "./zorya-agents.ts";
@@ -99,6 +100,8 @@ export interface AgentTurnRecoveryConfig extends AgentTurnRecoveryOptions {
   readonly security?: ZoryaSecurity;
   /** Time source. Default: `SystemWallClock`. */
   readonly clock?: WallClock;
+  /** Durable turn stream hub used to publish a recovered turn's output. */
+  readonly turnStreams?: TurnStreamHub;
   /** A failed sweep or turn lands here. Default: `console.error`. */
   readonly onError?: (message: string, error: unknown) => void;
 }
@@ -107,6 +110,7 @@ export class AgentTurnRecovery {
   private readonly agents: ZoryaAgents;
   private readonly storage: WorkflowStorage;
   private readonly security: ZoryaSecurity | undefined;
+  private readonly turnStreams: TurnStreamHub | undefined;
   private readonly clock: WallClock;
   private readonly graceMs: number;
   private readonly concurrency: number;
@@ -120,6 +124,7 @@ export class AgentTurnRecovery {
     this.agents = config.agents;
     this.storage = config.storage;
     this.security = config.security;
+    this.turnStreams = config.turnStreams;
     this.clock = config.clock ?? SystemWallClock;
     this.graceMs = config.graceMs ?? DEFAULT_TURN_RECOVERY_GRACE_MS;
     this.concurrency = Math.max(1, config.concurrency ?? DEFAULT_TURN_RECOVERY_CONCURRENCY);
@@ -158,7 +163,10 @@ export class AgentTurnRecovery {
    * found has been handed on; the turns run in the background. Skipped
    * when another instance holds the recovery leadership.
    */
-  async sweep(): Promise<{ readonly found: number; readonly skipped?: "not_leader" }> {
+  async sweep(): Promise<{
+    readonly found: number;
+    readonly skipped?: "not_leader";
+  }> {
     if (!(await this.loop.acquire())) return { found: 0, skipped: "not_leader" };
     return { found: await this.sweepAsLeader() };
   }
@@ -221,20 +229,34 @@ export class AgentTurnRecovery {
     if (!state || isTerminalWorkflowStatus(state.status)) return { outcome: "recovered" };
     const namespaceId = state.namespace;
     if (namespaceId === undefined) {
-      return this.cancel({ state, reason: "the turn's run names no namespace" });
+      return this.cancel({
+        state,
+        reason: "the turn's run names no namespace",
+      });
     }
     const recipe = await this.agents.registry.get({ id: turn.agentId });
-    if (!recipe) return this.cancel({ state, reason: `agent "${turn.agentId}" no longer exists` });
+    if (!recipe)
+      return this.cancel({
+        state,
+        reason: `agent "${turn.agentId}" no longer exists`,
+      });
     if (recipe.enabled === false) return { outcome: "agent_disabled" };
 
     let principal: Principal | undefined;
     if (this.security) {
       // A secured server runs nothing without an identity it can resolve now.
       const starter = state.securityContext;
-      if (!starter) return this.cancel({ state, reason: "the turn has no starter identity" });
+      if (!starter)
+        return this.cancel({
+          state,
+          reason: "the turn has no starter identity",
+        });
       principal = await this.security.resolvePrincipal(starter.effective ?? starter.actor);
       if (!principal) {
-        return this.cancel({ state, reason: "the turn's starter can no longer be resolved" });
+        return this.cancel({
+          state,
+          reason: "the turn's starter can no longer be resolved",
+        });
       }
     }
 
@@ -260,10 +282,15 @@ export class AgentTurnRecovery {
         namespaceId,
         ...(resourceId !== undefined && { resourceId }),
         ...(principal !== undefined && { principal }),
-        ...(state.securityContext !== undefined && { securityContext: state.securityContext }),
+        ...(state.securityContext !== undefined && {
+          securityContext: state.securityContext,
+        }),
       });
       if (!(resolved instanceof LocalAgent)) {
-        return this.cancel({ state, reason: `agent "${turn.agentId}" no longer runs locally` });
+        return this.cancel({
+          state,
+          reason: `agent "${turn.agentId}" no longer runs locally`,
+        });
       }
       const agent = resolved.withScope({
         namespaceId,
@@ -274,19 +301,54 @@ export class AgentTurnRecovery {
       try {
         thread = await agent.thread(turn.threadId, {
           createIfMissing: false,
-          ...(state.securityContext !== undefined && { securityContext: state.securityContext }),
+          ...(state.securityContext !== undefined && {
+            securityContext: state.securityContext,
+          }),
         });
       } catch (error) {
         if (error instanceof ThreadNotFoundError) {
-          return this.cancel({ state, reason: "the turn's thread no longer exists" });
+          return this.cancel({
+            state,
+            reason: "the turn's thread no longer exists",
+          });
         }
         throw error;
       }
       if (!thread.recoverTurn) {
-        return this.cancel({ state, reason: "the agent's threads cannot continue a turn" });
+        return this.cancel({
+          state,
+          reason: "the agent's threads cannot continue a turn",
+        });
       }
       try {
-        await thread.recoverTurn(run.workflowId, held ? { fence: held.fence } : undefined);
+        const out = await thread.recoverTurn(
+          run.workflowId,
+          held ? { fence: held.fence } : undefined,
+        );
+        if (this.turnStreams?.persistenceEnabled) {
+          const owner: TurnStreamOwner | undefined =
+            turn.resourceId === undefined
+              ? undefined
+              : {
+                  agentId: turn.agentId,
+                  namespaceId,
+                  resourceId: turn.resourceId,
+                  threadId: turn.threadId,
+                };
+          const stream = this.turnStreams.start({
+            id: run.workflowId,
+            runId: run.workflowId,
+            ...(owner !== undefined && { owner }),
+            out,
+            meta: { threadId: turn.threadId, turnId: run.workflowId },
+            announce: false,
+            recovery: true,
+          });
+          await stream.settled;
+          await out.text;
+        } else {
+          await out.text;
+        }
       } catch (error) {
         if (error instanceof ThreadTurnNotFoundError) {
           return this.cancel({ state, reason: error.message });
@@ -313,7 +375,10 @@ export class AgentTurnRecovery {
     readonly state: WorkflowState;
     readonly reason: string;
   }): Promise<{ outcome: TurnRecoveryOutcome; reason: string }> {
-    await this.storage.cancelWorkflow({ workflowId: params.state.workflowId, cascade: true });
+    await this.storage.cancelWorkflow({
+      workflowId: params.state.workflowId,
+      cascade: true,
+    });
     return { outcome: "cancelled", reason: params.reason };
   }
 }

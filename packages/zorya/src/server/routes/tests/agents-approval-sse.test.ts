@@ -12,6 +12,7 @@ import { principalRef, type Principal, type ZoryaSecurity } from "../../security
 import { bootAgents, jsonOf, localBackend, req } from "./agent-gateway-harness.ts";
 
 interface SseFrame {
+  readonly id: string | null;
   readonly event: string | null;
   readonly data: unknown;
 }
@@ -22,13 +23,15 @@ async function readSse(res: Response): Promise<SseFrame[]> {
     .split("\n\n")
     .filter((chunk) => chunk.trim() !== "")
     .map((chunk) => {
+      let id: string | null = null;
       let event: string | null = null;
       let data = "";
       for (const line of chunk.split("\n")) {
-        if (line.startsWith("event: ")) event = line.slice(7);
+        if (line.startsWith("id: ")) id = line.slice(4);
+        else if (line.startsWith("event: ")) event = line.slice(7);
         else if (line.startsWith("data: ")) data += line.slice(6);
       }
-      return { event, data: JSON.parse(data) as unknown };
+      return { id, event, data: JSON.parse(data) as unknown };
     });
 }
 
@@ -140,6 +143,7 @@ describe("agent SSE — approval resume", () => {
     const { server, registry, approvals } = await bootAgents({
       llm,
       tools: { deploy },
+      streaming: { persist: true },
       security: enterpriseApprovalSecurity(),
       authorizeScope: ({ req, scope: checkedScope }) => {
         authorizedScopes.push({ actor: req.headers.get("x-actor"), scope: checkedScope });
@@ -203,16 +207,16 @@ describe("agent SSE — approval resume", () => {
       },
     });
 
-    const first = await readSse(
-      await server.handle(
-        req(
-          "POST",
-          "/api/agents/deployer/threads/t1/stream",
-          { task: "ship it", ...scope },
-          { "x-actor": "requester-sa" },
-        ),
+    const firstResponse = await server.handle(
+      req(
+        "POST",
+        "/api/agents/deployer/threads/t1/stream",
+        { task: "ship it", ...scope },
+        { "x-actor": "requester-sa" },
       ),
     );
+    const firstTurnId = firstResponse.headers.get("x-turn-id")!;
+    const first = await readSse(firstResponse);
     const firstEvents = first.map((f) => f.event);
     expect(first.find((f) => f.event === "approval-requested")?.data).toEqual({
       toolCallId: "call-1",
@@ -262,20 +266,24 @@ describe("agent SSE — approval resume", () => {
     }
     expect(deployed).toBe(0);
 
-    const resumed = await readSse(
-      await server.handle(
-        req(
-          "POST",
-          "/api/agents/deployer/threads/t1/approve",
-          {
-            toolCallId: "call-1",
-            approved: true,
-            ...scope,
-          },
-          { "x-actor": "human-approver" },
-        ),
+    const resumedResponse = await server.handle(
+      req(
+        "POST",
+        "/api/agents/deployer/threads/t1/approve",
+        {
+          toolCallId: "call-1",
+          approved: true,
+          ...scope,
+        },
+        { "x-actor": "human-approver" },
       ),
     );
+    const resumedTurnId = resumedResponse.headers.get("x-turn-id")!;
+    const resumed = await readSse(resumedResponse);
+    const firstSeqs = first.map((frame) => Number(frame.id?.split(":").at(-1)));
+    const resumedSeqs = resumed.map((frame) => Number(frame.id?.split(":").at(-1)));
+    expect(resumedTurnId).toBe(firstTurnId);
+    expect(Math.min(...resumedSeqs)).toBeGreaterThan(Math.max(...firstSeqs));
     const resumedEvents = resumed.map((f) => f.event);
     expect(resumedEvents).not.toContain("approval-requested");
     expect(resumedEvents).not.toContain("suspended");
@@ -447,7 +455,9 @@ describe("agent SSE — approval resume", () => {
       ),
     );
 
-    expect(resumed).toContainEqual({ event: "error", data: { error: "approval_changed" } });
+    expect(resumed).toContainEqual(
+      expect.objectContaining({ event: "error", data: { error: "approval_changed" } }),
+    );
     expect(resumed.map((frame) => frame.event)).not.toContain("finish");
     expect(deployed).toBe(0);
   });

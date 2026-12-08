@@ -510,14 +510,23 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   It works through any replica: one that is not running the turn cancels
   its run in the shared storage, and the replica running it stops within
   `streaming.cancelWatchMs` (2 s).
-  Streams are kept in the serving process: for 5 minutes after the turn
-  ends, up to 4 MiB of frames per turn and 64 MiB across kept turns (the
-  oldest finished turns go first; an older event id answers
-  `replay_unavailable`, a client that falls behind the buffer
-  `slow_consumer`), and responses are written only as fast as the client
-  reads. Tune with `ZoryaAgents({ streaming })`. A
-  reattach that reaches another replica, or comes after a restart, answers
-  404 `turn_stream_not_found`; read the thread's messages instead.
+  On a clustered server the frames are also persisted in the workflow
+  stream store, so reattach, same-`turnKey` retry and approval resume work
+  through any replica and after a restart. A recovered model call emits a
+  `reset` frame telling the client which partial deltas to discard before
+  its replacement text. Persistence batches at most every 250 ms (up to
+  four inserts/s per active streaming turn) and stops retaining deltas past
+  4 MiB while still retaining terminal frames. The first delta of each
+  model step is checkpointed immediately so an acknowledged partial can
+  always be reset after a crash. Tune it with
+  `ZoryaAgents({ streaming: { persist: { flushMs, flushBytes, maxBytes } } })`.
+  Set `persist: false` for the old process-local behaviour; then route the
+  stream endpoints by thread id if cross-replica reattach is required.
+  The local fast path still keeps frames for 5 minutes after the turn ends,
+  up to 4 MiB per turn and 64 MiB across kept turns (the oldest finished
+  turns go first; an unavailable cursor answers `replay_unavailable`, a
+  local client behind the buffer `slow_consumer`). A single instance may
+  set `persist: true` to make reattach survive its own restart.
 - **Input caps.** A `task` longer than 100,000 characters answers 413
   `task_too_large`; a thread title longer than 200 characters 400
   `title_too_long`.
@@ -663,7 +672,12 @@ and the same registry to `resolveLocalAgent({ retrievers })` in `resolve`.
 
 ```ts
 const retrievers = new InMemoryRetrieverRegistry([
-  { id: "docs", retriever: docsRetriever, description: "Product docs", tags: ["public"] },
+  {
+    id: "docs",
+    retriever: docsRetriever,
+    description: "Product docs",
+    tags: ["public"],
+  },
 ]);
 const agents = new ZoryaAgents({
   registry,
@@ -758,7 +772,14 @@ const knowledgeBases = new ZoryaKnowledgeBases({
   store: SqliteKnowledgeBaseStore.make({ db }), // or PostgresKnowledgeBaseStore
   embeddings, // optional: cosine ranking instead of keyword overlap
   sourceAdapters: [createUrlKnowledgeSourceAdapter()],
-  seed: [{ namespaceId: "acme", id: "handbook", description: "Org handbook", documents }],
+  seed: [
+    {
+      namespaceId: "acme",
+      id: "handbook",
+      description: "Org handbook",
+      documents,
+    },
+  ],
 });
 const retrievers = knowledgeBases.registry;
 const agents = new ZoryaAgents({
@@ -773,7 +794,9 @@ const agents = new ZoryaAgents({
       tools,
       approvals,
       retrievers,
-      ...(scope?.namespaceId !== undefined && { namespaceId: scope.namespaceId }),
+      ...(scope?.namespaceId !== undefined && {
+        namespaceId: scope.namespaceId,
+      }),
     }),
 });
 const server = new ZoryaServer({ workflows, agents, knowledgeBases, apiKeys });

@@ -62,7 +62,10 @@ function heldLlm() {
         if (signal?.aborted) stop();
         else signal?.addEventListener("abort", stop, { once: true });
       });
-      return { content: await Promise.race([answer, gone]), finishReason: "stop" };
+      return {
+        content: await Promise.race([answer, gone]),
+        finishReason: "stop",
+      };
     },
   };
   return {
@@ -86,7 +89,7 @@ async function shared() {
   const leaseStore = new InMemoryLeaseStore({ clock });
   await registry.register({ id: "support", backend: localBackend });
 
-  function replica(params: { id: string; llm: LLMProvider }) {
+  function replica(params: { id: string; llm: LLMProvider; persist?: boolean }) {
     const runner = createWorkflowRunner({ storage });
     const recovered: TurnRecoveryEvent[] = [];
     const agents = new ZoryaAgents({
@@ -94,8 +97,16 @@ async function shared() {
       approvals,
       memory,
       workerId: params.id,
-      turnGate: new AgentTurnGate({ leaseStore, defaultTtlMs: LEASE_TTL_MS, clock }),
-      turnRecovery: { graceMs: 1_000, onTurn: (event) => recovered.push(event) },
+      turnGate: new AgentTurnGate({
+        leaseStore,
+        defaultTtlMs: LEASE_TTL_MS,
+        clock,
+      }),
+      turnRecovery: {
+        graceMs: 1_000,
+        onTurn: (event) => recovered.push(event),
+      },
+      streaming: { persist: params.persist ?? true },
       resolve: (recipe: RegisteredAgent) =>
         resolveLocalAgent(recipe, {
           runner,
@@ -124,6 +135,301 @@ async function shared() {
   return { clock, storage, memory, leaseStore, registry, replica, contents };
 }
 
+describe("two replicas — durable stream reattach", () => {
+  it("reattaches through the replica that is not running the turn and follows it to finish", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
+
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "question",
+      }),
+    );
+    expect(started.status).toBe(200);
+    const turnId = started.headers.get("x-turn-id")!;
+    const firstReading = started.text();
+    await until(() => held.calls() === 1);
+
+    const attached = await b.server.handle(
+      req(
+        "GET",
+        `/api/agents/support/threads/t1/stream?namespaceId=${NS}&resourceId=alice&turnId=${encodeURIComponent(turnId)}`,
+      ),
+    );
+    expect(attached.status).toBe(200);
+    let replayed: string | undefined;
+    void attached.text().then((text) => (replayed = text));
+
+    held.release("all green");
+    expect(await firstReading).toContain("event: finish");
+    await until(() => {
+      world.clock.advance(500);
+      return replayed !== undefined;
+    });
+    expect(replayed!).toContain(`id: ${turnId}:0`);
+    expect(replayed!).toContain("event: finish");
+    expect(replayed!).toContain('"text":"all green"');
+
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("a bare GET chooses the current shared turn over an older turn retained locally", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("old answer") });
+
+    const old = await b.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "old question",
+        turnKey: "old-turn",
+      }),
+    );
+    const oldTurnId = old.headers.get("x-turn-id")!;
+    expect(await old.text()).toContain("event: finish");
+
+    const current = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "current question",
+        turnKey: "current-turn",
+      }),
+    );
+    const currentTurnId = current.headers.get("x-turn-id")!;
+    const currentReading = current.text();
+    await until(() => held.calls() === 1);
+
+    const attached = await b.server.handle(
+      req("GET", `/api/agents/support/threads/t1/stream?namespaceId=${NS}&resourceId=alice`),
+    );
+    const selectedTurnId = attached.headers.get("x-turn-id");
+    let replayed: string | undefined;
+    void attached.text().then((text) => (replayed = text));
+    held.release("current answer");
+    await currentReading;
+    await until(() => {
+      world.clock.advance(500);
+      return replayed !== undefined;
+    });
+
+    expect(oldTurnId).not.toBe(currentTurnId);
+    expect(selectedTurnId).toBe(currentTurnId);
+    expect(replayed!).toContain('"text":"current answer"');
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("a same-task POST with the same turn key attaches through the other replica", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
+    const body = { ...scope, task: "same question", turnKey: "same-turn" };
+
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", body),
+    );
+    const turnId = started.headers.get("x-turn-id")!;
+    const firstReading = started.text();
+    await until(() => held.calls() === 1);
+
+    const attached = await b.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", body),
+    );
+    expect(attached.status).toBe(200);
+    expect(attached.headers.get("x-turn-id")).toBe(turnId);
+    let replayed: string | undefined;
+    void attached.text().then((text) => (replayed = text));
+
+    held.release("same answer");
+    await firstReading;
+    await until(() => {
+      world.clock.advance(500);
+      return replayed !== undefined;
+    });
+    expect(replayed!).toContain('"text":"same answer"');
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("a different-task POST with the same turn key is rejected on the other replica", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
+
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "original question",
+        turnKey: "conflicting-turn",
+      }),
+    );
+    const firstReading = started.text();
+    await until(() => held.calls() === 1);
+
+    const conflict = await b.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "different question",
+        turnKey: "conflicting-turn",
+      }),
+    );
+    const status = conflict.status;
+    const payload = status === 422 ? await conflict.json() : null;
+    if (status !== 422 && conflict.body) await conflict.body.cancel();
+    held.release("done");
+    await firstReading;
+
+    expect(status).toBe(422);
+    expect(payload).toMatchObject({ error: "idempotency_key_mismatch" });
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("a bare GET replays the most recent completed turn when this replica retained nothing", async () => {
+    const world = await shared();
+    const a = world.replica({
+      id: "replica-a",
+      llm: instantLlm("completed answer"),
+    });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
+
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "completed question",
+        turnKey: "completed-turn",
+      }),
+    );
+    const turnId = started.headers.get("x-turn-id")!;
+    expect(await started.text()).toContain("event: finish");
+
+    const replay = await b.server.handle(
+      req("GET", `/api/agents/support/threads/t1/stream?namespaceId=${NS}&resourceId=alice`),
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get("x-turn-id")).toBe(turnId);
+    expect(await replay.text()).toContain('"text":"completed answer"');
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("resumes after Last-Event-ID without replaying the acknowledged frame", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "resume question",
+        turnKey: "resume-turn",
+      }),
+    );
+    const turnId = started.headers.get("x-turn-id")!;
+    const firstReading = started.text();
+    await until(() => held.calls() === 1);
+
+    const attached = await b.server.handle(
+      req(
+        "GET",
+        `/api/agents/support/threads/t1/stream?namespaceId=${NS}&resourceId=alice&turnId=${encodeURIComponent(turnId)}`,
+        undefined,
+        { "last-event-id": `${turnId}:0` },
+      ),
+    );
+    let replayed: string | undefined;
+    void attached.text().then((text) => (replayed = text));
+    held.release("resumed answer");
+    await firstReading;
+    await until(() => {
+      world.clock.advance(500);
+      return replayed !== undefined;
+    });
+
+    expect(replayed!).not.toContain(`id: ${turnId}:0\n`);
+    expect(replayed!).toContain(`id: ${turnId}:1\n`);
+    expect(replayed!).toContain("event: finish");
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("does not expose a named turn through another resource's thread", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm });
+    const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "private stream",
+      }),
+    );
+    const turnId = started.headers.get("x-turn-id")!;
+    const reading = started.text();
+    await until(() => held.calls() === 1);
+    await world.memory.createThread({
+      namespaceId: NS,
+      threadId: "t2",
+      resourceId: "bob",
+    });
+    await world.memory.setThreadMetadata(
+      { namespaceId: NS, threadId: "t2", resourceId: "bob" },
+      { agentId: "support" },
+    );
+
+    const denied = await b.server.handle(
+      req(
+        "GET",
+        `/api/agents/support/threads/t2/stream?namespaceId=${NS}&resourceId=bob&turnId=${encodeURIComponent(turnId)}`,
+      ),
+    );
+    expect(denied.status).toBe(404);
+    held.release("private answer");
+    await reading;
+    await a.server.stop();
+    await b.server.stop();
+  });
+
+  it("keeps cross-replica reattach disabled when persistence is off", async () => {
+    const world = await shared();
+    const held = heldLlm();
+    const a = world.replica({ id: "replica-a", llm: held.llm, persist: false });
+    const b = world.replica({
+      id: "replica-b",
+      llm: instantLlm("unused"),
+      persist: false,
+    });
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "local only",
+      }),
+    );
+    const turnId = started.headers.get("x-turn-id")!;
+    const reading = started.text();
+    await until(() => held.calls() === 1);
+
+    const missing = await b.server.handle(
+      req(
+        "GET",
+        `/api/agents/support/threads/t1/stream?namespaceId=${NS}&resourceId=alice&turnId=${encodeURIComponent(turnId)}`,
+      ),
+    );
+    expect(missing.status).toBe(404);
+    held.release("done");
+    await reading;
+    await a.server.stop();
+    await b.server.stop();
+  });
+});
+
 describe("two replicas — cancel", () => {
   it("a cancel that reaches the other replica stops the turn where it runs", async () => {
     const world = await shared();
@@ -132,7 +438,10 @@ describe("two replicas — cancel", () => {
     const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
 
     const started = await a.server.handle(
-      req("POST", "/api/agents/support/threads/t1/stream", { ...scope, task: "long question" }),
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "long question",
+      }),
     );
     expect(started.status).toBe(200);
     const turnId = started.headers.get("x-turn-id")!;
@@ -158,11 +467,18 @@ describe("two replicas — cancel", () => {
       return answered !== undefined;
     });
     expect(answered!.status).toBe(200);
-    expect(await answered!.json()).toEqual({ turnId, cancelled: true, stopped: true });
+    expect(await answered!.json()).toEqual({
+      turnId,
+      cancelled: true,
+      stopped: true,
+    });
 
     // The thread takes a new turn at once, on either replica.
     const next = await b.server.handle(
-      req("POST", "/api/agents/support/threads/t1", { ...scope, task: "again" }),
+      req("POST", "/api/agents/support/threads/t1", {
+        ...scope,
+        task: "again",
+      }),
     );
     expect(next.status).toBe(200);
     await a.server.stop();
@@ -176,7 +492,10 @@ describe("two replicas — cancel", () => {
     expect(
       (
         await a.server.handle(
-          req("POST", "/api/agents/support/threads/t1", { ...scope, task: "hi" }),
+          req("POST", "/api/agents/support/threads/t1", {
+            ...scope,
+            task: "hi",
+          }),
         )
       ).status,
     ).toBe(200);
@@ -193,13 +512,20 @@ describe("two replicas — cancel", () => {
     const a = world.replica({ id: "replica-a", llm: held.llm });
     const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
     const started = await a.server.handle(
-      req("POST", "/api/agents/support/threads/t1/stream", { ...scope, task: "private" }),
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "private",
+      }),
     );
     const turnId = started.headers.get("x-turn-id")!;
     const reading = started.text();
     await until(() => held.calls() === 1);
     // Bob owns thread t2 and names Alice's run.
-    await world.memory.createThread({ namespaceId: NS, threadId: "t2", resourceId: "bob" });
+    await world.memory.createThread({
+      namespaceId: NS,
+      threadId: "t2",
+      resourceId: "bob",
+    });
     await world.memory.setThreadMetadata(
       { namespaceId: NS, threadId: "t2", resourceId: "bob" },
       { agentId: "support" },
@@ -227,7 +553,10 @@ describe("two replicas — a turn that loses its lease", () => {
     const held = heldLlm();
     const a = world.replica({ id: "replica-a", llm: held.llm });
     const started = await a.server.handle(
-      req("POST", "/api/agents/support/threads/t1/stream", { ...scope, task: "question" }),
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "question",
+      }),
     );
     const reading = started.text();
     await until(() => held.calls() === 1);
@@ -259,7 +588,11 @@ describe("two replicas — a turn that loses its lease", () => {
 describe("two replicas — recovery of an interrupted turn", () => {
   /** A turn's run as its process left it: created, its question recorded, never finished. */
   async function interruptedTurn(world: Awaited<ReturnType<typeof shared>>) {
-    const workflowId = threadTurnWorkflowId({ namespaceId: NS, threadId: "t1", turnKey: "k1" });
+    const workflowId = threadTurnWorkflowId({
+      namespaceId: NS,
+      threadId: "t1",
+      turnKey: "k1",
+    });
     await world.memory.createThread({ ...key, resourceId: "alice" });
     await world.memory.setThreadMetadata({ ...key, resourceId: "alice" }, { agentId: "support" });
     await world.storage.createWorkflow({
@@ -301,12 +634,62 @@ describe("two replicas — recovery of an interrupted turn", () => {
     await b.server.stop();
   });
 
+  it("streams a reset and the recovered answer after persisted partial text", async () => {
+    const world = await shared();
+    const b = world.replica({
+      id: "replica-b",
+      llm: instantLlm("recovered answer"),
+    });
+    const workflowId = await interruptedTurn(world);
+    await world.storage.appendStreamChunk({
+      workflowId,
+      streamId: "agent-turn",
+      appendedBy: "external",
+      chunkId: "0",
+      payload: {
+        firstSeq: 0,
+        frames: [
+          { event: "thread", data: { turnId: workflowId } },
+          { event: null, data: { delta: "partial answer" } },
+        ],
+      },
+    });
+
+    const attached = await b.server.handle(
+      req(
+        "GET",
+        `/api/agents/support/threads/t1/stream?namespaceId=${NS}&resourceId=alice&turnId=${encodeURIComponent(workflowId)}`,
+      ),
+    );
+    expect(attached.status).toBe(200);
+    let replayed: string | undefined;
+    void attached.text().then((text) => (replayed = text));
+
+    expect(await b.recovery.sweep()).toEqual({ found: 1 });
+    await b.recovery.idle();
+    await until(() => {
+      world.clock.advance(500);
+      return replayed !== undefined;
+    });
+
+    expect(replayed!).toContain(`id: ${workflowId}:1`);
+    expect(replayed!).toContain("event: reset");
+    expect(replayed!).toContain('"fromSeq":1');
+    expect(replayed!).toContain('"text":"recovered answer"');
+    expect(replayed!).toContain("event: finish");
+    await b.server.stop();
+  });
+
   it("leaves the turn alone while its thread's lease is held, and takes it once that expired", async () => {
     const world = await shared();
     const b = world.replica({ id: "replica-b", llm: instantLlm("all green") });
     const workflowId = await interruptedTurn(world);
     // The lease of the process that died is still running out.
-    await world.leaseStore.acquire({ key, ownerId: "replica-a", ttlMs: LEASE_TTL_MS });
+    await world.leaseStore.acquire({
+      key,
+      ownerId: "replica-a",
+      ttlMs: LEASE_TTL_MS,
+    });
 
     await b.recovery.sweep();
     await b.recovery.idle();
@@ -326,7 +709,10 @@ describe("two replicas — recovery of an interrupted turn", () => {
     const b = world.replica({ id: "replica-b", llm: instantLlm("unused") });
     const workflowId = await interruptedTurn(world);
     for (const version of await world.registry.versions({ id: "support" })) {
-      await world.registry.unregister({ id: "support", version: version.version });
+      await world.registry.unregister({
+        id: "support",
+        version: version.version,
+      });
     }
 
     await b.recovery.sweep();

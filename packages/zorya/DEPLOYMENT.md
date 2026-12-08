@@ -313,12 +313,23 @@ defaultTtlMs: 30_000 })`. One-shot `invoke` / `stream` runs and
   turn cancels its run in the shared storage; the instance running it
   notices within `streaming.cancelWatchMs` (2 s) and stops the model call
   and tools.
-- **Reattaching to a live stream needs the same instance.** A turn's event
-  frames are buffered in the process that runs it. `GET .../stream` through
-  another instance answers 404 `turn_stream_not_found`; clients then read
-  the thread's messages (the turn itself is unaffected and its answer
-  lands in the thread). Route `/api/agents/*/threads/*/stream` by thread id
-  if you need mid-turn reattach to always work.
+- **Live streams reattach through any instance.** Cluster mode persists
+  numbered turn frames in the shared workflow stream store by default.
+  `GET .../stream`, same-`turnKey` POSTs and approval resumes therefore
+  keep the same turn id and sequence through round-robin routing or a
+  replica restart. Recovery emits `event: reset` before replacement text
+  when the dead process had persisted part of an unfinished model call.
+  Writes are batched by `streaming.persist.flushMs` (250 ms) or
+  `flushBytes` (4 KiB), so steady streaming produces at most four batched
+  inserts/s per active turn (about 400/s at 100 concurrent turns), plus an
+  immediate checkpoint for the first delta of each model step. That
+  checkpoint makes an acknowledged partial resettable after a crash.
+  Reattached readers make one indexed range read per poll. Deltas are
+  capped by `maxBytes` (4 MiB by default), with terminal frames retained.
+  Set `streaming.persist: false` to remove those writes; in that mode route
+  `/api/agents/*/threads/*/stream` by thread id or accept 404 on another
+  instance. A single-instance server can set `persist: true` for
+  restart-safe reattach.
 - **Folder scans.** With `scan` set on `ZoryaAgents`, `ZoryaSkills` or
   `ZoryaFragments`, every instance scans once at start; afterwards one
   leader at a time reconciles the folder into the shared registry, so
@@ -588,7 +599,9 @@ idempotent.
   over `PostgresLeaseStore`, the same `memory` and `approvals` passed to
   `resolveLocalAgent`, run-lock and lease TTLs chosen for how fast a dead
   instance's turns must be taken over, and one shared directory mounted at
-  the same path if agents use file or shell tools.
+  the same path if agents use file or shell tools. Keep the default durable
+  turn streams, or explicitly configure thread-id routing before setting
+  `streaming.persist: false`.
 - `retention` set to how long ended runs must stay visible, so run history
   stays bounded.
 - Readiness probe on `/api/ready`; grace period above `shutdownTimeoutMs`.

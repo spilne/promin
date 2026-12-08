@@ -36,11 +36,12 @@
 //     cancelled in storage (the cancel route landed there) is cancelled
 //     here too, so its model call and tools stop within one poll.
 //
-// Limits: the hub lives in this process. A client must reattach to the
-// replica that runs the turn, and a restart loses the buffers (the turn
-// itself is durable: its committed messages are in the thread). Replay
-// from the start of a turn works while the turn's frames fit in
-// `maxBufferBytes`; after that, read the thread's messages instead.
+// With `limits.persist`, the same numbered frames are batched into the
+// workflow stream store. Another replica (and a restarted process) can
+// replay and follow that log; the in-process hub remains the fast path.
+// Without persistence, reattach is process-local as before. Replay from
+// the start works only while the configured local/durable caps retain the
+// requested cursor; after that, read the thread's messages instead.
 // ---------------------------------------------------------------------------
 
 import {
@@ -56,10 +57,13 @@ import {
   SystemWallClock,
   WorkflowSuspendedError,
   isCancelledRun,
+  isTerminalWorkflowStatus,
+  type TimerHandle,
   type WallClock,
   type WorkflowStorage,
 } from "@promin/workflow";
 import { createHash } from "node:crypto";
+import type { RunWatcherPool } from "../../run-poll-watcher.ts";
 
 const SSE_HEADERS = {
   "content-type": "text/event-stream",
@@ -83,6 +87,21 @@ export const DEFAULT_MAX_RETAINED_BYTES = 64 * 1_048_576;
 export const DEFAULT_SSE_QUEUE_FRAMES = 64;
 /** Default interval at which live thread turns are checked for a cancel made on another instance. */
 export const DEFAULT_CANCEL_WATCH_MS = 2_000;
+/** Workflow stream id used for persisted agent-turn frames. */
+export const TURN_FRAMES_STREAM = "agent-turn";
+/** Default delay before buffered turn frames are persisted. */
+export const DEFAULT_TURN_STREAM_PERSIST_FLUSH_MS = 250;
+/** Default buffered frame bytes that trigger an early persistence flush. */
+export const DEFAULT_TURN_STREAM_PERSIST_FLUSH_BYTES = 4 * 1_024;
+
+export interface TurnStreamPersistenceLimits {
+  /** Delay from the first buffered frame to a persistence flush, ms. */
+  readonly flushMs?: number;
+  /** Approximate buffered JSON bytes that trigger an early flush. */
+  readonly flushBytes?: number;
+  /** Maximum bytes persisted for one turn. Defaults to `maxBufferBytes`. */
+  readonly maxBytes?: number;
+}
 
 export interface TurnStreamLimits {
   /** Bytes of encoded frames one turn keeps for reattach and slow readers. */
@@ -103,6 +122,8 @@ export interface TurnStreamLimits {
    * then stops the turn at its run's next lock heartbeat).
    */
   readonly cancelWatchMs?: number;
+  /** Persist turn frames for cross-replica replay. Default: off. */
+  readonly persist?: boolean | TurnStreamPersistenceLimits;
 }
 
 /** Whose thread a turn stream belongs to: only that scope may reattach or cancel. */
@@ -118,11 +139,229 @@ interface Frame {
   readonly bytes: Uint8Array;
 }
 
+interface PersistedTurnFrame {
+  readonly event: string | null;
+  readonly data: unknown;
+}
+
+export interface TurnFrameBatch {
+  readonly firstSeq: number;
+  readonly frames: ReadonlyArray<PersistedTurnFrame>;
+}
+
+type TurnFrameStore = Pick<WorkflowStorage, "appendStreamChunk" | "readStreamChunks">;
+type DurableTurnFrameStore = TurnFrameStore &
+  Pick<WorkflowStorage, "loadWorkflow" | "loadWorkflowStatus">;
+
+/** Buffered, best-effort persistence for one turn's numbered SSE frames. */
+export class TurnFrameLog {
+  private readonly storage: TurnFrameStore;
+  private readonly workflowId: string;
+  private readonly clock: WallClock;
+  private readonly flushMs: number;
+  private readonly flushBytes: number;
+  private readonly maxBytes: number;
+  private buffered: Array<{ seq: number; frame: PersistedTurnFrame }> = [];
+  private bufferedBytes = 0;
+  private persistedBytes = 0;
+  private truncated = false;
+  private flushTimer: TimerHandle | undefined;
+  private writes: Promise<void> = Promise.resolve();
+  private initialized: Promise<number> | undefined;
+  private degraded = false;
+  private pendingDeltaFrom: number | undefined;
+
+  constructor(params: {
+    readonly storage: TurnFrameStore;
+    readonly workflowId: string;
+    readonly clock: WallClock;
+    readonly limits?: TurnStreamPersistenceLimits;
+  }) {
+    this.storage = params.storage;
+    this.workflowId = params.workflowId;
+    this.clock = params.clock;
+    this.flushMs = params.limits?.flushMs ?? DEFAULT_TURN_STREAM_PERSIST_FLUSH_MS;
+    this.flushBytes = params.limits?.flushBytes ?? DEFAULT_TURN_STREAM_PERSIST_FLUSH_BYTES;
+    this.maxBytes = params.limits?.maxBytes ?? DEFAULT_TURN_STREAM_BUFFER_BYTES;
+  }
+
+  /** Read the persisted tail once and return the sequence the next frame must use. */
+  initialize(): Promise<number> {
+    this.initialized ??= this.readNextSeq().catch((error: unknown) => {
+      this.degraded = true;
+      try {
+        console.error(
+          `[zorya] failed to read persisted agent turn tail workflowId=${this.workflowId}`,
+          error,
+        );
+      } catch {
+        // Persistence is best effort, including its diagnostic.
+      }
+      this.pendingDeltaFrom = undefined;
+      return 0;
+    });
+    return this.initialized;
+  }
+
+  /** First persisted delta after the last completed model step, if any. */
+  get unfinishedDeltaFrom(): number | undefined {
+    return this.pendingDeltaFrom;
+  }
+
+  /** Whether at least one persistence batch was dropped. */
+  get isDegraded(): boolean {
+    return this.degraded;
+  }
+
+  append(params: {
+    readonly seq: number;
+    readonly event: string | null;
+    readonly data: unknown;
+  }): void {
+    const frame = { event: params.event, data: params.data };
+    const bytes = encoder.encode(JSON.stringify(frame)).byteLength;
+    if (params.event === null && this.persistedBytes + bytes > this.maxBytes) {
+      if (!this.truncated) {
+        this.truncated = true;
+        this.enqueue({
+          seq: params.seq,
+          frame: { event: "truncated", data: { fromSeq: params.seq } },
+        });
+        this.flush();
+      }
+      return;
+    }
+    this.persistedBytes += bytes;
+    this.enqueue({ seq: params.seq, frame });
+    if (params.event !== null || this.bufferedBytes >= this.flushBytes) void this.flush();
+  }
+
+  /**
+   * Persist a model-step boundary before its first delta is acknowledged
+   * to a local client. Recovery can then always identify text to reset.
+   */
+  async checkpoint(params: {
+    readonly seq: number;
+    readonly event: string | null;
+    readonly data: unknown;
+  }): Promise<void> {
+    this.append(params);
+    this.flush();
+    await this.waitForWrites();
+  }
+
+  private async waitForWrites(): Promise<void> {
+    const pending = this.writes;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const timer = this.clock.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.degraded = true;
+        resolve();
+      }, this.flushMs);
+      timer.unref?.();
+      void pending.then(() => {
+        if (settled) return;
+        settled = true;
+        timer.clear();
+        resolve();
+      });
+    });
+  }
+
+  private enqueue(params: { readonly seq: number; readonly frame: PersistedTurnFrame }): void {
+    this.buffered.push(params);
+    this.bufferedBytes += encoder.encode(JSON.stringify(params.frame)).byteLength;
+    if (this.buffered.length === 1) {
+      this.flushTimer = this.clock.setTimeout(() => void this.flush(), this.flushMs);
+      this.flushTimer.unref?.();
+    }
+  }
+
+  async end(): Promise<void> {
+    this.flush();
+    await this.waitForWrites();
+  }
+
+  private flush(): void {
+    if (this.buffered.length === 0) return;
+    this.flushTimer?.clear();
+    this.flushTimer = undefined;
+    const buffered = this.buffered;
+    this.buffered = [];
+    this.bufferedBytes = 0;
+    const firstSeq = buffered[0]!.seq;
+    const payload: TurnFrameBatch = {
+      firstSeq,
+      frames: buffered.map(({ frame }) => frame),
+    };
+    this.writes = this.writes
+      .then(async () => {
+        await this.storage.appendStreamChunk({
+          workflowId: this.workflowId,
+          streamId: TURN_FRAMES_STREAM,
+          payload,
+          appendedBy: "external",
+          chunkId: String(firstSeq),
+        });
+      })
+      .catch((error: unknown) => {
+        this.degraded = true;
+        try {
+          console.error(
+            `[zorya] failed to persist agent turn frames workflowId=${this.workflowId} firstSeq=${firstSeq}`,
+            error,
+          );
+        } catch {
+          // Persistence is best effort, including its diagnostic.
+        }
+      });
+  }
+
+  private async readNextSeq(): Promise<number> {
+    let nextSeq = 0;
+    let since: number | undefined;
+    for (;;) {
+      const chunks = await this.storage.readStreamChunks({
+        workflowId: this.workflowId,
+        streamId: TURN_FRAMES_STREAM,
+        ...(since !== undefined && { since }),
+        limit: 500,
+      });
+      for (const chunk of chunks) {
+        const payload = chunk.payload as Partial<TurnFrameBatch> | null;
+        if (
+          payload &&
+          Number.isSafeInteger(payload.firstSeq) &&
+          (payload.firstSeq ?? -1) >= 0 &&
+          Array.isArray(payload.frames)
+        ) {
+          for (let index = 0; index < payload.frames.length; index++) {
+            const frame = payload.frames[index]!;
+            const seq = payload.firstSeq! + index;
+            if (frame.event === null && this.pendingDeltaFrom === undefined) {
+              this.pendingDeltaFrom = seq;
+            } else if (frame.event === "step-end") {
+              this.pendingDeltaFrom = undefined;
+            }
+          }
+          nextSeq = Math.max(nextSeq, payload.firstSeq! + payload.frames.length);
+        }
+      }
+      if (chunks.length < 500) return nextSeq;
+      since = chunks.at(-1)!.chunkIndex;
+    }
+  }
+}
+
 const encoder = new TextEncoder();
 
 function digestOf(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
+
+const TURN_TASK_DIGEST_FIELD = "taskDigest";
 
 /** The bounded, numbered frame buffer of one turn. */
 export class TurnStream {
@@ -139,6 +378,8 @@ export class TurnStream {
   private waiters: Array<() => void> = [];
   /** Resolves when the run has settled and its `onSettled` ran. */
   settled: Promise<void> = Promise.resolve();
+  /** Resolves once a durable continuation has loaded and seeded its sequence. */
+  ready: Promise<void> = Promise.resolve();
 
   constructor(params: {
     readonly id: string;
@@ -210,6 +451,13 @@ export class TurnStream {
     this.wake();
   }
 
+  /** Seed an empty continuation stream with the persisted turn's next sequence. */
+  continueAt(seq: number): void {
+    if (this.frames.length > 0 || this.next !== 0) return;
+    this.first = seq;
+    this.next = seq;
+  }
+
   /** The buffered frame `seq`, if it is still (or already) there. */
   frameAt(seq: number): Frame | undefined {
     if (seq < this.first) return undefined;
@@ -244,6 +492,200 @@ export function parseEventId(raw: string | null): { turnId: string; seq: number 
   return { turnId: raw.slice(0, at), seq };
 }
 
+function isTerminalTurnFrame(event: string | null): boolean {
+  return event === "finish" || event === "suspended" || event === "error";
+}
+
+/** Replay and follow one turn's persisted frame batches from any replica. */
+export function serveDurableTurnStream(params: {
+  readonly storage: DurableTurnFrameStore;
+  readonly runId: string;
+  readonly fromSeq: number;
+  readonly clock?: WallClock;
+  readonly pollIntervalMs?: number;
+  readonly heartbeatMs?: number;
+  readonly runWatchers?: RunWatcherPool;
+}): Response {
+  const clock = params.clock ?? SystemWallClock;
+  const pollIntervalMs = params.pollIntervalMs ?? 500;
+  const heartbeatMs = params.heartbeatMs ?? DEFAULT_SSE_HEARTBEAT_MS;
+  let cursor = Math.max(0, params.fromSeq);
+  let chunkSince: number | undefined;
+  let closed = false;
+  let waitTimer: TimerHandle | undefined;
+  let heartbeat: TimerHandle | undefined;
+  let wake: (() => void) | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let runEnded = false;
+
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const close = (): void => {
+        if (closed) return;
+        closed = true;
+        waitTimer?.clear();
+        heartbeat?.clear();
+        unsubscribe?.();
+        unsubscribe = undefined;
+        wake?.();
+        wake = undefined;
+        try {
+          controller.close();
+        } catch {
+          // Already closed by the runtime.
+        }
+      };
+      const sendReplayUnavailable = (): void => {
+        controller.enqueue(
+          encoder.encode(
+            `event: error\ndata: ${JSON.stringify({ error: "replay_unavailable" })}\n\n`,
+          ),
+        );
+        close();
+      };
+      heartbeat = clock.setInterval(() => {
+        if (closed || (controller.desiredSize ?? 0) <= 0) return;
+        try {
+          controller.enqueue(encoder.encode(": heartbeat\n\n"));
+        } catch {
+          close();
+        }
+      }, heartbeatMs);
+      heartbeat.unref?.();
+      try {
+        const initial = await params.storage.loadWorkflow(params.runId);
+        if (!initial) {
+          close();
+          return;
+        }
+        if (params.runWatchers) {
+          unsubscribe = params.runWatchers.subscribe({
+            state: initial,
+            listener: (event) => {
+              if (event.type !== "end") return;
+              runEnded = true;
+              waitTimer?.clear();
+              waitTimer = undefined;
+              wake?.();
+              wake = undefined;
+            },
+          });
+        }
+        while (!closed) {
+          const chunks = await params.storage.readStreamChunks({
+            workflowId: params.runId,
+            streamId: TURN_FRAMES_STREAM,
+            ...(chunkSince !== undefined && { since: chunkSince }),
+            limit: 500,
+          });
+          for (const chunk of chunks) {
+            chunkSince = chunk.chunkIndex;
+            const batch = chunk.payload as Partial<TurnFrameBatch> | null;
+            if (
+              !batch ||
+              !Number.isSafeInteger(batch.firstSeq) ||
+              (batch.firstSeq ?? -1) < 0 ||
+              !Array.isArray(batch.frames)
+            ) {
+              sendReplayUnavailable();
+              return;
+            }
+            for (let i = 0; i < batch.frames.length; i++) {
+              const seq = batch.firstSeq! + i;
+              if (seq < cursor) continue;
+              if (seq > cursor) {
+                sendReplayUnavailable();
+                return;
+              }
+              const frame = batch.frames[i]!;
+              const event = frame.event ? `event: ${frame.event}\n` : "";
+              controller.enqueue(
+                encoder.encode(
+                  `id: ${params.runId}:${seq}\n${event}data: ${JSON.stringify(frame.data)}\n\n`,
+                ),
+              );
+              cursor = seq + 1;
+              if (isTerminalTurnFrame(frame.event)) {
+                close();
+                return;
+              }
+            }
+          }
+          if (chunks.length === 500) continue;
+          const ended = params.runWatchers
+            ? runEnded
+            : await params.storage
+                .loadWorkflowStatus(params.runId)
+                .then(
+                  (status) =>
+                    !status ||
+                    status.status === "suspended" ||
+                    isTerminalWorkflowStatus(status.status),
+                );
+          if (ended) {
+            close();
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+            waitTimer = clock.setTimeout(resolve, pollIntervalMs);
+            waitTimer.unref?.();
+          });
+          waitTimer = undefined;
+          wake = undefined;
+        }
+      } catch {
+        if (!closed) sendReplayUnavailable();
+      } finally {
+        close();
+      }
+    },
+    cancel() {
+      closed = true;
+      waitTimer?.clear();
+      heartbeat?.clear();
+      unsubscribe?.();
+      unsubscribe = undefined;
+      wake?.();
+      wake = undefined;
+    },
+  });
+
+  return new Response(body, {
+    status: 200,
+    headers: { ...SSE_HEADERS, "x-turn-id": params.runId },
+  });
+}
+
+/** Compare a retry's task with the digest recorded in the persisted thread frame. */
+export async function durableTurnMatchesTask(params: {
+  readonly storage: TurnFrameStore;
+  readonly runId: string;
+  readonly task: string;
+}): Promise<boolean> {
+  let since: number | undefined;
+  for (;;) {
+    const chunks = await params.storage.readStreamChunks({
+      workflowId: params.runId,
+      streamId: TURN_FRAMES_STREAM,
+      ...(since !== undefined && { since }),
+      limit: 500,
+    });
+    for (const chunk of chunks) {
+      const batch = chunk.payload as Partial<TurnFrameBatch> | null;
+      if (!batch || !Array.isArray(batch.frames)) continue;
+      for (const frame of batch.frames) {
+        if (frame.event !== "thread" || !frame.data || typeof frame.data !== "object") continue;
+        return (
+          (frame.data as Record<string, unknown>)[TURN_TASK_DIGEST_FIELD] === digestOf(params.task)
+        );
+      }
+    }
+    if (chunks.length < 500) return false;
+    since = chunks.at(-1)!.chunkIndex;
+  }
+}
+
 function sameOwner(a: TurnStreamOwner | undefined, b: TurnStreamOwner): boolean {
   return (
     a !== undefined &&
@@ -269,6 +711,8 @@ export class TurnStreamHub {
   private readonly streams = new Map<string, TurnStream>();
   private readonly evictions = new Map<string, { clear(): void }>();
   private readonly cancelWatch: Pick<WorkflowStorage, "loadWorkflowStatus"> | undefined;
+  private readonly streamStore: TurnFrameStore | undefined;
+  private readonly persist: TurnStreamPersistenceLimits | undefined;
   private readonly cancelWatchMs: number;
   /** Live turns whose run is watched for a cancel made elsewhere: run id → stream. */
   private readonly watched = new Map<string, TurnStream>();
@@ -284,10 +728,15 @@ export class TurnStreamHub {
        * `runId` is cancelled here when its run was cancelled in storage.
        */
       readonly cancelWatch?: Pick<WorkflowStorage, "loadWorkflowStatus">;
+      /** Storage for durable frame replay when `limits.persist` is enabled. */
+      readonly streamStore?: TurnFrameStore;
     } = {},
   ) {
     const limits = params.limits ?? {};
     this.cancelWatch = params.cancelWatch;
+    this.streamStore = params.streamStore;
+    this.persist =
+      limits.persist === true ? {} : limits.persist === false ? undefined : limits.persist;
     this.cancelWatchMs = limits.cancelWatchMs ?? DEFAULT_CANCEL_WATCH_MS;
     this.clock = params.clock ?? SystemWallClock;
     this.maxBufferBytes = limits.maxBufferBytes ?? DEFAULT_TURN_STREAM_BUFFER_BYTES;
@@ -296,6 +745,11 @@ export class TurnStreamHub {
     this.maxTurns = limits.maxTurns ?? DEFAULT_MAX_TURN_STREAMS;
     this.maxRetainedBytes = limits.maxRetainedBytes ?? DEFAULT_MAX_RETAINED_BYTES;
     this.queueFrames = limits.queueFrames ?? DEFAULT_SSE_QUEUE_FRAMES;
+  }
+
+  /** Whether this hub writes frames that another replica can replay. */
+  get persistenceEnabled(): boolean {
+    return this.persist !== undefined && this.streamStore !== undefined;
   }
 
   /**
@@ -319,6 +773,8 @@ export class TurnStreamHub {
      * that run recorded in storage (by another instance) cancels it here.
      */
     readonly runId?: string;
+    /** The run is being continued after its former process stopped. */
+    readonly recovery?: boolean;
     readonly onSettled?: () => Promise<void>;
   }): TurnStream {
     const { id, owner, out } = params;
@@ -332,8 +788,40 @@ export class TurnStreamHub {
     });
     if (owner) this.register(stream);
     const runId = params.runId;
+    const frameLog =
+      runId !== undefined && this.persist !== undefined && this.streamStore !== undefined
+        ? new TurnFrameLog({
+            storage: this.streamStore,
+            workflowId: runId,
+            clock: this.clock,
+            limits: {
+              ...this.persist,
+              maxBytes: this.persist.maxBytes ?? this.maxBufferBytes,
+            },
+          })
+        : undefined;
+    stream.ready =
+      frameLog === undefined
+        ? Promise.resolve()
+        : frameLog.initialize().then((seq) => {
+            stream.continueAt(seq);
+            const fromSeq = params.recovery ? frameLog.unfinishedDeltaFrom : undefined;
+            if (fromSeq === undefined) return;
+            const resetSeq = stream.nextSeq;
+            const data = { fromSeq };
+            stream.append({ event: "reset", data });
+            frameLog.append({ seq: resetSeq, event: "reset", data });
+          });
     if (runId !== undefined) this.watch({ runId, stream });
-    const pumped = pumpAgentRun({ stream, out, meta: params.meta, announce: params.announce });
+    const pumped = pumpAgentRun({
+      stream,
+      out,
+      meta: params.meta,
+      announce: params.announce,
+      ready: stream.ready,
+      ...(params.task !== undefined && { taskDigest: digestOf(params.task) }),
+      ...(frameLog !== undefined && { frameLog }),
+    });
     stream.settled = Promise.allSettled([pumped, out.text]).then(async () => {
       if (runId !== undefined) this.unwatch({ runId, stream });
       stream.releaseRun();
@@ -409,6 +897,7 @@ export class TurnStreamHub {
           heartbeat = timer;
         },
         pull: async (controller) => {
+          await stream.ready;
           while (!closed) {
             if (cursor < stream.firstSeq) {
               // The frames this client needs next are gone: it fell behind
@@ -538,7 +1027,10 @@ export function silenceOutput(out: AgentRunOutput): void {
 }
 
 /** An `event: error` payload: a request id, never the error's text. */
-export function streamErrorPayload(err: unknown): { error: string; requestId: string } {
+export function streamErrorPayload(err: unknown): {
+  error: string;
+  requestId: string;
+} {
   const requestId = crypto.randomUUID();
   try {
     console.error(`[zorya] agent stream failed requestId=${requestId}`, err);
@@ -565,26 +1057,64 @@ async function pumpAgentRun(params: {
   readonly out: AgentRunOutput;
   readonly meta: Record<string, unknown>;
   readonly announce: boolean;
+  readonly ready: Promise<void>;
+  readonly taskDigest?: string;
+  readonly frameLog?: TurnFrameLog;
 }): Promise<void> {
   const { stream, out, meta } = params;
-  const send = (event: string | null, data: unknown): void => stream.append({ event, data });
-  if (params.announce) send("thread", meta);
+  await params.ready;
+  const send = (event: string | null, data: unknown): void => {
+    const seq = stream.nextSeq;
+    stream.append({ event, data });
+    params.frameLog?.append({ seq, event, data });
+  };
+  if (params.announce) {
+    send("thread", {
+      ...meta,
+      ...(params.taskDigest !== undefined && {
+        [TURN_TASK_DIGEST_FIELD]: params.taskDigest,
+      }),
+    });
+  }
   // The last approval the run asked for — reported if the run suspends.
   let pendingApproval: { toolCallId: string; toolName: string } | null = null;
+  let firstDeltaOfStep = true;
   try {
     for await (const event of out.fullStream) {
       switch (event.type) {
-        case "text-delta":
-          send(null, { delta: event.delta });
+        case "text-delta": {
+          const data = { delta: event.delta };
+          if (firstDeltaOfStep && params.frameLog) {
+            const seq = stream.nextSeq;
+            await params.frameLog.checkpoint({ seq, event: null, data });
+            stream.append({ event: null, data });
+          } else {
+            send(null, data);
+          }
+          firstDeltaOfStep = false;
+          break;
+        }
+        case "step-end":
+          send("step-end", { step: event.step });
+          firstDeltaOfStep = true;
           break;
         case "approval-requested":
-          pendingApproval = { toolCallId: event.toolCallId, toolName: event.toolName };
-          send("approval-requested", { ...pendingApproval, input: event.input });
+          pendingApproval = {
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+          };
+          send("approval-requested", {
+            ...pendingApproval,
+            input: event.input,
+          });
           break;
         case "retriever-failed":
           // The turn goes on without that knowledge source. The error text
           // stays server-side, like a stream error's.
-          send("retriever-failed", { bindingId: event.bindingId, timedOut: event.timedOut });
+          send("retriever-failed", {
+            bindingId: event.bindingId,
+            timedOut: event.timedOut,
+          });
           break;
         case "error":
           send("error", { message: event.error.message });
@@ -619,5 +1149,6 @@ async function pumpAgentRun(params: {
     }
   } finally {
     stream.end();
+    await params.frameLog?.end();
   }
 }

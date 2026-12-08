@@ -64,6 +64,43 @@ function post(url: string, body: unknown, headers: Record<string, string> = {}) 
   });
 }
 
+/** Read until `needle`, cancel that connection, and return its last SSE id. */
+async function readAndDetach(response: Response, needle: string) {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  while (!text.includes(needle)) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`stream ended before ${JSON.stringify(needle)}: ${text}`);
+    text += decoder.decode(value, { stream: true });
+  }
+  await reader.cancel();
+  const ids = [...text.matchAll(/^id: (.+)$/gm)].map((match) => match[1]!);
+  const lastEventId = ids.at(-1);
+  if (!lastEventId) throw new Error(`stream had no event id: ${text}`);
+  return { text, lastEventId };
+}
+
+/** Retry the brief 404 window while a run/frame becomes visible cross-process. */
+async function reattach(url: string, lastEventId: string): Promise<Response> {
+  let attached: Response | undefined;
+  await waitUntil({
+    what: "the durable turn stream to become visible",
+    check: async () => {
+      const response = await fetch(url, {
+        headers: { "last-event-id": lastEventId },
+      });
+      if (response.status === 404) {
+        await response.body?.cancel();
+        return false;
+      }
+      attached = response;
+      return true;
+    },
+  });
+  return attached!;
+}
+
 postgresDescribe("local agents across replicas", { migrate }, (pg) => {
   async function startReplicas(ids: string[]): Promise<{
     replicas: Array<{ id: string; proc: Proc; url: string }>;
@@ -179,6 +216,33 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
   );
 
   it(
+    "a dropped stream resumes through the other replica after Last-Event-ID",
+    async () => {
+      const { replicas } = await startReplicas(["a", "b"]);
+      const [a, b] = replicas as [(typeof replicas)[0], (typeof replicas)[0]];
+      const thread = `t-${crypto.randomUUID()}`;
+      const started = await post(`${a.url}/api/agents/worker/threads/${thread}/stream`, {
+        ...scope,
+        task: "slow:2500:resumed",
+      });
+      expect(started.status).toBe(200);
+      const turnId = started.headers.get("x-turn-id")!;
+      const first = await readAndDetach(started, "event: thread");
+
+      const resumed = await reattach(
+        `${b.url}/api/agents/worker/threads/${thread}/stream?${query}&turnId=${encodeURIComponent(turnId)}`,
+        first.lastEventId,
+      );
+      expect(resumed.status).toBe(200);
+      const rest = await resumed.text();
+      expect(rest).not.toContain(`id: ${first.lastEventId}\n`);
+      expect(rest).toContain("event: finish");
+      expect(rest).toContain('"text":"a says resumed"');
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     "a turn running on one replica is cancelled through the other",
     async () => {
       const { replicas } = await startReplicas(["a", "b"]);
@@ -198,7 +262,10 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
       const startedAt = Date.now();
       const cancel = await post(`${b.url}/api/agents/worker/threads/${thread}/cancel`, scope);
       expect(cancel.status).toBe(200);
-      expect(await cancel.json()).toMatchObject({ cancelled: true, stopped: true });
+      expect(await cancel.json()).toMatchObject({
+        cancelled: true,
+        stopped: true,
+      });
       // Replica A's stream ends long before the minute the model would have taken.
       await reading;
       expect(Date.now() - startedAt).toBeLessThan(15_000);
@@ -229,7 +296,9 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
         task: "write:notes.txt:shared between replicas",
       });
       expect(asked.status).toBe(202);
-      const { approvals } = (await asked.json()) as { approvals: Array<{ toolCallId: string }> };
+      const { approvals } = (await asked.json()) as {
+        approvals: Array<{ toolCallId: string }>;
+      };
       expect(approvals).toHaveLength(1);
 
       // The approval is visible from the other replica, and decided there.
@@ -248,12 +317,24 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
         "shared between replicas",
       );
       // And replica A's agent reads it.
-      const read = await post(`${a.url}/api/agents/worker/threads/${thread}`, {
-        ...scope,
-        task: "read:notes.txt",
+      let read: Response | undefined;
+      await waitUntil({
+        what: "the approval turn lease to be released",
+        check: async () => {
+          const response = await post(`${a.url}/api/agents/worker/threads/${thread}`, {
+            ...scope,
+            task: "read:notes.txt",
+          });
+          if (response.status === 409) {
+            await response.body?.cancel();
+            return false;
+          }
+          read = response;
+          return true;
+        },
       });
-      expect(read.status).toBe(200);
-      expect(((await read.json()) as { text: string }).text).toContain("shared between replicas");
+      expect(read!.status).toBe(200);
+      expect(((await read!.json()) as { text: string }).text).toContain("shared between replicas");
     },
     TEST_TIMEOUT_MS,
   );
@@ -287,6 +368,10 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
         "user: slow:4000:survived",
         "assistant: b says survived",
       ]);
+      await waitUntil({
+        what: "the survivor to report the recovered turn",
+        check: async () => /RECOVERY b thread-turn-\w+ recovered/.test(b.proc.output),
+      });
       expect(b.proc.output).toMatch(/RECOVERY b thread-turn-\w+ recovered/);
       // The thread is free again.
       const next = await post(`${b.url}/api/agents/worker/threads/${thread}`, {
@@ -294,6 +379,38 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
         task: "echo:next",
       });
       expect(next.status).toBe(200);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "a stream reattached after its replica is killed resets partial text and finishes",
+    async () => {
+      const { replicas } = await startReplicas(["a", "b"]);
+      const [a, b] = replicas as [(typeof replicas)[0], (typeof replicas)[0]];
+      const thread = `t-${crypto.randomUUID()}`;
+      const started = await post(`${a.url}/api/agents/worker/threads/${thread}/stream`, {
+        ...scope,
+        task: "streamkill:4000:survived",
+      });
+      expect(started.status).toBe(200);
+      const turnId = started.headers.get("x-turn-id")!;
+      const first = await readAndDetach(started, '"delta":"a partial "');
+      await a.proc.kill9();
+
+      const resumed = await reattach(
+        `${b.url}/api/agents/worker/threads/${thread}/stream?${query}&turnId=${encodeURIComponent(turnId)}`,
+        first.lastEventId,
+      );
+      expect(resumed.status).toBe(200);
+      const rest = await resumed.text();
+      expect(rest).toContain("event: reset");
+      expect(rest).toContain("event: finish");
+      expect(rest).toContain('"text":"b partial b says survived"');
+      expect(await transcript(b.url, thread)).toEqual([
+        "user: streamkill:4000:survived",
+        "assistant: b partial b says survived",
+      ]);
     },
     TEST_TIMEOUT_MS,
   );

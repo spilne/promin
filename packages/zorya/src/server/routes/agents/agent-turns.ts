@@ -55,7 +55,13 @@ import {
   type ScopeFields,
   type ScopedAgent,
 } from "./agent-scope.ts";
-import { parseEventId, type TurnStream, type TurnStreamOwner } from "./agent-sse.ts";
+import {
+  durableTurnMatchesTask,
+  parseEventId,
+  serveDurableTurnStream,
+  type TurnStream,
+  type TurnStreamOwner,
+} from "./agent-sse.ts";
 import { budgetRefusal } from "./agent-usage.ts";
 import type { ApprovalRouteTargetValue } from "../../mount/agent-route-security.ts";
 
@@ -119,9 +125,18 @@ export function invokeAgent(deps: AgentGatewayDeps) {
     const id = params.id;
     if (!id) return jsonError(400, "missing_id");
 
-    const parsed = parseInvokeBody({ req, body: await readJson<InvokeRequest>(req) });
+    const parsed = parseInvokeBody({
+      req,
+      body: await readJson<InvokeRequest>(req),
+    });
     if ("error" in parsed) return refusalResponse(parsed);
-    const scoped = await loadScopedAgent({ deps, req, id, scope: parsed, invoking: true });
+    const scoped = await loadScopedAgent({
+      deps,
+      req,
+      id,
+      scope: parsed,
+      invoking: true,
+    });
     if (scoped instanceof Response) return scoped;
 
     try {
@@ -148,9 +163,18 @@ export function streamAgent(deps: AgentGatewayDeps) {
     const id = params.id;
     if (!id) return jsonError(400, "missing_id");
 
-    const parsed = parseInvokeBody({ req, body: await readJson<InvokeRequest>(req) });
+    const parsed = parseInvokeBody({
+      req,
+      body: await readJson<InvokeRequest>(req),
+    });
     if ("error" in parsed) return refusalResponse(parsed);
-    const scoped = await loadScopedAgent({ deps, req, id, scope: parsed, invoking: true });
+    const scoped = await loadScopedAgent({
+      deps,
+      req,
+      id,
+      scope: parsed,
+      invoking: true,
+    });
     if (scoped instanceof Response) return scoped;
     const refused = await budgetPreflight({ deps, scoped });
     if (refused) return refused;
@@ -162,7 +186,11 @@ export function streamAgent(deps: AgentGatewayDeps) {
       meta: scoped.instanceId !== undefined ? { instanceId: scoped.instanceId } : {},
       announce: false,
     });
-    return deps.turnStreams.respond({ stream, fromSeq: 0, onDisconnect: "cancel" });
+    return deps.turnStreams.respond({
+      stream,
+      fromSeq: 0,
+      onDisconnect: "cancel",
+    });
   };
 }
 
@@ -182,7 +210,13 @@ export function sendThreadMessage(deps: AgentGatewayDeps) {
     if ("error" in parsed) return refusalResponse(parsed);
     const turn = parseTurnKey({ req, body });
     if ("error" in turn) return jsonError(400, turn.error);
-    const scoped = await loadScopedAgent({ deps, req, id, scope: parsed, invoking: true });
+    const scoped = await loadScopedAgent({
+      deps,
+      req,
+      id,
+      scope: parsed,
+      invoking: true,
+    });
     if (scoped instanceof Response) return scoped;
 
     const lease = await acquireTurnLease({
@@ -217,13 +251,19 @@ export function sendThreadMessage(deps: AgentGatewayDeps) {
       if (err instanceof WorkflowSuspendedError) {
         // The turn suspended on a tool approval: like the stream's
         // `suspended` frame, answer with what it waits for.
-        const thread = await openOwnedThread({ scoped, threadId, create: false });
+        const thread = await openOwnedThread({
+          scoped,
+          threadId,
+          create: false,
+        });
         const pending = thread instanceof Response ? [] : await thread.pendingApprovals?.();
         const suspended: ThreadSuspendedResponse = {
           threadId,
           suspended: true,
           approvals: (pending ?? []).map(toPendingApprovalDto),
-          ...(scoped.instanceId !== undefined && { instanceId: scoped.instanceId }),
+          ...(scoped.instanceId !== undefined && {
+            instanceId: scoped.instanceId,
+          }),
         };
         return json(202, suspended);
       }
@@ -258,11 +298,21 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
     if ("error" in parsed) return refusalResponse(parsed);
     const turn = parseTurnKey({ req, body });
     if ("error" in turn) return jsonError(400, turn.error);
-    const scoped = await loadScopedAgent({ deps, req, id, scope: parsed, invoking: true });
+    const scoped = await loadScopedAgent({
+      deps,
+      req,
+      id,
+      scope: parsed,
+      invoking: true,
+    });
     if (scoped instanceof Response) return scoped;
 
     const turnKey = turn.turnKey ?? crypto.randomUUID();
-    const turnId = threadTurnWorkflowId({ namespaceId: scoped.namespaceId, threadId, turnKey });
+    const turnId = threadTurnWorkflowId({
+      namespaceId: scoped.namespaceId,
+      threadId,
+      turnKey,
+    });
     const owner = turnOwner({ scoped, threadId });
     const running = deps.turnStreams.find({ id: turnId, owner });
     if (running && !running.done) {
@@ -272,6 +322,36 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
         fromSeq: resumeSeq({ req, turnId }),
         onDisconnect: "detach",
       });
+    }
+    if (deps.storage && deps.turnStreams.persistenceEnabled) {
+      const durable = await findThreadTurnRun({
+        storage: deps.storage,
+        owner,
+        turnId,
+      });
+      if (durable && (durable.status === "pending" || durable.status === "running")) {
+        if (
+          !(await durableTurnMatchesTask({
+            storage: deps.storage,
+            runId: durable.workflowId,
+            task: parsed.task,
+          }))
+        ) {
+          return turnKeyConflict();
+        }
+        return serveDurableTurnStream({
+          storage: deps.storage,
+          runId: durable.workflowId,
+          fromSeq: resumeSeq({ req, turnId: durable.workflowId }),
+          ...(deps.clock !== undefined && { clock: deps.clock }),
+          ...(deps.runWatchers !== undefined && {
+            runWatchers: deps.runWatchers,
+          }),
+          ...(deps.sseIntervalMs !== undefined && {
+            pollIntervalMs: deps.sseIntervalMs,
+          }),
+        });
+      }
     }
 
     // The lease outlives this handler: the turn runs after the response
@@ -326,7 +406,12 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
         runId: turnId,
         onSettled: () => lease.release(),
       });
-      return deps.turnStreams.respond({ stream, fromSeq: 0, onDisconnect: "detach" });
+      await stream.ready;
+      return deps.turnStreams.respond({
+        stream,
+        fromSeq: stream.firstSeq,
+        onDisconnect: "detach",
+      });
     } catch (err) {
       await lease.release();
       return internalError({ code: "stream_failed", err });
@@ -352,11 +437,37 @@ export function reattachThreadStream(deps: AgentGatewayDeps) {
     const owner = turnOwner({ scoped, threadId: opened.thread.id });
     const lastEvent = parseEventId(req.headers.get("last-event-id"));
     const turnId = lastEvent?.turnId ?? url.searchParams.get("turnId") ?? undefined;
-    const stream =
+    const local =
       turnId !== undefined
         ? deps.turnStreams.find({ id: turnId, owner })
         : deps.turnStreams.latest(owner);
-    if (!stream) return jsonError(404, "turn_stream_not_found");
+    const storage = deps.storage;
+    const run =
+      storage && deps.turnStreams.persistenceEnabled
+        ? await findThreadTurnRun({
+            storage,
+            owner,
+            ...(turnId !== undefined ? { turnId } : { latest: true }),
+          })
+        : null;
+    // A bare GET must not replay an older locally retained turn while a
+    // newer turn of the thread is running on another replica.
+    const stream = run ? deps.turnStreams.find({ id: run.workflowId, owner }) : local;
+    if (!stream) {
+      if (!storage || !run) return jsonError(404, "turn_stream_not_found");
+      return serveDurableTurnStream({
+        storage,
+        runId: run.workflowId,
+        fromSeq: resumeSeq({ req, turnId: run.workflowId }),
+        ...(deps.clock !== undefined && { clock: deps.clock }),
+        ...(deps.runWatchers !== undefined && {
+          runWatchers: deps.runWatchers,
+        }),
+        ...(deps.sseIntervalMs !== undefined && {
+          pollIntervalMs: deps.sseIntervalMs,
+        }),
+      });
+    }
     return deps.turnStreams.respond({
       stream,
       fromSeq: resumeSeq({ req, turnId: stream.id }),
@@ -397,7 +508,10 @@ export function cancelThreadTurn(deps: AgentGatewayDeps) {
     }
     const opened = await openThreadFromBody({ deps, req, params, body });
     if (opened instanceof Response) return opened;
-    const owner = turnOwner({ scoped: opened.scoped, threadId: opened.thread.id });
+    const owner = turnOwner({
+      scoped: opened.scoped,
+      threadId: opened.thread.id,
+    });
     if (
       typeof body.turnId !== "string" &&
       !deps.turnGate &&
@@ -470,7 +584,11 @@ async function cancelTurnElsewhere(params: {
       await new Promise<void>((resolve) => clock.setTimeout(resolve, REMOTE_CANCEL_POLL_MS));
     }
   }
-  return json(200, { turnId: params.turnId ?? run.workflowId, cancelled: true, stopped });
+  return json(200, {
+    turnId: params.turnId ?? run.workflowId,
+    cancelled: true,
+    stopped,
+  });
 }
 
 /** The run of a turn of `owner`'s thread: the one `turnId` names, else the one in flight. */
@@ -478,6 +596,7 @@ async function findThreadTurnRun(params: {
   readonly storage: WorkflowStorage;
   readonly owner: TurnStreamOwner;
   readonly turnId?: string;
+  readonly latest?: boolean;
 }): Promise<WorkflowState | null> {
   const { storage, owner } = params;
   const belongs = (run: WorkflowState): boolean => {
@@ -510,6 +629,19 @@ async function findThreadTurnRun(params: {
     });
     const run = runs.find(belongs);
     if (run) return run;
+  }
+  if (params.latest === true) {
+    const runs = await storage.listWorkflows({
+      namespace: owner.namespaceId,
+      metadata: {
+        [THREAD_TURN_RUN_METADATA.agentId]: owner.agentId,
+        [THREAD_TURN_RUN_METADATA.threadId]: owner.threadId,
+      },
+      orderBy: "createdAt",
+      orderDir: "desc",
+      limit: 20,
+    });
+    return runs.find(belongs) ?? null;
   }
   return null;
 }
@@ -570,7 +702,10 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
     if (!id) return jsonError(400, "missing_id");
     if (!threadId) return jsonError(400, "missing_threadId");
 
-    const parsed = parseApprovalBody({ req, body: await readJson<ApprovalRequest>(req) });
+    const parsed = parseApprovalBody({
+      req,
+      body: await readJson<ApprovalRequest>(req),
+    });
     if ("error" in parsed) return refusalResponse(parsed);
     const authorized =
       access?.kind === "protected"
@@ -641,10 +776,10 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
           "This agent backend doesn't support approval resume.",
         );
       }
-      // The resumed turn's stream is named after the suspended turn and
-      // the call it waited on.
-      let turnId = `approve-${crypto.randomUUID()}`;
-      let runId: string | undefined;
+      // Approval resumes continue the suspended run's one durable stream:
+      // the turn id and sequence space never restart at the approval call.
+      const turnId = entry.workflowId;
+      const runId = entry.workflowId;
       if (thread.pendingApprovals) {
         const pending = await thread.pendingApprovals();
         const currentEntry = pending.find((p) => p.toolCallId === parsed.toolCallId);
@@ -656,8 +791,6 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
           await lease.release();
           return jsonError(409, "approval_changed");
         }
-        turnId = `${currentEntry.workflowId}/approve/${currentEntry.toolCallId}`;
-        runId = currentEntry.workflowId;
       }
       const out = thread.resumeStream(
         parsed.toolCallId,
@@ -678,10 +811,15 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
         out,
         meta: { ...threadMetaOf({ thread, scoped }), turnId },
         announce: true,
-        ...(runId !== undefined && { runId }),
+        runId,
         onSettled: () => lease.release(),
       });
-      return deps.turnStreams.respond({ stream, fromSeq: 0, onDisconnect: "detach" });
+      await stream.ready;
+      return deps.turnStreams.respond({
+        stream,
+        fromSeq: stream.firstSeq,
+        onDisconnect: "detach",
+      });
     } catch (err) {
       await lease.release();
       return internalError({ code: "resume_failed", err });
@@ -735,7 +873,9 @@ export function listThreadApprovals(deps: AgentGatewayDeps) {
     const opened = await openThreadFromQuery({ deps, req, params });
     if (opened instanceof Response) return opened;
     const pending = (await opened.thread.pendingApprovals?.()) ?? [];
-    const body: ThreadApprovalsResponse = { approvals: pending.map(toPendingApprovalDto) };
+    const body: ThreadApprovalsResponse = {
+      approvals: pending.map(toPendingApprovalDto),
+    };
     return json(200, body);
   };
 }

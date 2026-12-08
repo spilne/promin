@@ -99,6 +99,7 @@ import type { McpRecipeChecker, ScopeAuthorizer } from "../agent-gateway-kit.ts"
 import type { PromotionGate } from "../evals.ts";
 import type { TurnStreamHub } from "./agent-sse.ts";
 import type { Principal, ZoryaSecurity } from "../../security/index.ts";
+import type { RunWatcherPool } from "../../run-poll-watcher.ts";
 
 // ---------------------------------------------------------------------------
 // Response DTOs — UI imports these for typing API responses. Re-export the
@@ -344,6 +345,10 @@ export interface AgentGatewayDeps {
    * only finds turns streaming from this process.
    */
   readonly storage?: WorkflowStorage;
+  /** Shared run pollers wake durable turn readers when their run ends. */
+  readonly runWatchers?: RunWatcherPool;
+  /** Poll interval for durable turn-frame readers. */
+  readonly sseIntervalMs?: number;
   /** Thread and namespace budgets (`ZoryaAgents.budgets`): 429 refusals and the usage routes. */
   readonly budgets?: AgentBudgets;
   /**

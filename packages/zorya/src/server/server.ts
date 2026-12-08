@@ -42,6 +42,7 @@ import type { RemoteDeploymentSweeper } from "./routes/remote-deployments.ts";
 import type { WebhookDeliveryRecovery } from "./routes/webhooks.ts";
 import { RegistryBackedWorkersProvider } from "./routes/workers.ts";
 import { AgentStreamHub } from "./services/agent-stream-hub.ts";
+import { TurnStreamHub } from "./routes/agents/agent-sse.ts";
 import {
   AgentTurnRecovery,
   type RetainedSubagents,
@@ -320,8 +321,12 @@ export class ZoryaServer {
         sockets: this.workerWs,
         advertisements: queued.advertisements,
         clock,
-        ...(wakeups?.coalesceMs !== undefined && { coalesceMs: wakeups.coalesceMs }),
-        ...(wakeups?.followUpMs !== undefined && { followUpMs: wakeups.followUpMs }),
+        ...(wakeups?.coalesceMs !== undefined && {
+          coalesceMs: wakeups.coalesceMs,
+        }),
+        ...(wakeups?.followUpMs !== undefined && {
+          followUpMs: wakeups.followUpMs,
+        }),
         onError: (err) => this.logger.error("[zorya] worker wake-up failed", err),
       });
       this.workerWakeups = workerWakeups;
@@ -329,6 +334,23 @@ export class ZoryaServer {
     }
     const storage = this.workflows.storage;
     const cluster = firstInChain((l) => l.cluster);
+    if (cluster) {
+      // Services need their cluster-derived defaults before dependent
+      // helpers (notably the durable agent turn-stream hub) are built.
+      this.agents?.configureCluster(cluster);
+      this.skills?.configureCluster(cluster);
+      this.fragments?.configureCluster(cluster);
+    }
+    const agentTurnStreams = this.agents
+      ? new TurnStreamHub({
+          clock,
+          cancelWatch: storage,
+          streamStore: storage,
+          ...(this.agents.streaming !== undefined && {
+            limits: this.agents.streaming,
+          }),
+        })
+      : undefined;
     if (config.retention) {
       this.retention = new RunRetention({
         storage,
@@ -347,6 +369,9 @@ export class ZoryaServer {
         agents: this.agents,
         storage,
         clock,
+        ...(agentTurnStreams !== undefined && {
+          turnStreams: agentTurnStreams,
+        }),
         ...(cluster !== undefined && { cluster }),
         ...(config.security !== undefined && { security: this.security }),
         onError: (message, err) => this.logger.error(`[zorya] ${message}`, err),
@@ -385,7 +410,10 @@ export class ZoryaServer {
         retention: this.retention,
         namespaces: namespaces && {
           start: async () => {
-            const adopted = await adoptStoredNamespaces({ registry: namespaces, storage });
+            const adopted = await adoptStoredNamespaces({
+              registry: namespaces,
+              storage,
+            });
             if (adopted.length > 0) {
               this.logger.log(
                 `[zorya] namespaces: registered ${adopted.join(", ")} from stored runs`,
@@ -411,11 +439,6 @@ export class ZoryaServer {
       new InMemoryWorkerRegistry({ clock });
     if (cluster) {
       this.cluster = cluster;
-      // After their scan at start, one instance at a time keeps reconciling
-      // each scanned folder into the shared registry.
-      this.agents?.configureCluster(cluster);
-      this.skills?.configureCluster(cluster);
-      this.fragments?.configureCluster(cluster);
       // A clustered deployment needs every store this server holds shared
       // too: the version registry (a promote on one instance routes starts
       // on all), the worker registry (every instance shows and routes to
@@ -486,7 +509,9 @@ export class ZoryaServer {
       clock,
       onError: ({ workflowId, error }) =>
         this.logger.error(`[zorya] run watch ${workflowId}: storage poll failed`, error),
-      ...(config.sseIntervalMs !== undefined && { intervalMs: config.sseIntervalMs }),
+      ...(config.sseIntervalMs !== undefined && {
+        intervalMs: config.sseIntervalMs,
+      }),
     });
 
     const router = (this.router = new Router({
@@ -549,10 +574,22 @@ export class ZoryaServer {
         security: this.security,
         storage,
         clock,
+        ...(agentTurnStreams !== undefined && {
+          turnStreams: agentTurnStreams,
+        }),
+        runWatchers: this.runWatchers,
+        ...(config.sseIntervalMs !== undefined && {
+          sseIntervalMs: config.sseIntervalMs,
+        }),
       });
     }
     if (this.skills) mountSkills({ router, skills: this.skills, agents: this.agents });
-    if (this.fragments) mountFragments({ router, fragments: this.fragments, agents: this.agents });
+    if (this.fragments)
+      mountFragments({
+        router,
+        fragments: this.fragments,
+        agents: this.agents,
+      });
     if (this.secrets) {
       mountSecrets({
         router,
@@ -603,7 +640,13 @@ export class ZoryaServer {
         namespaces,
       });
     }
-    mountSchedules({ router, scheduler: this.scheduler, storage, clock, namespaces });
+    mountSchedules({
+      router,
+      scheduler: this.scheduler,
+      storage,
+      clock,
+      namespaces,
+    });
     if (config.remoteWorkers) {
       mountRpc({
         router,
@@ -644,7 +687,10 @@ export class ZoryaServer {
     if (this.stopping && !isProbePath(path)) return jsonError(503, "shutting_down");
 
     if (isOperatorApiPath({ method: req.method, path })) {
-      const principal = await this.security.authenticate({ request: req, plane: "operator" });
+      const principal = await this.security.authenticate({
+        request: req,
+        plane: "operator",
+      });
       if (!principal) return jsonError(401, "unauthorized");
       setRequestPrincipal({ req, principal });
     } else {

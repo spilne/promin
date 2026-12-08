@@ -138,9 +138,9 @@ export function subscribeSse(params: {
  * the connection drops before a terminal message, reconnect to
  * `resumeUrl` with `Last-Event-ID` set to the last id received, so the
  * server sends only what came after (nothing is delivered twice). Gives
- * up after `maxReconnects` failed attempts in a row, or when the server
- * no longer has the stream (404). Throws `SseHttpError` when `start`
- * answers non-2xx.
+ * up after `maxReconnects` failed attempts in a row. A resume-time 404 is
+ * retryable because another replica may still be recovering the turn.
+ * Throws `SseHttpError` when `start` answers non-2xx.
  *
  * Resolves `ended` after a terminal message (or a clean end without one
  * and nothing to resume from), `lost` when it gave up. A first request
@@ -188,9 +188,10 @@ export async function readResumableSse(params: {
         if (!res.ok || !res.body) throw new SseHttpError(res.status);
       } else {
         headers.set("last-event-id", lastEventId!);
-        res = await doFetch(params.resumeUrl, { headers, signal: params.signal });
-        // The server no longer has the stream: nothing left to resume.
-        if (res.status === 404) return "lost";
+        res = await doFetch(params.resumeUrl, {
+          headers,
+          signal: params.signal,
+        });
         if (!res.ok || !res.body) throw new SseHttpError(res.status);
       }
       await readSseBody({ body: res.body, onMessage });

@@ -476,7 +476,11 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
 
   async invoke(input: AgentInput, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
     const capture = makeCapture(opts);
-    const result = await this.runOnce({ input, ...(opts && { opts }), capture });
+    const result = await this.runOnce({
+      input,
+      ...(opts && { opts }),
+      capture,
+    });
     return resolvedOutput<TOutput>({ result, capture });
   }
 
@@ -531,7 +535,10 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         resolveAccess: (securityContext?: RunSecurityContext) => resolveAccess(id, securityContext),
       });
     }
-    return new LocalAgent<TOutput>({ ...this.config, retrievers: Object.freeze(secured) });
+    return new LocalAgent<TOutput>({
+      ...this.config,
+      retrievers: Object.freeze(secured),
+    });
   }
 
   /** Recipe id this agent runs as (`config.agentId`, else the loop name). */
@@ -582,7 +589,10 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         // reaches this one however it was created.
         await this.config.memory.createThread(key, {
           resourceId,
-          metadata: { ...opts.metadata, [THREAD_AGENT_METADATA_KEY]: this.agentId() },
+          metadata: {
+            ...opts.metadata,
+            [THREAD_AGENT_METADATA_KEY]: this.agentId(),
+          },
         });
         created = true;
       }
@@ -611,7 +621,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       runner: this.config.runner,
       memory: this.config.memory,
       approvals: this.approvalStore(),
-      ...(this.config.approvalTtlMs !== undefined && { approvalTtlMs: this.config.approvalTtlMs }),
+      ...(this.config.approvalTtlMs !== undefined && {
+        approvalTtlMs: this.config.approvalTtlMs,
+      }),
       created,
       agentId: this.agentId(),
       ...(securityContext !== undefined && { securityContext }),
@@ -619,8 +631,12 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       autoDistill: this.config.autoDistill === false ? undefined : this.config.autoDistill,
       consolidator: () => this.resolveConsolidator(),
       contextBudget: this.config.contextBudget,
-      ...(this.config.retrievers !== undefined && { retrievers: this.config.retrievers }),
-      ...(this.config.budgets !== undefined && { budgets: this.config.budgets }),
+      ...(this.config.retrievers !== undefined && {
+        retrievers: this.config.retrievers,
+      }),
+      ...(this.config.budgets !== undefined && {
+        budgets: this.config.budgets,
+      }),
     });
   }
 
@@ -640,14 +656,25 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       throw new Error("LocalAgent.forkThread requires a different, non-empty thread id");
     }
     // thread() enforces both namespace and resource ownership.
-    const parentHandle = await this.thread(parentThreadId, { ...opts, createIfMissing: false });
+    const parentHandle = await this.thread(parentThreadId, {
+      ...opts,
+      createIfMissing: false,
+    });
     // A suspended turn owns an unfinished tool exchange; the fork would not carry it.
     const pending = (await parentHandle.pendingApprovals?.()) ?? [];
     if (pending.length) throw new ThreadAwaitingApprovalError(pending);
     const namespaceId = opts.namespaceId ?? this.config.namespaceId!;
     const resourceId = opts.resourceId ?? this.config.resourceId;
-    const parentKey: ThreadKey = { namespaceId, resourceId, threadId: parentThreadId };
-    const childKey: ThreadKey = { namespaceId, resourceId, threadId: newThreadId };
+    const parentKey: ThreadKey = {
+      namespaceId,
+      resourceId,
+      threadId: parentThreadId,
+    };
+    const childKey: ThreadKey = {
+      namespaceId,
+      resourceId,
+      threadId: newThreadId,
+    };
     const parent = await memory.getThread(parentKey);
     if (!parent) throw new ThreadNotFoundError({ namespaceId, threadId: parentThreadId });
     const messages = await memory.getMessages(parentKey);
@@ -731,7 +758,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         // Copy whole records, retired history included, so supersession chains,
         // timestamps and confidence survive. Entity relations are scoped to the
         // resource, which the child shares, so there is nothing to copy for them.
-        const facts = await memory.listThreadFacts(parentKey, { includeRetired: true });
+        const facts = await memory.listThreadFacts(parentKey, {
+          includeRetired: true,
+        });
         // Listing puts retired facts last; restore write order for the child.
         const ordered = facts
           .map((fact, index) => ({ fact, index }))
@@ -790,7 +819,12 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         },
       };
     }
-    return { tools: this.withAutoTools({ scope, userTools: this.config.agent.tools ?? {} }) };
+    return {
+      tools: this.withAutoTools({
+        scope,
+        userTools: this.config.agent.tools ?? {},
+      }),
+    };
   }
 
   private withAutoTools(params: {
@@ -802,11 +836,15 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       sources: {
         agentId: this.agentId(),
         ...(config.memory && { memory: config.memory }),
-        ...(config.autoMemoryTool !== undefined && { autoMemoryTool: config.autoMemoryTool }),
+        ...(config.autoMemoryTool !== undefined && {
+          autoMemoryTool: config.autoMemoryTool,
+        }),
         ...(config.memoryEmbedder && { memoryEmbedder: config.memoryEmbedder }),
         ...(config.memoryRecall && { memoryRecall: config.memoryRecall }),
         ...(config.network && { network: config.network }),
-        ...(config.resourceId !== undefined && { boundResourceId: config.resourceId }),
+        ...(config.resourceId !== undefined && {
+          boundResourceId: config.resourceId,
+        }),
         ...(config.ownerId !== undefined && { ownerId: config.ownerId }),
         ...(config.retrievers && { retrievers: config.retrievers }),
         ...(config.capabilities && { capabilities: config.capabilities }),
@@ -872,7 +910,11 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     if (limits === false || !this.config.memory || inner instanceof RateLimitedConsolidator) {
       return inner;
     }
-    return new RateLimitedConsolidator({ inner, memory: this.config.memory, limits });
+    return new RateLimitedConsolidator({
+      inner,
+      memory: this.config.memory,
+      limits,
+    });
   }
 
   async compactThread(threadId: string, opts?: CompactThreadOptions): Promise<EpisodicRecord> {
@@ -960,7 +1002,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       bus: params.bus ?? new SessionEventBus(),
       signal: params.signal,
       ...(params.approvalIndex && { approvalIndex: params.approvalIndex }),
-      ...(params.onApprovalRequired && { onApprovalRequired: params.onApprovalRequired }),
+      ...(params.onApprovalRequired && {
+        onApprovalRequired: params.onApprovalRequired,
+      }),
     });
   }
 
@@ -990,7 +1034,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         }),
         allowed: params.allowedTools,
       }),
-      ...(params.onApprovalRequired && { onApprovalRequired: params.onApprovalRequired }),
+      ...(params.onApprovalRequired && {
+        onApprovalRequired: params.onApprovalRequired,
+      }),
     };
     const workflow = buildTurnWorkflow<TOutput>({
       engine,
@@ -1020,7 +1066,10 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   private async turnInput(
     input: AgentInput,
     securityContext?: RunSecurityContext,
-  ): Promise<{ input: TurnInput; retrieverFailures: ReadonlyArray<RetrieverFailure> }> {
+  ): Promise<{
+    input: TurnInput;
+    retrieverFailures: ReadonlyArray<RetrieverFailure>;
+  }> {
     const knowledge = await buildRetrieverContext({
       retrievers: this.config.retrievers,
       query: input.task,
@@ -1056,7 +1105,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       ...(securityContext !== undefined && { securityContext }),
       bus,
       signal: capture.abort.signal,
-      ...(opts?.onApprovalRequired && { onApprovalRequired: opts.onApprovalRequired }),
+      ...(opts?.onApprovalRequired && {
+        onApprovalRequired: opts.onApprovalRequired,
+      }),
       ...(opts?.allowedTools && { allowedTools: opts.allowedTools }),
       ...(budgets &&
         namespaceId !== undefined && {
@@ -1076,7 +1127,11 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     // A retried run keeps its first input; replay reads the journal.
     const existing = await this.config.runner.storage.loadWorkflow(workflowId);
     if (existing) {
-      assertSameTask({ workflowId, input: existing.input, task: frameTask(input) });
+      assertSameTask({
+        workflowId,
+        input: existing.input,
+        task: frameTask(input),
+      });
       return (await this.config.runner.run({
         workflow: wf,
         workflowId,
@@ -1192,7 +1247,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   private toolScope(): import("../tool.ts").ToolScope {
     return {
       namespaceId: this.deps.key.namespaceId,
-      ...(this.deps.key.resourceId !== undefined && { resourceId: this.deps.key.resourceId }),
+      ...(this.deps.key.resourceId !== undefined && {
+        resourceId: this.deps.key.resourceId,
+      }),
       threadId: this.deps.key.threadId,
       agentId: this.deps.agentId,
       ...(this.deps.securityContext !== undefined && {
@@ -1203,7 +1260,11 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
 
   async send(input: AgentInput, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
     const capture = makeCapture(opts);
-    const result = await this.runTurn({ input, ...(opts && { opts }), capture });
+    const result = await this.runTurn({
+      input,
+      ...(opts && { opts }),
+      capture,
+    });
     return resolvedOutput<TOutput>({ result, capture });
   }
 
@@ -1225,7 +1286,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       callId,
       decision,
       capture,
-      ...(opts?.expectedApproval !== undefined && { expectedApproval: opts.expectedApproval }),
+      ...(opts?.expectedApproval !== undefined && {
+        expectedApproval: opts.expectedApproval,
+      }),
     });
     return resolvedOutput<TOutput>({ result, capture });
   }
@@ -1241,7 +1304,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
         callId,
         decision,
         capture,
-        ...(opts?.expectedApproval !== undefined && { expectedApproval: opts.expectedApproval }),
+        ...(opts?.expectedApproval !== undefined && {
+          expectedApproval: opts.expectedApproval,
+        }),
       }),
       capture,
     });
@@ -1266,16 +1331,21 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       turn.agentId !== this.deps.agentId ||
       (existing.namespace ?? this.deps.key.namespaceId) !== this.deps.key.namespaceId
     ) {
-      throw new ThreadTurnNotFoundError({ threadId: this.deps.key.threadId, runId });
+      throw new ThreadTurnNotFoundError({
+        threadId: this.deps.key.threadId,
+        runId,
+      });
     }
-    const result = await this.runWorkflow({
+    const promise = this.runWorkflow({
       workflowId: runId,
       input: existing.input as AgentRunInput,
       persona: this.persona(),
       capture,
+    }).then(async (result) => {
+      await this.afterTurn();
+      return result;
     });
-    await this.afterTurn();
-    return resolvedOutput<TOutput>({ result, capture });
+    return liveOutput<TOutput>({ promise, capture });
   }
 
   /**
@@ -1441,8 +1511,14 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     const { row } = params;
     const run = params.run === undefined ? null : params.run;
     if (run && !isTerminal(run.status) && run.parentWorkflowId !== undefined) {
-      const top = await topLiveDescendant({ storage: this.deps.runner.storage, run });
-      await this.deps.runner.storage.cancelWorkflow({ workflowId: top.workflowId, cascade: true });
+      const top = await topLiveDescendant({
+        storage: this.deps.runner.storage,
+        run,
+      });
+      await this.deps.runner.storage.cancelWorkflow({
+        workflowId: top.workflowId,
+        cascade: true,
+      });
     }
     const key = {
       namespaceId: row.namespaceId,
@@ -1581,7 +1657,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       approved: entry.status === "approved",
       ...(entry.reason !== null && { reason: entry.reason }),
       ...(entry.decidedBy !== null && { by: entry.decidedBy }),
-      ...(entry.decidedByPrincipal !== null && { byPrincipal: entry.decidedByPrincipal }),
+      ...(entry.decidedByPrincipal !== null && {
+        byPrincipal: entry.decidedByPrincipal,
+      }),
     };
     const waiting = waitingStep({ wf, signalName });
     if (waiting) {
@@ -1731,7 +1809,11 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     if (existing) {
       // A retry of a turn that already started: its input is fixed, and
       // must be for the same task.
-      assertSameTask({ workflowId, input: existing.input, task: frameTask(input) });
+      assertSameTask({
+        workflowId,
+        input: existing.input,
+        task: frameTask(input),
+      });
       const persona = this.persona();
       const result = await this.runWorkflow({
         workflowId,
@@ -1791,7 +1873,11 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
 
     const result = await this.runWorkflow({
       workflowId,
-      input: { task: frameTask(input), messages: seed, ...(ceiling && { budget: ceiling }) },
+      input: {
+        task: frameTask(input),
+        messages: seed,
+        ...(ceiling && { budget: ceiling }),
+      },
       persona,
       capture,
       retrieverFailures: knowledge.failures,
@@ -1824,7 +1910,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       runMetadata: threadTurnRunMetadata({
         agentId: this.deps.agentId,
         threadId: this.deps.key.threadId,
-        ...(this.deps.key.resourceId !== undefined && { resourceId: this.deps.key.resourceId }),
+        ...(this.deps.key.resourceId !== undefined && {
+          resourceId: this.deps.key.resourceId,
+        }),
       }),
       approvalIndex: this.approvalIndex(),
       ...(this.deps.budgets && {
@@ -1867,7 +1955,12 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
           source && source.kind !== "user" && message.role === "user"
             ? { ...message, metadata: { source: serializeSource(source) } }
             : message;
-        await this.appendTranscript({ workflowId, phase: "open", messages: [stamped], fence });
+        await this.appendTranscript({
+          workflowId,
+          phase: "open",
+          messages: [stamped],
+          fence,
+        });
       },
       commit: async ({ workflowId, messages }) => {
         await this.appendTranscript({
@@ -1929,7 +2022,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
           input: call.input,
           elevated,
           requestContext: run?.securityContext ?? null,
-          ...(this.deps.approvalTtlMs !== undefined && { ttlMs: this.deps.approvalTtlMs }),
+          ...(this.deps.approvalTtlMs !== undefined && {
+            ttlMs: this.deps.approvalTtlMs,
+          }),
         });
       },
     };
@@ -1940,7 +2035,12 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     const { memory, consolidator, key } = this.deps;
     if (!memory || !consolidator) return;
     if (this.deps.autoCompact) {
-      await maybeAutoCompact({ config: this.deps.autoCompact, memory, key, consolidator });
+      await maybeAutoCompact({
+        config: this.deps.autoCompact,
+        memory,
+        key,
+        consolidator,
+      });
     }
     if (this.deps.autoDistill) {
       await maybeAutoDistill({
@@ -2065,7 +2165,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     const existing = await memory.getThread(this.deps.key);
     if (existing) return existing;
     return await memory.createThread(this.deps.key, {
-      ...(this.deps.key.resourceId !== undefined && { resourceId: this.deps.key.resourceId }),
+      ...(this.deps.key.resourceId !== undefined && {
+        resourceId: this.deps.key.resourceId,
+      }),
       metadata: { [THREAD_AGENT_METADATA_KEY]: this.deps.agentId },
     });
   }
@@ -2236,7 +2338,10 @@ async function childInFlight(params: {
 }): Promise<boolean> {
   const { storage, child } = params;
   if (isTerminal(child.status)) return false;
-  const probe = await storage.tryLock({ workflowId: child.workflowId, lockDurationMs: 1 });
+  const probe = await storage.tryLock({
+    workflowId: child.workflowId,
+    lockDurationMs: 1,
+  });
   if (!probe.acquired) return true;
   await storage
     .releaseLock({
@@ -2316,7 +2421,11 @@ export function threadTurnOfRun(
   const threadId = metadata?.[THREAD_TURN_RUN_METADATA.threadId];
   const resourceId = metadata?.[THREAD_TURN_RUN_METADATA.resourceId];
   if (typeof agentId !== "string" || typeof threadId !== "string") return null;
-  return { agentId, threadId, ...(typeof resourceId === "string" && { resourceId }) };
+  return {
+    agentId,
+    threadId,
+    ...(typeof resourceId === "string" && { resourceId }),
+  };
 }
 
 /**
@@ -2391,7 +2500,9 @@ function serializeSource(
       return {
         kind: "scheduled",
         firedAt: source.firedAt.toISOString(),
-        ...(source.scheduleId !== undefined && { scheduleId: source.scheduleId }),
+        ...(source.scheduleId !== undefined && {
+          scheduleId: source.scheduleId,
+        }),
       };
     case "webhook":
       return {
@@ -2422,9 +2533,15 @@ export type { ThreadRow };
 
 /** The turn's tools narrowed to `allowed` (by name); all of them when `allowed` is absent. */
 function onlyTools(params: {
-  built: { tools?: Record<string, AgentTool<any, any>>; toolRegistry?: ToolRegistry };
+  built: {
+    tools?: Record<string, AgentTool<any, any>>;
+    toolRegistry?: ToolRegistry;
+  };
   allowed: ReadonlyArray<string> | undefined;
-}): { tools?: Record<string, AgentTool<any, any>>; toolRegistry?: ToolRegistry } {
+}): {
+  tools?: Record<string, AgentTool<any, any>>;
+  toolRegistry?: ToolRegistry;
+} {
   const { built, allowed } = params;
   if (allowed === undefined) return built;
   const keep = new Set(allowed);
@@ -2434,7 +2551,10 @@ function onlyTools(params: {
   if (registry) {
     return {
       tools: undefined,
-      toolRegistry: { getTools: () => narrow(registry.getTools()), close: () => registry.close() },
+      toolRegistry: {
+        getTools: () => narrow(registry.getTools()),
+        close: () => registry.close(),
+      },
     };
   }
   return { tools: narrow(built.tools ?? {}) };

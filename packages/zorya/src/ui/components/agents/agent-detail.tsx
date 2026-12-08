@@ -282,7 +282,8 @@ function AgentMetaBadges({
           class="badge badge-sm badge-warning"
           title={`Recipe references tools that aren't wired: ${missingTools.join(", ")}`}
         >
-          ⚠ {missingTools.length} broken tool{missingTools.length > 1 ? "s" : ""}
+          ⚠ {missingTools.length} broken tool
+          {missingTools.length > 1 ? "s" : ""}
         </span>
       )}
     </div>
@@ -362,7 +363,10 @@ function IdentityBar({
             class="input input-bordered input-xs font-mono w-36"
             value={tenant.resourceId}
             onInput={(e) =>
-              onChange({ ...tenant, resourceId: (e.target as HTMLInputElement).value })
+              onChange({
+                ...tenant,
+                resourceId: (e.target as HTMLInputElement).value,
+              })
             }
           />
           <button
@@ -682,7 +686,10 @@ export function ChatPane({
       .then(({ approvals }) => {
         const first = approvals[0];
         if (cancelled || !first) return;
-        setPendingApproval({ toolCallId: first.toolCallId, toolName: first.toolName });
+        setPendingApproval({
+          toolCallId: first.toolCallId,
+          toolName: first.toolName,
+        });
       })
       // A brand-new thread answers 404 — nothing pending.
       .catch(() => {});
@@ -694,6 +701,7 @@ export function ChatPane({
   // level so the Schedules button in the header can flip it.
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const abortRef = useRef<{ abort: () => void } | null>(null);
+  const streamedDeltasRef = useRef<Array<{ seq: number; text: string }>>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Keep refs so the background poll interval can read the latest values
   // without needing to restart the interval on every render.
@@ -743,8 +751,17 @@ export function ChatPane({
 
   /** Shared SSE handlers — used by both the user-task and resume streams. */
   const streamHandlers = (): Parameters<typeof api.streamAgentThread>[3] => ({
-    onDelta: (delta) => {
+    onDelta: (delta, seq) => {
+      streamedDeltasRef.current.push({
+        seq: seq ?? Number.NEGATIVE_INFINITY,
+        text: delta,
+      });
       setPending((p) => (p ? { ...p, text: p.text + delta } : p));
+    },
+    onReset: ({ fromSeq }) => {
+      streamedDeltasRef.current = streamedDeltasRef.current.filter((delta) => delta.seq < fromSeq);
+      const text = streamedDeltasRef.current.map((delta) => delta.text).join("");
+      setPending((p) => (p ? { ...p, text } : p));
     },
     onApprovalRequested: (info) => {
       setPendingApproval(info);
@@ -770,6 +787,7 @@ export function ChatPane({
     const task = draft.trim();
     if (!task || pending) return;
     setDraft("");
+    streamedDeltasRef.current = [];
     setPendingUser(task);
     setPending({ text: "", done: false });
 
@@ -1017,7 +1035,10 @@ function renderConversation(messages: ReadonlyArray<Message>): preact.JSX.Elemen
     const m = messages[i]!;
     if (m.role === "system" || m.role === "tool") continue;
     if (m.role === "user") {
-      const src = (m.metadata?.source ?? null) as { kind: string; [k: string]: unknown } | null;
+      const src = (m.metadata?.source ?? null) as {
+        kind: string;
+        [k: string]: unknown;
+      } | null;
       if (src && src.kind !== "user") {
         // Strip the `[Scheduled trigger …]` / `[Webhook event …]` prefix that
         // frameTask prepended — the metadata carries the structured info.

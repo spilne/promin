@@ -226,7 +226,7 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
   readonly turnGateInProcess: boolean;
   readonly workerId: string;
   readonly authorizeScope?: ScopeAuthorizer;
-  readonly streaming?: TurnStreamLimits;
+  streaming?: TurnStreamLimits;
   readonly budgets?: AgentBudgets;
   readonly turnRecovery: AgentTurnRecoveryOptions | false;
   /**
@@ -356,6 +356,9 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
    */
   configureCluster(cluster: ZoryaCluster): void {
     this.cluster = cluster;
+    if (this.streaming?.persist === undefined) {
+      this.streaming = { ...this.streaming, persist: true };
+    }
   }
 
   async start(): Promise<void> {

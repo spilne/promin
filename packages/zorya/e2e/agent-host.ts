@@ -92,7 +92,10 @@ const llm: LLMProvider = {
   chat: async ({ messages, signal }) => {
     const last = messages[messages.length - 1];
     if (last?.role === "tool") {
-      return { content: `${instanceId} got: ${String(last.content)}`, finishReason: "stop" };
+      return {
+        content: `${instanceId} got: ${String(last.content)}`,
+        finishReason: "stop",
+      };
     }
     const task = typeof last?.content === "string" ? last.content : "";
     const write = /write:([^:\s]+):(.*)/s.exec(task);
@@ -117,7 +120,7 @@ const llm: LLMProvider = {
         toolCalls: [{ id: `read-${read[1]}`, name: "readFile", input: { path: read[1] } }],
       };
     }
-    const slow = /slow:(\d+):(.*)/s.exec(task);
+    const slow = /(?:slow|streamkill):(\d+):(.*)/s.exec(task);
     if (slow) {
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(resolve, Number(slow[1]));
@@ -133,7 +136,42 @@ const llm: LLMProvider = {
       return { content: `${instanceId} says ${slow[2]}`, finishReason: "stop" };
     }
     const echo = /echo:(.*)/s.exec(task);
-    return { content: `${instanceId} says ${echo ? echo[1] : task}`, finishReason: "stop" };
+    return {
+      content: `${instanceId} says ${echo ? echo[1] : task}`,
+      finishReason: "stop",
+    };
+  },
+  chatStream: async function* (params) {
+    const last = params.messages[params.messages.length - 1];
+    const task = typeof last?.content === "string" ? last.content : "";
+    const interrupted = /streamkill:(\d+):(.*)/s.exec(task);
+    if (interrupted) {
+      yield { delta: `${instanceId} partial ` };
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, Number(interrupted[1]));
+        params.signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(new DOMException("aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+      yield { delta: `${instanceId} says ${interrupted[2]}` };
+      yield { delta: "", finishReason: "stop" };
+      return;
+    }
+    const response = await llm.chat(params);
+    if (response.content) yield { delta: response.content };
+    yield {
+      delta: "",
+      finishReason: response.finishReason,
+      ...(response.toolCalls !== undefined && {
+        toolCalls: response.toolCalls,
+      }),
+      ...(response.usage !== undefined && { usage: response.usage }),
+    };
   },
 };
 
@@ -186,7 +224,10 @@ if (!(await agentRegistry.get({ id: "worker" }))) {
         type: "local",
         model: { provider: "scripted", id: "task-script" },
         role: {
-          inline: { systemPrompt: "A scripted test agent.", tools: ["readFile", "writeFile"] },
+          inline: {
+            systemPrompt: "A scripted test agent.",
+            tools: ["readFile", "writeFile"],
+          },
         },
       },
     })
@@ -201,7 +242,9 @@ const server = new ZoryaServer({
   workflows,
   agents,
   fragments,
-  remoteWorkers: { workerRegistry: await PostgresWorkerRegistry.create({ db, instanceId }) },
+  remoteWorkers: {
+    workerRegistry: await PostgresWorkerRegistry.create({ db, instanceId }),
+  },
   logger: {
     log: () => {},
     warn: () => {},

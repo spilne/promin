@@ -89,6 +89,20 @@ describe("clustered server — agent stores", () => {
     expect(() => clusteredServer({ stack, agents: sharedAgents(stack) })).not.toThrow();
   });
 
+  it("enables durable agent stream frames by default in a clustered server", () => {
+    const stack = createSqliteZoryaStack({ path: ":memory:" });
+    const agents = sharedAgents(stack);
+    expect(agents.streaming).toBeUndefined();
+
+    clusteredServer({ stack, agents });
+
+    expect(agents.streaming?.persist).toBe(true);
+
+    const optedOut = sharedAgents(stack, { streaming: { persist: false } });
+    clusteredServer({ stack, agents: optedOut });
+    expect(optedOut.streaming?.persist).toBe(false);
+  });
+
   it("refuses the default in-process turn gate", () => {
     const stack = createSqliteZoryaStack({ path: ":memory:" });
     const agents = sharedAgents(stack, { turnGate: undefined });

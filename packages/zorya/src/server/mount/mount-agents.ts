@@ -99,6 +99,7 @@ import {
   namespaceQueryTarget,
 } from "./agent-route-security.ts";
 import type { SecurityAction, SecurityResourceKind } from "../security/index.ts";
+import type { RunWatcherPool } from "../run-poll-watcher.ts";
 
 function declareRoute(params: {
   readonly router: Router;
@@ -147,6 +148,10 @@ export function mountAgents(params: {
   /** The workflow storage agent turns run on; lets cancel reach a turn on another instance. */
   readonly storage: WorkflowStorage;
   readonly clock: WallClock;
+  /** Shared with turn recovery so recovered output joins the same durable stream. */
+  readonly turnStreams?: TurnStreamHub;
+  readonly runWatchers?: RunWatcherPool;
+  readonly sseIntervalMs?: number;
 }): void {
   const { router, agents, skills, fragments, clock } = params;
   const namespaced = params.namespaces !== undefined ? { namespaces: params.namespaces } : {};
@@ -155,28 +160,43 @@ export function mountAgents(params: {
     resolve: agents.resolve,
     ...(agents.approvals !== undefined && { approvals: agents.approvals }),
     ...(params.security !== undefined && { security: params.security }),
-    ...(agents.instances !== undefined && { instanceRegistry: agents.instances }),
+    ...(agents.instances !== undefined && {
+      instanceRegistry: agents.instances,
+    }),
     ...(agents.roles !== undefined && { roles: agents.roles }),
     ...(agents.turnGate !== undefined && { turnGate: agents.turnGate }),
     workerId: agents.workerId,
     ...(params.secrets !== undefined && { secrets: params.secrets }),
     ...(params.mcp !== undefined && { mcp: params.mcp }),
-    ...(agents.authorizeScope !== undefined && { authorizeScope: agents.authorizeScope }),
+    ...(agents.authorizeScope !== undefined && {
+      authorizeScope: agents.authorizeScope,
+    }),
     ...(agents.budgets !== undefined && { budgets: agents.budgets }),
     ...namespaced,
     ...(params.evals !== undefined && {
       promotionGate: evalPromotionGate({
         evals: params.evals,
-        ...(agents.authorizeScope !== undefined && { authorizeScope: agents.authorizeScope }),
+        ...(agents.authorizeScope !== undefined && {
+          authorizeScope: agents.authorizeScope,
+        }),
       }),
     }),
     clock,
     storage: params.storage,
-    turnStreams: new TurnStreamHub({
-      clock,
-      cancelWatch: params.storage,
-      ...(agents.streaming !== undefined && { limits: agents.streaming }),
+    ...(params.runWatchers !== undefined && {
+      runWatchers: params.runWatchers,
     }),
+    ...(params.sseIntervalMs !== undefined && {
+      sseIntervalMs: params.sseIntervalMs,
+    }),
+    turnStreams:
+      params.turnStreams ??
+      new TurnStreamHub({
+        clock,
+        cancelWatch: params.storage,
+        streamStore: params.storage,
+        ...(agents.streaming !== undefined && { limits: agents.streaming }),
+      }),
   };
   if (params.retainedSubagents)
     mountRetainedAgentRoutes(agentDeps, params.retainedSubagents, router);
@@ -208,7 +228,11 @@ export function mountAgents(params: {
       protectedAccess({
         resource,
         action,
-        target: agentBodyTarget({ kind: resource, security: params.security, ...options }),
+        target: agentBodyTarget({
+          kind: resource,
+          security: params.security,
+          ...options,
+        }),
       }),
       handler,
     );
@@ -226,7 +250,11 @@ export function mountAgents(params: {
       protectedAccess({
         resource,
         action,
-        target: agentQueryTarget({ kind: resource, security: params.security, ...options }),
+        target: agentQueryTarget({
+          kind: resource,
+          security: params.security,
+          ...options,
+        }),
       }),
       handler,
     );
@@ -274,7 +302,10 @@ export function mountAgents(params: {
     "toolset",
     "read",
     agents.toolCatalog
-      ? getToolCatalogHealth({ tools: agents.toolCatalog, agents: agents.registry })
+      ? getToolCatalogHealth({
+          tools: agents.toolCatalog,
+          agents: agents.registry,
+        })
       : async () => json(200, { recipes: [], orphans: [] }),
   );
   org(
@@ -310,7 +341,9 @@ export function mountAgents(params: {
     agents.retrievers
       ? listCatalogRetrievers({
           retrievers: agents.retrievers,
-          ...(agents.authorizeScope !== undefined && { authorizeScope: agents.authorizeScope }),
+          ...(agents.authorizeScope !== undefined && {
+            authorizeScope: agents.authorizeScope,
+          }),
         })
       : async () => json(200, { retrievers: [] }),
   );
@@ -530,7 +563,9 @@ export function mountAgents(params: {
       registry: agents.registry,
       ...(fragmentRegistry && { fragments: fragmentRegistry }),
       ...(agents.roles !== undefined && { roles: agents.roles }),
-      ...(agents.authorizeScope !== undefined && { authorizeScope: agents.authorizeScope }),
+      ...(agents.authorizeScope !== undefined && {
+        authorizeScope: agents.authorizeScope,
+      }),
       ...namespaced,
     };
     route(
@@ -539,7 +574,10 @@ export function mountAgents(params: {
       protectedAccess({
         resource: "memory",
         action: "read",
-        target: namespaceQueryTarget({ kind: "memory", identityQuery: "resourceId" }),
+        target: namespaceQueryTarget({
+          kind: "memory",
+          identityQuery: "resourceId",
+        }),
       }),
       inspectMemory(mem),
     );
@@ -590,7 +628,9 @@ export function mountAgents(params: {
       registry: agents.instances,
       memory: agents.memory,
       agents: agents.registry,
-      ...(agents.authorizeScope !== undefined && { authorizeScope: agents.authorizeScope }),
+      ...(agents.authorizeScope !== undefined && {
+        authorizeScope: agents.authorizeScope,
+      }),
       ...namespaced,
     };
     const instancePointTarget = async ({
@@ -612,7 +652,10 @@ export function mountAgents(params: {
       protectedAccess({
         resource: "memory",
         action: "read",
-        target: namespaceQueryTarget({ kind: "memory", identityQuery: "ownerId" }),
+        target: namespaceQueryTarget({
+          kind: "memory",
+          identityQuery: "ownerId",
+        }),
       }),
       listAgentInstances(inDeps),
     );
@@ -647,19 +690,31 @@ export function mountAgents(params: {
     route(
       "GET",
       "/api/agents/:id/instances/:instanceId",
-      protectedAccess({ resource: "memory", action: "read", target: instancePointTarget }),
+      protectedAccess({
+        resource: "memory",
+        action: "read",
+        target: instancePointTarget,
+      }),
       getAgentInstance(inDeps),
     );
     route(
       "PATCH",
       "/api/agents/:id/instances/:instanceId",
-      protectedAccess({ resource: "memory", action: "write", target: instancePointTarget }),
+      protectedAccess({
+        resource: "memory",
+        action: "write",
+        target: instancePointTarget,
+      }),
       updateAgentInstance(inDeps),
     );
     route(
       "DELETE",
       "/api/agents/:id/instances/:instanceId",
-      protectedAccess({ resource: "memory", action: "erase", target: instancePointTarget }),
+      protectedAccess({
+        resource: "memory",
+        action: "erase",
+        target: instancePointTarget,
+      }),
       deleteAgentInstance(inDeps),
     );
     route(
@@ -668,7 +723,10 @@ export function mountAgents(params: {
       protectedAccess({
         resource: "memory",
         action: "read",
-        target: namespaceQueryTarget({ kind: "memory", identityQuery: "ownerId" }),
+        target: namespaceQueryTarget({
+          kind: "memory",
+          identityQuery: "ownerId",
+        }),
       }),
       listInstancesAcrossAgents(inDeps),
     );

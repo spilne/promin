@@ -120,7 +120,11 @@ describe("readResumableSse", () => {
   const isTerminal = (m: SseMessage) => m.event === "finish";
 
   it("resumes a dropped stream after the last event id without repeating events", async () => {
-    const requests: Array<{ url: string; method: string; lastEventId: string | null }> = [];
+    const requests: Array<{
+      url: string;
+      method: string;
+      lastEventId: string | null;
+    }> = [];
     const fetchImpl = (async (url: string, init: RequestInit) => {
       const headers = new Headers(init.headers);
       requests.push({
@@ -168,7 +172,30 @@ describe("readResumableSse", () => {
     expect(text).toBe("Hello");
   });
 
-  it("gives up when the server no longer has the stream", async () => {
+  it("retries a transient 404 while a recovered stream becomes visible", async () => {
+    let calls = 0;
+    const fetchImpl = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(droppingBodyOf(['id: t:0\ndata: {"delta":"a"}\n\n']));
+      }
+      if (calls === 2) return new Response("not visible yet", { status: 404 });
+      return new Response(bodyOf(['id: t:1\nevent: finish\ndata: {"text":"answer"}\n\n']));
+    }) as unknown as typeof fetch;
+    const outcome = await readResumableSse({
+      start: { url: "http://x/stream", init: { method: "POST" } },
+      resumeUrl: "http://x/stream?scope",
+      signal: new AbortController().signal,
+      isTerminal,
+      onMessage: () => {},
+      fetchImpl,
+      sleep: async () => {},
+    });
+    expect(outcome).toBe("ended");
+    expect(calls).toBe(3);
+  });
+
+  it("gives up when the server no longer has the stream after the retry budget", async () => {
     let calls = 0;
     const fetchImpl = (async () => {
       calls += 1;
@@ -182,6 +209,7 @@ describe("readResumableSse", () => {
       signal: new AbortController().signal,
       isTerminal,
       onMessage: () => {},
+      maxReconnects: 1,
       fetchImpl,
       sleep: async () => {},
     });
