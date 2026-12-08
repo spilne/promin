@@ -22,7 +22,9 @@
 //      holder can extend.
 //   3. fn(ctx) — execute the workflow steps, passing `ctx.fenceToken`
 //      down into every storage mutation and watching `ctx.signal`.
-//   4. finally — clear heartbeat timer, release the lock (fenced).
+//   4. finally — clear the heartbeat and release the lock (fenced). Hosts
+//      that opt into `detachOnLockLoss` instead race lease loss against `fn`,
+//      so a worker slot can be freed even when user code ignores abort.
 //
 // Losing the lock:
 //
@@ -33,12 +35,14 @@
 //     then the lock has expired and may be taken, so `ctx.signal` aborts.
 //
 //   - With `maxHoldMs`, a driver that has held the lock that long stops
-//     heartbeating and `ctx.signal` aborts (cause: `WorkflowMaxHoldExceededError`),
-//     so a handler that never settles cannot keep the run forever: the lease
-//     expires and recovery reclaims it.
+//     heartbeating and `ctx.signal` aborts (cause: `WorkflowMaxHoldExceededError`).
+//     With `detachOnLockLoss`, `withLock` rejects and releases immediately
+//     even when the handler never settles, so recovery need not wait for the
+//     lease to expire.
 //
-//   The abort reason is a `WorkflowLockLostError`. `fn` decides where to
-//   stop (the runner checks between waves); `withLock` never interrupts it.
+//   The abort reason is a `WorkflowLockLostError`. Cooperative code stops at
+//   its next safe point. Worker hosts may detach code that ignores abort; its
+//   late writes are fenced out.
 //
 // Cancels (`watchCancel`):
 //
@@ -96,11 +100,18 @@ export interface WithLockOptions {
    * Upper bound on how long this call holds the lock (ms, from acquiring
    * it). Once reached, the heartbeat stops extending the lease and
    * `LockContext.signal` aborts with a `WorkflowLockLostError` whose `cause`
-   * is a `WorkflowMaxHoldExceededError`. The lease then expires within
-   * `lockDurationMs` and another driver can reclaim the run, even if `fn`
-   * never settles. Default: unbounded.
+   * is a `WorkflowMaxHoldExceededError`. The fenced lock is released and
+   * another driver can reclaim the run even if `fn` never settles. Default:
+   * unbounded.
    */
   maxHoldMs?: number;
+  /**
+   * Return and release the fenced lock as soon as the lease is lost, even if
+   * `fn` ignores its abort signal. Intended for queue workers that must free a
+   * slot and hand the run to a peer. Detached external effects may therefore
+   * be observed more than once. Default: false.
+   */
+  detachOnLockLoss?: boolean;
   /**
    * Time source. Drives the heartbeat interval via `clock.setInterval`.
    * Default: real system clock. Tests pass a `FakeWallClock` so advancing
@@ -216,6 +227,7 @@ export async function withLock<T>(params: {
   const lost = new AbortController();
   const acquiredMs = clock.currentTimeMs();
   const maxHoldMs = params.options?.maxHoldMs;
+  const detachOnLockLoss = params.options?.detachOnLockLoss === true;
   let lastExtendedMs = acquiredMs;
   let released = false;
 
@@ -236,20 +248,6 @@ export async function withLock<T>(params: {
       );
     }
   };
-
-  const external = params.options?.signal;
-  const abandon = (): void => {
-    if (lost.signal.aborted) return;
-    lost.abort(
-      new WorkflowLockLostError({
-        workflowId,
-        message: `Stopped driving workflow "${workflowId}": the run was abandoned`,
-        cause: external?.reason,
-      }),
-    );
-  };
-  if (external?.aborted) abandon();
-  else external?.addEventListener("abort", abandon, { once: true });
 
   const lostLease = (cause?: unknown): void => {
     lost.abort(
@@ -321,24 +319,76 @@ export async function withLock<T>(params: {
     );
   }, heartbeatMs);
 
+  let releasePromise: Promise<void> | undefined;
+  const release = (): Promise<void> => {
+    if (releasePromise) return releasePromise;
+    released = true;
+    heartbeatHandle.clear();
+    try {
+      releasePromise = storage.releaseLock({ workflowId, guard }).catch(() => undefined);
+    } catch {
+      releasePromise = Promise.resolve();
+    }
+    return releasePromise;
+  };
+
+  const external = params.options?.signal;
+  const abandon = (): void => {
+    if (lost.signal.aborted) return;
+    lost.abort(
+      new WorkflowLockLostError({
+        workflowId,
+        message: `Stopped driving workflow "${workflowId}": the run was abandoned`,
+        cause: external?.reason,
+      }),
+    );
+    if (detachOnLockLoss) {
+      // A worker step may ignore its abort signal forever. Release now, under
+      // this holder's fence, so another worker needn't wait for that promise
+      // (or the lease) before taking over. Late writes retain the old fence.
+      void release();
+    }
+  };
+  if (external?.aborted) abandon();
+  else external?.addEventListener("abort", abandon, { once: true });
+
+  let rejectLeaseLoss: ((reason: unknown) => void) | undefined;
+  const leaseLost = detachOnLockLoss
+    ? new Promise<never>((_, reject) => {
+        rejectLeaseLoss = reject;
+      })
+    : undefined;
+  const onLeaseLost = (): void => rejectLeaseLoss?.(lost.signal.reason);
+  if (detachOnLockLoss) {
+    if (lost.signal.aborted) onLeaseLost();
+    else lost.signal.addEventListener("abort", onLeaseLost, { once: true });
+  }
+
+  let work: Promise<T>;
   try {
-    return await fn({
+    work = fn({
       fenceToken: token,
       signal: run.signal,
       leaseSignal: lost.signal,
       ...(state !== undefined && { state }),
     });
+  } catch (error) {
+    work = Promise.reject(error);
+  }
+
+  try {
+    return leaseLost === undefined ? await work : await Promise.race([work, leaseLost]);
   } finally {
-    released = true;
-    heartbeatHandle.clear();
     external?.removeEventListener("abort", abandon);
     lost.signal.removeEventListener("abort", abortRun);
-    try {
-      await storage.releaseLock({ workflowId, guard });
-    } catch {
-      // Never let a failed release replace fn's result or error; the lock
-      // expires on its own `lockDurationMs` after the last heartbeat.
-    }
+    if (detachOnLockLoss) lost.signal.removeEventListener("abort", onLeaseLost);
+    // Once the lease is lost, the caller returns without waiting for user
+    // code that ignored its signal. Keep its eventual rejection handled;
+    // every late storage mutation still carries the stale fence token.
+    if (detachOnLockLoss && lost.signal.aborted) void work.catch(() => undefined);
+    // Never let a failed release replace fn's result or error; `release`
+    // swallows it and the lock expires after the last heartbeat instead.
+    await release();
   }
 }
 

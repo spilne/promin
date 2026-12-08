@@ -140,6 +140,33 @@ postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
   );
 
   it(
+    "a worker stopped gracefully releases its run before the lock lease expires",
+    async () => {
+      const { url } = await startHost({ port: await freePort(), instanceId: "drain-host" });
+      const draining = await startWorker({ url, workerId: "draining" });
+      await trigger({ url, name: "e2e-slow", input: { ms: 2_000 }, workflowId: "drain-1" });
+      await waitUntil({
+        what: "the draining worker to finish the first step",
+        check: async () => (await stepResult("drain-1", "first")) !== undefined,
+      });
+      const survivor = await startWorker({ url, workerId: "drain-survivor" });
+
+      const stoppedAt = Date.now();
+      await draining.stop();
+      await waitUntil({
+        what: "drain-1 to complete after graceful handover",
+        check: completed(["drain-1"]),
+        timeoutMs: 8_000,
+      });
+
+      expect(Date.now() - stoppedAt).toBeLessThan(8_000);
+      expect((await stepResult("drain-1", "first"))?.pid).toBe(draining.pid);
+      expect((await stepResult("drain-1", "second"))?.pid).toBe(survivor.pid);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
     "Zorya killed and restarted mid-run: the worker's writes ride it out",
     async () => {
       const port = await freePort();

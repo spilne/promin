@@ -247,6 +247,9 @@ export async function runWorkflowOrchestration(
           heartbeatIntervalMs: ctx.lock.heartbeatIntervalMs,
         }),
         ...(ctx.lock?.maxHoldMs !== undefined && { maxHoldMs: ctx.lock.maxHoldMs }),
+        ...(ctx.lock?.detachOnLockLoss !== undefined && {
+          detachOnLockLoss: ctx.lock.detachOnLockLoss,
+        }),
         clock,
         loadState: true,
         watchCancel: true,

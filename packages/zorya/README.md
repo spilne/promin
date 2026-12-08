@@ -1128,6 +1128,8 @@ const worker = new ZoryaWorker({
   workflows: [hello],
   workerId: process.env.WORKER_ID, // stable per process; default: random
   concurrency: 10, // most runs driven at once
+  lock: { maxHoldMs: 30 * 60_000 }, // detach a run that never reaches a safe point
+  defaultStepTimeoutMs: 15 * 60_000, // optional; unset means no runner default
 });
 worker.start();
 await worker.ready(); // registered and advertised
@@ -1167,6 +1169,21 @@ What the worker does:
 Step bodies are at-least-once: a run resumed after a crash re-runs the step
 that was in flight. Make them idempotent.
 
+`worker.stop({ timeoutMs })` uses one deadline for the whole drain. It stops
+claiming, marks the registry row draining and withdraws advertisements before
+waiting. At the deadline it aborts each remaining run, releases its lock under
+the current fence, and releases its start with zero delay. A handler that
+ignores abort can continue executing in the old process, but cannot commit
+workflow state after a peer acquires a new fence. External effects already in
+flight remain ambiguous, so keep them idempotent and normally set the process
+termination grace period above the worker timeout plus a few seconds.
+
+`lock.maxHoldMs` provides the same escape hatch for a handler that never
+settles while the worker remains alive: the worker frees the slot and another
+start can run. Set it above the longest legitimate run. The optional
+`defaultStepTimeoutMs` bounds each step attempt instead; it is unset by default
+for backward compatibility, and `null` explicitly disables a host default.
+
 `ZoryaWorker.builder()` builds the same `ZoryaWorkerConfig` fluently, one
 setter per field; `.workflow()` and `.workflows(...)` add to the hosted
 definitions across calls, and `build()` throws without a `client()` or a
@@ -1179,6 +1196,8 @@ const worker = ZoryaWorker.builder()
   .workflow(paymentWorkflow)
   .capabilities(["payments"])
   .concurrency(4)
+  .lock({ maxHoldMs: 30 * 60_000 })
+  .defaultStepTimeoutMs(15 * 60_000)
   .sampleInput(sampleInputFor)
   .build();
 ```

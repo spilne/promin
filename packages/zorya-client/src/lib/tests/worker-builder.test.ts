@@ -60,6 +60,7 @@ describe("ZoryaWorker.builder()", () => {
       pollWorkflowStarts: { intervalMs: 100, jitter: 0, claimHeartbeatMs: 1_000 },
       lockedRetryDelayMs: 250,
       lock: { durationMs: 60_000, heartbeatIntervalMs: 10_000 },
+      defaultStepTimeoutMs: 15 * 60_000,
       clock,
       sampleInput,
       version: "2.1.0",
@@ -80,6 +81,7 @@ describe("ZoryaWorker.builder()", () => {
       .pollWorkflowStarts(expected.pollWorkflowStarts)
       .lockedRetryDelayMs(expected.lockedRetryDelayMs)
       .lock(expected.lock)
+      .defaultStepTimeoutMs(expected.defaultStepTimeoutMs)
       .clock(expected.clock)
       .sampleInput(expected.sampleInput)
       .version(expected.version)
@@ -106,6 +108,16 @@ describe("ZoryaWorker.builder()", () => {
       .buildConfig();
     expect(config.pollWorkflowStarts).toBe(false);
     expect(config.controlSocket).toBe(false);
+  });
+
+  it("sets the default timeout for worker-driven steps", () => {
+    const config = ZoryaWorker.builder()
+      .client(client)
+      .workflow(greet)
+      .defaultStepTimeoutMs(15 * 60_000)
+      .buildConfig();
+
+    expect(config.defaultStepTimeoutMs).toBe(15 * 60_000);
   });
 
   it("builds a worker from the config", () => {

@@ -564,7 +564,15 @@ picked up by orphan recovery (after `orphanGraceMs`) on a surviving
 instance, or on this one after it restarts. Agent thread turns are
 recovered the same way by `AgentTurnRecovery` (see
 [Agents on several instances](#agents-on-several-instances)). Workers stopped with
-`worker.stop({ timeoutMs })` finish or release their runs the same way.
+`worker.stop({ timeoutMs })` first stop claiming, mark themselves draining and
+withdraw advertisements. The timeout is one deadline for the whole operation,
+not one timeout per phase. At it, unfinished runs release their fenced run
+locks and starts immediately so peers do not wait for lease expiry. Set the
+worker pod's `terminationGracePeriodSeconds` above that timeout plus a few
+seconds. A non-idempotent external side effect already executing when the
+deadline arrives can still complete even though its workflow checkpoint is
+fenced out; choose a timeout above the longest such activity or make it
+idempotent.
 
 ## Checklist
 

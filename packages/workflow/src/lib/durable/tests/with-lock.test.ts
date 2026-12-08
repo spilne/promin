@@ -68,6 +68,38 @@ describe("withLock", () => {
     );
   });
 
+  it("releases the fenced lock on external abort before a hung function settles", async () => {
+    const controller = new AbortController();
+    let finish!: () => void;
+    let abandoned: unknown;
+    const done = withLock({
+      storage,
+      workflowId: "wf-abandoned",
+      fn: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      options: { signal: controller.signal, detachOnLockLoss: true },
+    });
+    const observed = done.catch((error: unknown) => {
+      abandoned = error;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    controller.abort(new Error("worker is draining"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(
+      (await storage.tryLock({ workflowId: "wf-abandoned", lockDurationMs: 60_000 })).acquired,
+    ).toBe(true);
+
+    finish();
+    await observed;
+    expect(abandoned).toMatchObject({ _tag: "WorkflowLockLostError" });
+  });
+
   it("heartbeat extends lock during execution", async () => {
     // FakeWallClock drives both the heartbeat interval and fn's own sleep, so
     // advancing time fires callbacks deterministically — no real 150ms wait,
@@ -144,6 +176,46 @@ describe("withLock", () => {
     clock.advance(200);
 
     expect(await lostReason).toMatchObject({ _tag: "WorkflowLockLostError" });
+  });
+
+  it("returns lock loss at maxHoldMs even when the function ignores abort", async () => {
+    const clock = FakeWallClock.create(0);
+    const clockedStorage = new InMemoryWorkflowStorage({ clock });
+    let finish!: () => void;
+    let rejected: unknown;
+    const done = withLock({
+      storage: clockedStorage,
+      workflowId: "wf-hung",
+      fn: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      options: {
+        heartbeatIntervalMs: 50,
+        lockDurationMs: 200,
+        maxHoldMs: 100,
+        detachOnLockLoss: true,
+        clock,
+      },
+    });
+    const observed = done.catch((error: unknown) => {
+      rejected = error;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    clock.advance(100);
+    await Promise.resolve();
+    await Promise.resolve();
+    const reacquiredAtMaxHold = (
+      await clockedStorage.tryLock({ workflowId: "wf-hung", lockDurationMs: 200 })
+    ).acquired;
+
+    finish();
+    await observed;
+
+    expect(rejected).toMatchObject({ _tag: "WorkflowLockLostError" });
+    expect(reacquiredAtMaxHold).toBe(true);
   });
 
   it("propagates fn return value", async () => {

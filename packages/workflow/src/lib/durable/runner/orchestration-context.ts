@@ -35,12 +35,19 @@ export interface RunLockOptions {
   /**
    * Longest a driver may hold one run's lock (ms). Past it the heartbeat
    * stops, the run stops with `WorkflowLockLostError` (cause
-   * `WorkflowMaxHoldExceededError`) and the lease expires, so recovery can
-   * reclaim a run whose step handler never settles. Default: unbounded.
+   * `WorkflowMaxHoldExceededError`) and the fenced lock is released, so
+   * recovery can reclaim a run whose step handler never settles without
+   * waiting for lease expiry. Default: unbounded.
    * Set it above the longest run you expect: a legitimately long run is
    * stopped too (and re-driven from its checkpoints).
    */
   readonly maxHoldMs?: number;
+  /**
+   * Release and return on lock loss even when user code ignores abort.
+   * Queue-worker hosts use this to free capacity; default runners leave it
+   * off so compensation and tracing finish at their established safe points.
+   */
+  readonly detachOnLockLoss?: boolean;
 }
 
 /**

@@ -128,6 +128,12 @@ export interface ZoryaWorkerConfig {
    * runner's (120 s lease, 30 s heartbeat).
    */
   lock?: RunLockOptions;
+  /**
+   * Default timeout for each worker-driven step attempt (ms). A workflow or
+   * step-level timeout overrides it; `null` disables the runner default.
+   * Default: unset, preserving workflows that intentionally run longer.
+   */
+  defaultStepTimeoutMs?: number | null;
   /** Time source for every timer. Default: `SystemWallClock`. */
   clock?: WallClock;
   /** Optional sample-input lookup for dashboard trigger forms. */
@@ -268,8 +274,6 @@ export class ZoryaWorker {
   private readonly inFlight = new Map<string, InFlightRun>();
   private started = false;
   private stopping = false;
-  private presenceTask?: Promise<void>;
-  private claimTask?: Promise<void>;
   private advertised = false;
   private readyWaiters: Array<() => void> = [];
   private readonly startedAt: string;
@@ -324,7 +328,13 @@ export class ZoryaWorker {
       storage: config.client.storage,
       executorId: this.workerId,
       clock: this.clock,
-      ...(config.lock !== undefined && { lock: config.lock }),
+      // Queue workers must surrender capacity after a lease loss even when a
+      // user promise ignores abort. The old holder's writes remain fenced;
+      // external effects retain the documented at-least-once ambiguity.
+      lock: { ...config.lock, detachOnLockLoss: true },
+      ...(config.defaultStepTimeoutMs !== undefined && {
+        defaultStepTimeoutMs: config.defaultStepTimeoutMs,
+      }),
     });
 
     this.presence = new PollLoop({
@@ -415,8 +425,8 @@ export class ZoryaWorker {
     this.stopping = false;
     this.controlFailureReported = false;
     this.control?.start();
-    this.presenceTask = this.presence.start();
-    this.claimTask = this.claims?.start();
+    void this.presence.start();
+    void this.claims?.start();
   }
 
   /** Resolves once the worker has registered and advertised at least once since `start()`. */
@@ -437,52 +447,75 @@ export class ZoryaWorker {
 
   /**
    * Stop claiming, wait for the runs in flight, deregister and unadvertise.
-   * With `timeoutMs`, runs still going after that long are abandoned: each
-   * stops at its next safe point and its start is released at once for
-   * another worker (a step already running finishes; its result is kept
-   * only if it lands before the run stops).
+   * The worker withdraws its advertisements first. With `timeoutMs`, runs
+   * still going at the one overall deadline are abandoned: their fenced
+   * run locks and starts are released for another worker. A step already
+   * running may still finish its external side effect, but its late state
+   * write is rejected after the handover.
    */
   async stop(params: { timeoutMs?: number } = {}): Promise<void> {
     if (!this.started) return;
+    const deadlineAt =
+      params.timeoutMs === undefined
+        ? undefined
+        : this.clock.currentTimeMs() + Math.max(0, params.timeoutMs);
     this.started = false;
     this.stopping = true;
     this.releaseWakeTimer?.handle.clear();
     this.releaseWakeTimer = undefined;
     this.releaseWakeups = [];
-    await this.claims?.stop();
-    await this.claimTask;
 
-    const running = [...this.inFlight.values()].map((r) => r.done);
-    if (running.length > 0) {
-      if (params.timeoutMs === undefined) {
-        await Promise.all(running);
-      } else {
-        await this.waitFor({ promises: running, timeoutMs: params.timeoutMs });
-        for (const run of this.inFlight.values()) run.abort.abort(new ZoryaWorkerStoppingError());
-        // Abandoned runs unwind at their next safe point and release their
-        // starts; don't wait on a step that never ends.
-        await this.waitFor({
-          promises: [...this.inFlight.values()].map((r) => r.done),
-          timeoutMs: params.timeoutMs,
-        });
-        await Promise.all(
-          [...this.inFlight.values()].map((run) => this.releaseNow(run).catch(() => {})),
-        );
-      }
-    }
-
-    await this.presence.stop();
-    await this.presenceTask;
-    await this.control?.stop();
-    this.controlOpen = false;
-    this.claims?.setIntervalMs(this.pollFallbackMs);
-    await this.client.workerRegistry.deregister(this.workerId).catch((error: unknown) => {
+    // Withdraw before waiting for user code: no new trigger or wake-up
+    // should target a worker that has begun draining. These calls start now
+    // but share the same overall deadline as every other shutdown phase.
+    const drainTask = this.client.workerRegistry.drain(this.workerId).catch((error: unknown) => {
       this.report({ phase: "stop", error });
     });
-    await this.client.unadvertise(this.workerId).catch((error: unknown) => {
+    const presenceStopTask = this.presence.stop();
+    const unadvertiseTask = this.client.unadvertise(this.workerId).catch((error: unknown) => {
       this.report({ phase: "stop", error });
     });
     this.advertised = false;
+    const claimStopTask = this.claims?.stop() ?? Promise.resolve();
+    const controlStopTask = this.control?.stop() ?? Promise.resolve();
+    this.controlOpen = false;
+    this.claims?.setIntervalMs(this.pollFallbackMs);
+
+    await this.waitUntil({ promises: [claimStopTask], deadlineAt });
+
+    const running = [...this.inFlight.values()].map((r) => r.done);
+    if (running.length > 0) {
+      const finished = await this.waitUntil({ promises: running, deadlineAt });
+      if (!finished) {
+        for (const run of this.inFlight.values()) run.abort.abort(new ZoryaWorkerStoppingError());
+        // Mark the starts released synchronously before the first await.
+        // The runner's abort releases its run lock under the fence; neither
+        // operation is allowed to extend the caller's one shutdown budget.
+        const releases = [...this.inFlight.values()].map((run) =>
+          this.releaseNow(run).catch((error: unknown) => {
+            this.report({ phase: "stop", workflowId: run.claim.workflowId, error });
+          }),
+        );
+        await this.waitUntil({ promises: releases, deadlineAt });
+      }
+    }
+
+    const deregisterTask = this.client.workerRegistry
+      .deregister(this.workerId)
+      .catch((error: unknown) => {
+        this.report({ phase: "stop", error });
+      });
+    await this.waitUntil({
+      promises: [
+        drainTask,
+        presenceStopTask,
+        unadvertiseTask,
+        claimStopTask,
+        controlStopTask,
+        deregisterTask,
+      ],
+      deadlineAt,
+    });
   }
 
   /**
@@ -554,6 +587,18 @@ export class ZoryaWorker {
       limit,
     });
     this.counters.claimed += claims.length;
+    if (this.stopping) {
+      await Promise.all(
+        claims.map((claim) =>
+          this.client
+            .releaseWorkflowStart({ id: claim.id, claimToken: claim.claimToken, delayMs: 0 })
+            .catch((error: unknown) => {
+              this.report({ phase: "settle", workflowId: claim.workflowId, error });
+            }),
+        ),
+      );
+      return "idle";
+    }
     for (const claim of claims) this.launch(claim);
     return claims.length === limit ? "again" : "idle";
   }
@@ -944,14 +989,25 @@ export class ZoryaWorker {
     return new Promise<void>((resolve) => this.clock.setTimeout(resolve, ms));
   }
 
-  /** Wait for all `promises`, or `timeoutMs`, whichever comes first. */
-  private async waitFor(params: { promises: Promise<void>[]; timeoutMs: number }): Promise<void> {
+  /** Wait for all promises within one absolute shutdown deadline. */
+  private async waitUntil(params: {
+    promises: Promise<void>[];
+    deadlineAt: number | undefined;
+  }): Promise<boolean> {
+    if (params.deadlineAt === undefined) {
+      await Promise.all(params.promises);
+      return true;
+    }
+    const remainingMs = params.deadlineAt - this.clock.currentTimeMs();
+    if (remainingMs <= 0) return false;
     let timer: { clear(): void } | undefined;
-    const timeout = new Promise<void>((resolve) => {
-      timer = this.clock.setTimeout(resolve, params.timeoutMs);
+    const timeout = new Promise<false>((resolve) => {
+      timer = this.clock.setTimeout(() => resolve(false), remainingMs);
     });
-    await Promise.race([Promise.all(params.promises).then(() => undefined), timeout]);
+    const finished = Promise.all(params.promises).then(() => true as const);
+    const result = await Promise.race([finished, timeout]);
     timer?.clear();
+    return result;
   }
 
   private report(event: ZoryaWorkerErrorEvent): void {
@@ -1175,6 +1231,11 @@ export class ZoryaWorkerBuilder {
   /** The run lock's lease. */
   lock(lock: RunLockOptions): this {
     return this.set({ lock });
+  }
+
+  /** Default timeout for each worker-driven step attempt; `null` disables it. */
+  defaultStepTimeoutMs(defaultStepTimeoutMs: number | null): this {
+    return this.set({ defaultStepTimeoutMs });
   }
 
   /** Time source for every timer. Default: `SystemWallClock`. */
