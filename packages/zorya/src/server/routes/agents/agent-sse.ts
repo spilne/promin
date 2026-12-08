@@ -50,6 +50,7 @@ import {
   ApprovalExpiredError,
   ApprovalNotFoundError,
   ApprovalNotReadyError,
+  RemoteThreadSuspendedError,
   TurnKeyConflictError,
   type AgentRunOutput,
 } from "@promin/agent";
@@ -1130,7 +1131,7 @@ async function pumpAgentRun(params: {
     const usage = await out.usage;
     send("finish", { ...meta, text, finishReason, usage });
   } catch (err) {
-    if (err instanceof WorkflowSuspendedError) {
+    if (err instanceof WorkflowSuspendedError || err instanceof RemoteThreadSuspendedError) {
       send("suspended", { ...meta, ...pendingApproval });
     } else if (err instanceof ApprovalNotFoundError) {
       send("error", { error: "approval_not_found" });

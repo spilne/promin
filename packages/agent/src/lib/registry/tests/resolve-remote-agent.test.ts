@@ -1,5 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { OutboundRequestError, createOutboundFetch } from "../../outbound/outbound-fetch.ts";
+import {
+  RemoteAgent,
+  RemoteThreadSuspendedError,
+  RemoteTurnNotRunningError,
+} from "../remote-agent.ts";
 import { resolveRemoteAgent } from "../resolve-remote-agent.ts";
 import type { RegisteredAgent } from "../types.ts";
 
@@ -66,6 +71,86 @@ function fakePeer(opts: { timeoutMs?: number; cancelStatus?: number } = {}) {
 }
 
 describe("resolveRemoteAgent", () => {
+  it("forwards one-shot run ids and thread turn keys as Idempotency-Key", async () => {
+    const seen: Array<{ url: string; key: string | null }> = [];
+    const agent = new RemoteAgent({
+      endpoint: "https://peer.example",
+      remoteAgentId: "peer",
+      fetch: async (url, init) => {
+        seen.push({ url, key: new Headers(init.headers).get("idempotency-key") });
+        if (url.endsWith("/stream")) {
+          return new Response(
+            'event: finish\ndata: {"text":"ok","finishReason":"stop","usage":{"inputTokens":0,"outputTokens":0}}\n\n',
+          );
+        }
+        return Response.json({
+          text: "ok",
+          finishReason: "stop",
+          usage: { inputTokens: 0, outputTokens: 0 },
+        });
+      },
+    });
+    await agent.invoke({ task: "a" }, { runId: "run-1" });
+    await agent.stream({ task: "b" }, { runId: "run-2" }).text;
+    const thread = await agent.thread("t1");
+    await thread.send({ task: "c" }, { turnKey: "turn-1" });
+    await thread.stream({ task: "d" }, { turnKey: "turn-2" }).text;
+
+    expect(seen.map(({ key }) => key)).toEqual(["run-1", "run-2", "turn-1", "turn-2"]);
+  });
+
+  it("reports a 202 send as a typed suspension and proxies pending approvals", async () => {
+    const approval = {
+      toolCallId: "call-1",
+      toolName: "shell",
+      input: { cmd: "pwd" },
+      elevated: true,
+      requestedAt: 10,
+      expiresAt: null,
+      status: "pending" as const,
+    };
+    const agent = new RemoteAgent({
+      endpoint: "https://peer.example",
+      remoteAgentId: "peer",
+      fetch: async (url) =>
+        url.endsWith("/approvals?namespaceId=acme&resourceId=user-1")
+          ? Response.json({ approvals: [approval] })
+          : Response.json(
+              { threadId: "t1", suspended: true, approvals: [approval] },
+              { status: 202 },
+            ),
+    }).withScope({ namespaceId: "acme", resourceId: "user-1" });
+    const thread = await agent.thread("t1");
+
+    const error = await thread.send({ task: "do it" }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(RemoteThreadSuspendedError);
+    expect((error as RemoteThreadSuspendedError).approvals).toEqual([approval]);
+    expect(await thread.pendingApprovals?.()).toEqual([
+      expect.objectContaining({
+        namespaceId: "acme",
+        resourceId: "user-1",
+        threadId: "t1",
+        agentId: "peer",
+        ...approval,
+      }),
+    ]);
+  });
+
+  it("does not turn a failed remote message read into an empty history", async () => {
+    const agent = new RemoteAgent({
+      endpoint: "https://peer.example",
+      remoteAgentId: "peer",
+      fetch: async () => new Response("wrong node", { status: 503 }),
+    });
+    const thread = await agent.thread("t1");
+    await expect(thread.messages()).rejects.toThrow(
+      "RemoteAgentThread.messages failed: 503 wrong node",
+    );
+  });
+
   it("sends every call through the injected transport", async () => {
     const seen: string[] = [];
     const agent = resolveRemoteAgent({
@@ -126,17 +211,21 @@ describe("resolveRemoteAgent", () => {
     expect(await out.usage).toEqual({ inputTokens: 0, outputTokens: 0 });
   });
 
-  it("cancel() settles locally when the best-effort remote cancel is refused or already ended", async () => {
+  it("cancel() settles locally and reports when the remote cancel is refused or already ended", async () => {
     const refused = fakePeer({ cancelStatus: 500 });
     const out = (await refused.agent.thread("t1")).stream({ task: "hello" });
-    await out.cancel();
+    await expect(out.cancel()).rejects.toThrow("RemoteAgent cancel failed: 500");
     expect(refused.streamAborted()).toBe(true);
     expect(await out.text).toBe("");
     expect(await out.finishReason).toBe("cancelled");
 
     const ended = fakePeer({ cancelStatus: 404 });
     const out2 = (await ended.agent.thread("t1")).stream({ task: "hello" });
-    await out2.cancel();
+    const error = await out2.cancel().then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(RemoteTurnNotRunningError);
     expect(await out2.text).toBe("");
     expect(await out2.finishReason).toBe("cancelled");
   });

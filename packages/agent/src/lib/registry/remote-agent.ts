@@ -51,6 +51,7 @@ import type {
 } from "../agent/types.ts";
 import type { EpisodicRecord } from "../memory/types.ts";
 import type { Message, ToolCall } from "../message.ts";
+import type { PendingApproval } from "../approvals/pending-approval-store.ts";
 import type { CompactThreadOptions, DistillThreadOptions } from "../memory/consolidator.ts";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 
@@ -60,6 +61,40 @@ import { SystemWallClock, type WallClock } from "@promin/workflow";
 
 /** Default timeout of the proxy's non-turn calls (thread list, messages, title, archive). */
 export const DEFAULT_REMOTE_REQUEST_TIMEOUT_MS = 30_000;
+
+/** A remote thread stopped at an approval boundary. */
+export class RemoteThreadSuspendedError extends Error {
+  readonly _tag = "RemoteThreadSuspendedError";
+
+  constructor(
+    readonly threadId: string,
+    readonly approvals: ReadonlyArray<RemotePendingApproval>,
+  ) {
+    super("Remote agent thread is waiting for approval");
+    this.name = "RemoteThreadSuspendedError";
+  }
+}
+
+/** The public approval fields exposed by a remote node. */
+export interface RemotePendingApproval {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly input: unknown;
+  readonly elevated: boolean | null;
+  readonly requestedAt: number;
+  readonly expiresAt: number | null;
+  readonly status: "pending" | "approved" | "rejected" | "expired";
+}
+
+/** The remote node had no running turn matching a cancellation request. */
+export class RemoteTurnNotRunningError extends Error {
+  readonly _tag = "RemoteTurnNotRunningError";
+
+  constructor(readonly responseBody: string) {
+    super("Remote agent turn is not running");
+    this.name = "RemoteTurnNotRunningError";
+  }
+}
 
 export interface RemoteAgentConfig {
   readonly endpoint: string;
@@ -129,11 +164,12 @@ class RemoteTransport {
     return this.cfg.clock ?? SystemWallClock;
   }
 
-  private headers(): Record<string, string> {
+  private headers(extra?: Readonly<Record<string, string>>): Record<string, string> {
     const h: Record<string, string> = { "content-type": "application/json" };
     if (this.cfg.auth?.kind === "bearer") {
       h.authorization = `Bearer ${this.cfg.auth.token}`;
     }
+    if (extra) Object.assign(h, extra);
     return h;
   }
 
@@ -142,10 +178,11 @@ class RemoteTransport {
     path: string;
     body?: unknown;
     signal: AbortSignal;
+    headers?: Readonly<Record<string, string>>;
   }): Promise<Response> {
     const init: RequestInit = {
       method: params.method,
-      headers: this.headers(),
+      headers: this.headers(params.headers),
       signal: params.signal,
       ...(params.body !== undefined && { body: JSON.stringify(params.body) }),
     };
@@ -163,6 +200,7 @@ class RemoteTransport {
     body?: unknown;
     turn?: boolean;
     signal?: AbortSignal;
+    headers?: Readonly<Record<string, string>>;
   }): Promise<{ readonly status: number; readonly ok: boolean; readonly text: string }> {
     const timeoutMs = params.turn
       ? this.cfg.timeoutMs
@@ -191,6 +229,7 @@ class RemoteTransport {
     path: string;
     body: unknown;
     signal?: AbortSignal;
+    headers?: Readonly<Record<string, string>>;
     cancelRemote?: (turnId: string | undefined) => Promise<void>;
   }): AgentRunOutput {
     const ctrl = new AbortController();
@@ -204,6 +243,7 @@ class RemoteTransport {
       path: params.path,
       body: params.body,
       signal: ctrl.signal,
+      ...(params.headers !== undefined && { headers: params.headers }),
     });
     let out: AgentRunOutput;
     const stop = (): void => {
@@ -223,10 +263,11 @@ class RemoteTransport {
     return out;
   }
 
-  /** Cancel a thread's running turn on the server; a turn that already ended (404) is fine. */
+  /** Cancel a thread's running turn on the server. */
   async cancelTurn(params: { path: string; body: Record<string, unknown> }): Promise<void> {
     const res = await this.call({ method: "POST", path: params.path, body: params.body });
-    if (!res.ok && res.status !== 404) {
+    if (res.status === 404) throw new RemoteTurnNotRunningError(res.text);
+    if (!res.ok) {
       throw new Error(`RemoteAgent cancel failed: ${res.status} ${res.text}`);
     }
   }
@@ -251,6 +292,7 @@ export class RemoteAgent implements Agent {
       path: `/api/agents/${enc(this.cfg.remoteAgentId)}/invoke`,
       body: this.baseBody(input.task),
       turn: true,
+      ...(opts?.runId !== undefined && { headers: idempotencyHeaders(opts.runId) }),
       ...(opts?.signal !== undefined && { signal: opts.signal }),
     });
     if (!res.ok) throw new Error(`RemoteAgent.invoke failed: ${res.status} ${res.text}`);
@@ -262,6 +304,7 @@ export class RemoteAgent implements Agent {
     return this.http.stream({
       path: `/api/agents/${enc(this.cfg.remoteAgentId)}/stream`,
       body: this.baseBody(input.task),
+      ...(opts?.runId !== undefined && { headers: idempotencyHeaders(opts.runId) }),
       ...(opts?.signal !== undefined && { signal: opts.signal }),
     });
   }
@@ -358,8 +401,13 @@ class RemoteAgentThread implements AgentThread {
       path: this.threadPath(),
       body: this.scoped({ task: input.task }),
       turn: true,
+      ...(opts?.turnKey !== undefined && { headers: idempotencyHeaders(opts.turnKey) }),
       ...(opts?.signal !== undefined && { signal: opts.signal }),
     });
+    if (res.status === 202) {
+      const suspended = parseSuspendedResponse(res.text, this.id);
+      throw new RemoteThreadSuspendedError(this.id, suspended.approvals);
+    }
     if (!res.ok) throw new Error(`RemoteAgentThread.send failed: ${res.status} ${res.text}`);
     const data = JSON.parse(res.text) as { text: string; finishReason: string; usage: UsageStats };
     return buildStaticRunOutput(data);
@@ -376,6 +424,7 @@ class RemoteAgentThread implements AgentThread {
     return this.http.stream({
       path: `${this.threadPath()}/stream`,
       body: this.scoped({ task: input.task }),
+      ...(opts?.turnKey !== undefined && { headers: idempotencyHeaders(opts.turnKey) }),
       ...(opts?.signal !== undefined && { signal: opts.signal }),
       cancelRemote: (turnId) =>
         this.http.cancelTurn({
@@ -398,11 +447,47 @@ class RemoteAgentThread implements AgentThread {
       method: "GET",
       path: `${this.threadPath()}/messages?${qp}`,
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      throw new Error(`RemoteAgentThread.messages failed: ${res.status} ${res.text}`);
+    }
     const body = JSON.parse(res.text) as { messages?: Message[] };
     // The gateway answers oldest-first.
     const messages = body.messages ?? [];
     return range?.order === "desc" ? messages.reverse() : messages;
+  }
+
+  async pendingApprovals(): Promise<PendingApproval[]> {
+    const qp = new URLSearchParams();
+    if (this.cfg.namespaceId) qp.set("namespaceId", this.cfg.namespaceId);
+    if (this.cfg.resourceId) qp.set("resourceId", this.cfg.resourceId);
+    const res = await this.http.call({
+      method: "GET",
+      path: `${this.threadPath()}/approvals?${qp}`,
+    });
+    if (!res.ok) {
+      throw new Error(`RemoteAgentThread.pendingApprovals failed: ${res.status} ${res.text}`);
+    }
+    const body = JSON.parse(res.text) as { approvals?: RemotePendingApproval[] };
+    return (body.approvals ?? []).map((approval) => ({
+      namespaceId: this.cfg.namespaceId ?? "org",
+      threadId: this.id,
+      toolCallId: approval.toolCallId,
+      resourceId: this.cfg.resourceId ?? null,
+      agentId: this.cfg.remoteAgentId,
+      workflowId: `remote:${this.id}:${approval.toolCallId}`,
+      toolName: approval.toolName,
+      input: approval.input,
+      elevated: approval.elevated,
+      requestContext: null,
+      requestedAt: approval.requestedAt,
+      expiresAt: approval.expiresAt,
+      status: approval.status,
+      decidedBy: null,
+      decidedByPrincipal: null,
+      decidedAt: null,
+      reason: null,
+      deliveredAt: null,
+    }));
   }
 
   // --- metadata stubs (no direct API today) --------------------------------
@@ -605,6 +690,7 @@ function buildSseRunOutput(params: {
   let finalized = false;
   let cancellationStarted = false;
   let accumulatedText = "";
+  const approvals: RemotePendingApproval[] = [];
   const emptyUsage: UsageStats = { inputTokens: 0, outputTokens: 0 };
 
   const pushText = (d: string) => {
@@ -656,6 +742,14 @@ function buildSseRunOutput(params: {
     pushFull({ type: "error", error: { message: cause.message } });
   };
 
+  const settleSuspended = (error: RemoteThreadSuspendedError): void => {
+    if (settled) return;
+    settled = true;
+    rejectText(error);
+    resolveFinish("error");
+    resolveUsage(emptyUsage);
+  };
+
   const settleCancelled = (): void => {
     settleFinish({ text: accumulatedText, reason: "cancelled", usage: emptyUsage });
   };
@@ -679,7 +773,7 @@ function buildSseRunOutput(params: {
         // ignores abort must never hold remote cancellation open forever.
         Promise.resolve().then(() => undefined),
       ]);
-      void turnIdAvailableNow.then(cancelRemote).catch(() => {});
+      return turnIdAvailableNow.then(cancelRemote);
     }
     return Promise.resolve();
   };
@@ -723,11 +817,33 @@ function buildSseRunOutput(params: {
           } catch {
             /* skip malformed */
           }
+        } else if (event === "approval-requested") {
+          try {
+            const approval = JSON.parse(data) as Partial<RemotePendingApproval>;
+            if (typeof approval.toolCallId === "string" && typeof approval.toolName === "string") {
+              approvals.push({
+                toolCallId: approval.toolCallId,
+                toolName: approval.toolName,
+                input: approval.input,
+                elevated: approval.elevated ?? null,
+                requestedAt: approval.requestedAt ?? 0,
+                expiresAt: approval.expiresAt ?? null,
+                status: approval.status ?? "pending",
+              });
+              pushFull({
+                type: "approval-requested",
+                toolCallId: approval.toolCallId,
+                toolName: approval.toolName,
+                input: approval.input,
+              });
+            }
+          } catch {
+            /* malformed informational frame */
+          }
         } else if (event === "suspended") {
-          settleFinish({ text: accumulatedText, reason: "stop", usage: emptyUsage });
+          settleSuspended(new RemoteThreadSuspendedError("remote", approvals));
         }
-        // thread / approval-requested frames are informational;
-        // no AgentRunOutput surface for them in v1.
+        // thread frames are informational.
         if (settled) break;
       }
       if (!settled) {
@@ -856,4 +972,22 @@ function toThreadSummary(r: RemoteThreadSummary): ThreadSummary {
 
 function enc(s: string): string {
   return encodeURIComponent(s);
+}
+
+function idempotencyHeaders(key: string): Readonly<Record<string, string>> {
+  return { "Idempotency-Key": key };
+}
+
+function parseSuspendedResponse(
+  text: string,
+  fallbackThreadId: string,
+): { readonly threadId: string; readonly approvals: RemotePendingApproval[] } {
+  const value = JSON.parse(text) as {
+    readonly threadId?: unknown;
+    readonly approvals?: unknown;
+  };
+  return {
+    threadId: typeof value.threadId === "string" ? value.threadId : fallbackThreadId,
+    approvals: Array.isArray(value.approvals) ? (value.approvals as RemotePendingApproval[]) : [],
+  };
 }

@@ -45,6 +45,7 @@ async function boot(
     agentRegistry?: InMemoryAgentRegistry;
     canAutoPromote?: (params: { readonly id: string }) => boolean;
     security?: ZoryaSecurity;
+    defaultTurnTimeoutMs?: number;
   } = {},
 ) {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
@@ -74,6 +75,9 @@ async function boot(
       registry: deployments,
       endpointPolicy: opts.endpointPolicy ?? PUBLIC_DNS,
       sweepIntervalMs: 1_000,
+      ...(opts.defaultTurnTimeoutMs !== undefined && {
+        defaultTurnTimeoutMs: opts.defaultTurnTimeoutMs,
+      }),
     },
     ...(opts.security !== undefined && { security: opts.security }),
   });
@@ -134,9 +138,48 @@ describe("remote-deployments — register", () => {
       type: "remote",
       endpoint: "https://server-b.example",
       remoteAgentId: "claude-bot",
+      timeoutMs: 600_000,
     });
     expect(claude?.metadata.tags).toContain(`remote-deployment:${id}`);
     expect((await agentRegistry.get({ id: "analyst-bot" }))?.backend.type).toBe("remote");
+  });
+
+  it("applies the server turn timeout by default and accepts a bounded deployment override", async () => {
+    const { server, agentRegistry } = await boot({ defaultTurnTimeoutMs: 12_345 });
+    await registerOk(server, { endpoint: "https://a.example", agents: ["default"] });
+    await registerOk(server, {
+      endpoint: "https://b.example",
+      agents: ["override"],
+      timeoutMs: 54_321,
+    });
+    expect((await agentRegistry.get({ id: "default" }))?.backend).toMatchObject({
+      timeoutMs: 12_345,
+    });
+    expect((await agentRegistry.get({ id: "override" }))?.backend).toMatchObject({
+      timeoutMs: 54_321,
+    });
+  });
+
+  it("fails remote approval resume closed until the act-for identity relay exists", async () => {
+    const { server } = await boot();
+    await registerOk(server, { endpoint: "https://node.example", agents: ["remote-bot"] });
+    const res = await server.handle(
+      new Request("http://test/api/agents/remote-bot/threads/t1/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          namespaceId: "team-a",
+          resourceId: "alice",
+          toolCallId: "call-1",
+          approved: true,
+        }),
+      }),
+    );
+    expect(res.status).toBe(501);
+    expect(await res.json()).toMatchObject({
+      error: "resume_unsupported",
+      message: expect.stringContaining("https://node.example"),
+    });
   });
 
   it("409s instead of shadowing a local agent, and writes nothing", async () => {
@@ -200,6 +243,8 @@ describe("remote-deployments — register", () => {
       { endpoint: "https://a.example", agents: ["a"], auth: { kind: "basic" } },
       { endpoint: "https://a.example", agents: ["a"], ttlMs: 10 },
       { endpoint: "https://a.example", agents: ["a"], ttlMs: 1e12 },
+      { endpoint: "https://a.example", agents: ["a"], timeoutMs: 0 },
+      { endpoint: "https://a.example", agents: ["a"], timeoutMs: 86_400_001 },
     ];
     for (const body of bad) expect((await register(server, body)).status).toBe(400);
   });
@@ -305,6 +350,37 @@ describe("remote-deployments — token redaction", () => {
 });
 
 describe("remote-deployments — heartbeat, unregister and expiry", () => {
+  it("keeps the agent active while a same-endpoint sibling deployment is live", async () => {
+    const { server, agentRegistry, clock } = await boot();
+    const first = await registerOk(server, {
+      endpoint: "https://a.example",
+      agents: ["bot"],
+      ttlMs: 60_000,
+    });
+    const second = await registerOk(server, {
+      endpoint: "https://a.example",
+      agents: ["bot"],
+      ttlMs: 2_000,
+    });
+
+    await server.handle(
+      new Request(`http://test/api/remote-deployments/${second}`, { method: "DELETE" }),
+    );
+    let active = await agentRegistry.get({ id: "bot" });
+    expect(active?.metadata.tags).toContain(`remote-deployment:${first}`);
+
+    const third = await registerOk(server, {
+      endpoint: "https://a.example",
+      agents: ["bot"],
+      ttlMs: 2_000,
+    });
+    clock.advance(2_000);
+    await get(server, "/api/remote-deployments");
+    active = await agentRegistry.get({ id: "bot" });
+    expect(active?.metadata.tags).toContain(`remote-deployment:${first}`);
+    expect(active?.metadata.tags).not.toContain(`remote-deployment:${third}`);
+  });
+
   it("authorizes stored deployment targets before heartbeat or unregister", async () => {
     let allowed = true;
     const { server, deployments } = await boot({

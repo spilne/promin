@@ -9,6 +9,7 @@ import { describe, expect, it } from "bun:test";
 import {
   AGENT_RUN_METADATA,
   AGENT_TURN_WORKFLOW_TYPE,
+  agentInvokeWorkflowId,
   threadTurnWorkflowId,
   type LLMChatParams,
   type LLMProvider,
@@ -131,6 +132,34 @@ describe("one-shot run origin", () => {
         [AGENT_RUN_METADATA.agentId]: "support",
       });
     }
+  });
+
+  it("deduplicates one-shot retries by Idempotency-Key", async () => {
+    let calls = 0;
+    const { server, storage } = await bootAgents({
+      reply: () => {
+        calls++;
+        return "once";
+      },
+    });
+    const request = () =>
+      server.handle(
+        req(
+          "POST",
+          "/api/agents/support/invoke",
+          { task: "invoke", ...scope },
+          { "Idempotency-Key": "delivery-1" },
+        ),
+      );
+    expect((await request()).status).toBe(200);
+    expect((await request()).status).toBe(200);
+    expect(calls).toBe(1);
+    const runId = agentInvokeWorkflowId({
+      namespaceId: scope.namespaceId,
+      agentId: "support",
+      runKey: "delivery-1",
+    });
+    expect((await storage.loadWorkflow(runId))?.status).toBe("completed");
   });
 });
 

@@ -14,6 +14,8 @@ import {
   InMemoryRoleRegistry,
   InMemorySecretsStorage,
   resolveLocalAgent,
+  type Agent,
+  type AgentBackend,
   type AgentBudgets,
   type ResolveLocalAgentDeps,
   type LLMProvider,
@@ -62,6 +64,10 @@ export interface HarnessOpts {
   budgets?: AgentBudgets;
   /** Enterprise security adapter; omitted uses the API-key insecure harness. */
   security?: ZoryaSecurity;
+  /** Override the support recipe backend (default: local). */
+  backend?: AgentBackend;
+  /** Override agent materialization (used by remote-proxy contract tests). */
+  resolve?: (recipe: RegisteredAgent) => Agent | Promise<Agent>;
 }
 
 export async function bootAgents(opts: HarnessOpts = {}) {
@@ -80,7 +86,7 @@ export async function bootAgents(opts: HarnessOpts = {}) {
     : undefined;
   await registry.register({
     id: "support",
-    backend: localBackend,
+    backend: opts.backend ?? localBackend,
     metadata: { description: "d", capabilities: ["chat"], tags: ["beta"] },
   });
   await registry.register({ id: "other", backend: localBackend });
@@ -96,16 +102,18 @@ export async function bootAgents(opts: HarnessOpts = {}) {
   const agents = new ZoryaAgents({
     registry,
     approvals,
-    resolve: async (recipe: RegisteredAgent) => {
-      const agent = await resolveLocalAgent(recipe, {
-        runner,
-        memory,
-        approvals,
-        llm: () => llm,
-        tools: opts.tools ?? {},
-      });
-      return (opts.wrapAgent ? opts.wrapAgent(agent) : agent) as never;
-    },
+    resolve:
+      opts.resolve ??
+      (async (recipe: RegisteredAgent) => {
+        const agent = await resolveLocalAgent(recipe, {
+          runner,
+          memory,
+          approvals,
+          llm: () => llm,
+          tools: opts.tools ?? {},
+        });
+        return (opts.wrapAgent ? opts.wrapAgent(agent) : agent) as never;
+      }),
     memory,
     instances,
     roles,

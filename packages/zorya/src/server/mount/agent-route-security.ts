@@ -1,6 +1,7 @@
 import {
   composeAgentInstanceId,
   snapshotPendingApprovalBoundary,
+  type AgentRegistry,
   type PendingApproval,
   type PendingApprovalBoundary,
   type PendingApprovalStore,
@@ -166,7 +167,10 @@ export function namespaceQueryTarget<K extends SecurityResourceKind>(params: {
 }
 
 /** Resolve the stored approval before the guard selects ordinary or elevated permission. */
-export function approvalBodyTarget(params: { readonly approvals?: PendingApprovalStore }) {
+export function approvalBodyTarget(params: {
+  readonly approvals?: PendingApprovalStore;
+  readonly registry?: AgentRegistry;
+}) {
   return async ({
     request,
     params: route,
@@ -194,6 +198,21 @@ export function approvalBodyTarget(params: { readonly approvals?: PendingApprova
               ownerId: body.ownerId,
             })
           : undefined;
+    const recipe = agentId ? await params.registry?.get({ id: agentId }) : null;
+    if (recipe?.backend.type === "remote") {
+      return {
+        permission: { resource: "approval", action: "decide-elevated" },
+        resource: {
+          kind: "approval",
+          namespaceId,
+          id: toolCallId,
+        },
+        value: {
+          kind: "remote-approval-resume-unsupported",
+          endpoint: recipe.backend.endpoint,
+        } satisfies RemoteApprovalResumeUnsupported,
+      };
+    }
     const found =
       agentId && resourceId && threadId && namespaceId !== "org" && toolCallId !== "unknown"
         ? await params.approvals?.get({
@@ -232,6 +251,11 @@ export function approvalBodyTarget(params: { readonly approvals?: PendingApprova
 export interface ApprovalRouteTargetValue {
   readonly approval: PendingApproval;
   readonly expected: PendingApprovalBoundary;
+}
+
+export interface RemoteApprovalResumeUnsupported {
+  readonly kind: "remote-approval-resume-unsupported";
+  readonly endpoint: string;
 }
 
 /** Copy every field once so stateful store objects cannot cross the guard boundary. */

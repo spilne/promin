@@ -24,6 +24,8 @@ x-agent: &agent
   depends_on:
     central:
       condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
   healthcheck:
     test:
       ["CMD", "bun", "-e", "process.exit((await fetch('http://127.0.0.1:4200/api/ready')).ok?0:1)"]
@@ -34,8 +36,34 @@ x-agent: &agent
     PORT: "4200"
     ZORYA_URL: http://central:4100
     ZORYA_API_KEY: ${ZORYA_API_KEY:-dev-operator-key-change-me}
+    SHARED_DIR: /shared
 
 services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-agents.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["bun", "--conditions=@promin/source", "run", "migrate.ts"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AGENT_ONE_DATABASE_URL: "${AGENT_DATABASE_ROOT:-postgresql://postgres:postgres@postgres:5432}/research_agent"
+      AGENT_TWO_DATABASE_URL: "${AGENT_DATABASE_ROOT:-postgresql://postgres:postgres@postgres:5432}/support_agent"
+
   central:
     <<: *app
     command: ["bun", "--conditions=@promin/source", "run", "central.ts"]
@@ -88,29 +116,29 @@ services:
 
   agent-one:
     <<: *agent
+    deploy:
+      replicas: 2
     environment:
       <<: *agent-environment
       AGENT_ID: research-agent
       AGENT_API_KEY: ${AGENT_ONE_API_KEY:-dev-agent-one-key-change-me}
       AGENT_PUBLIC_URL: http://agent-one:4200
-      ZORYA_DB: /data/agent.db
+      DATABASE_URL: "${AGENT_DATABASE_ROOT:-postgresql://postgres:postgres@postgres:5432}/research_agent"
     volumes:
-      - agent-one-data:/data
-    ports:
-      - "127.0.0.1:${AGENT_ONE_PORT:-4201}:4200"
+      - agent-shared:/shared
 
   agent-two:
     <<: *agent
+    deploy:
+      replicas: 2
     environment:
       <<: *agent-environment
       AGENT_ID: support-agent
       AGENT_API_KEY: ${AGENT_TWO_API_KEY:-dev-agent-two-key-change-me}
       AGENT_PUBLIC_URL: http://agent-two:4200
-      ZORYA_DB: /data/agent.db
+      DATABASE_URL: "${AGENT_DATABASE_ROOT:-postgresql://postgres:postgres@postgres:5432}/support_agent"
     volumes:
-      - agent-two-data:/data
-    ports:
-      - "127.0.0.1:${AGENT_TWO_PORT:-4202}:4200"
+      - agent-shared:/shared
 
   smoke:
     <<: *app
@@ -140,5 +168,5 @@ services:
 
 volumes:
   central-data:
-  agent-one-data:
-  agent-two-data:
+  postgres-data:
+  agent-shared:

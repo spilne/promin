@@ -9,11 +9,14 @@
 import {
   admitTurn,
   AGENT_RUN_METADATA,
+  agentInvokeWorkflowId,
   ApprovalAlreadyDecidedError,
   ApprovalBoundaryConflictError,
   ApprovalExpiredError,
   ApprovalNotFoundError,
   ApprovalNotReadyError,
+  RemoteThreadSuspendedError,
+  RemoteTurnNotRunningError,
   threadTurnOfRun,
   threadTurnWorkflowId,
   ThreadAwaitingApprovalError,
@@ -64,7 +67,10 @@ import {
   type TurnStreamOwner,
 } from "./agent-sse.ts";
 import { budgetRefusal } from "./agent-usage.ts";
-import type { ApprovalRouteTargetValue } from "../../mount/agent-route-security.ts";
+import type {
+  ApprovalRouteTargetValue,
+  RemoteApprovalResumeUnsupported,
+} from "../../mount/agent-route-security.ts";
 
 /**
  * Refuse a turn whose thread or namespace budget is used up (429) before a
@@ -126,11 +132,11 @@ export function invokeAgent(deps: AgentGatewayDeps) {
     const id = params.id;
     if (!id) return jsonError(400, "missing_id");
 
-    const parsed = parseInvokeBody({
-      req,
-      body: await readJson<InvokeRequest>(req),
-    });
+    const body = await readJson<InvokeRequest>(req);
+    const parsed = parseInvokeBody({ req, body });
     if ("error" in parsed) return refusalResponse(parsed);
+    const key = parseTurnKey({ req, body });
+    if ("error" in key) return jsonError(400, key.error);
     const scoped = await loadScopedAgent({
       deps,
       req,
@@ -144,6 +150,13 @@ export function invokeAgent(deps: AgentGatewayDeps) {
       const out = await scoped.agent.invoke(
         { task: parsed.task },
         {
+          ...(key.turnKey !== undefined && {
+            runId: agentInvokeWorkflowId({
+              namespaceId: scoped.namespaceId,
+              agentId: id,
+              runKey: key.turnKey,
+            }),
+          }),
           runMetadata: {
             [AGENT_RUN_METADATA.origin]: "invoke",
             [AGENT_RUN_METADATA.agentId]: id,
@@ -172,11 +185,11 @@ export function streamAgent(deps: AgentGatewayDeps) {
     const id = params.id;
     if (!id) return jsonError(400, "missing_id");
 
-    const parsed = parseInvokeBody({
-      req,
-      body: await readJson<InvokeRequest>(req),
-    });
+    const body = await readJson<InvokeRequest>(req);
+    const parsed = parseInvokeBody({ req, body });
     if ("error" in parsed) return refusalResponse(parsed);
+    const key = parseTurnKey({ req, body });
+    if ("error" in key) return jsonError(400, key.error);
     const scoped = await loadScopedAgent({
       deps,
       req,
@@ -191,6 +204,13 @@ export function streamAgent(deps: AgentGatewayDeps) {
     const out = scoped.agent.stream(
       { task: parsed.task },
       {
+        ...(key.turnKey !== undefined && {
+          runId: agentInvokeWorkflowId({
+            namespaceId: scoped.namespaceId,
+            agentId: id,
+            runKey: key.turnKey,
+          }),
+        }),
         runMetadata: {
           [AGENT_RUN_METADATA.origin]: "invoke",
           [AGENT_RUN_METADATA.agentId]: id,
@@ -265,19 +285,25 @@ export function sendThreadMessage(deps: AgentGatewayDeps) {
       if (scoped.instanceId !== undefined) response.instanceId = scoped.instanceId;
       return json(200, response);
     } catch (err) {
-      if (err instanceof WorkflowSuspendedError) {
+      if (err instanceof WorkflowSuspendedError || err instanceof RemoteThreadSuspendedError) {
         // The turn suspended on a tool approval: like the stream's
         // `suspended` frame, answer with what it waits for.
-        const thread = await openOwnedThread({
-          scoped,
-          threadId,
-          create: false,
-        });
-        const pending = thread instanceof Response ? [] : await thread.pendingApprovals?.();
+        let approvals: PendingApprovalDto[];
+        if (err instanceof RemoteThreadSuspendedError) {
+          approvals = [...err.approvals];
+        } else {
+          const thread = await openOwnedThread({
+            scoped,
+            threadId,
+            create: false,
+          });
+          const pending = thread instanceof Response ? [] : await thread.pendingApprovals?.();
+          approvals = (pending ?? []).map(toPendingApprovalDto);
+        }
         const suspended: ThreadSuspendedResponse = {
           threadId,
           suspended: true,
-          approvals: (pending ?? []).map(toPendingApprovalDto),
+          approvals,
           ...(scoped.instanceId !== undefined && {
             instanceId: scoped.instanceId,
           }),
@@ -545,8 +571,15 @@ export function cancelThreadTurn(deps: AgentGatewayDeps) {
         ? deps.turnStreams.find({ id: body.turnId, owner })
         : deps.turnStreams.latest(owner);
     if (stream && !stream.done) {
-      await stream.cancel();
-      return json(200, { turnId: stream.id, cancelled: true });
+      try {
+        await stream.cancel();
+        return json(200, { turnId: stream.id, cancelled: true });
+      } catch (err) {
+        if (err instanceof RemoteTurnNotRunningError) {
+          return jsonError(404, "turn_not_running");
+        }
+        throw err;
+      }
     }
     return cancelTurnElsewhere({
       deps,
@@ -724,10 +757,18 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
       body: await readJson<ApprovalRequest>(req),
     });
     if ("error" in parsed) return refusalResponse(parsed);
-    const authorized =
+    const target =
       access?.kind === "protected"
-        ? (access.target.value as ApprovalRouteTargetValue | null)
+        ? (access.target.value as ApprovalRouteTargetValue | RemoteApprovalResumeUnsupported | null)
         : null;
+    if (target && "kind" in target && target.kind === "remote-approval-resume-unsupported") {
+      return jsonError(
+        501,
+        "resume_unsupported",
+        `Approve this request directly at ${target.endpoint}; coordinator approval relay awaits the act-for identity contract.`,
+      );
+    }
+    const authorized = target && !("kind" in target) ? target : null;
     const entry = authorized?.approval ?? null;
     if (!authorized || !entry || entry.toolCallId !== parsed.toolCallId)
       return jsonError(404, "approval_not_found");

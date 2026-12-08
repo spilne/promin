@@ -246,6 +246,8 @@ export interface ZoryaServerConfig extends AuthConfig {
     registry: RemoteDeploymentRegistry;
     endpointPolicy?: OutboundPolicy;
     sweepIntervalMs?: number;
+    /** Default timeout for turns forwarded to a registered node. Default: 10 minutes. */
+    defaultTurnTimeoutMs?: number;
   };
   /**
    * Delete ended runs (completed, failed, tripwire) older than

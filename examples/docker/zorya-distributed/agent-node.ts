@@ -1,7 +1,28 @@
-import { resolveLocalAgent, type RegisteredAgent } from "@promin/agent";
-import { echoLLM } from "@promin/agent/testing";
+import { mkdir } from "node:fs/promises";
+import { hostname } from "node:os";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import {
+  AgentTurnGate,
+  resolveLocalAgent,
+  type LLMProvider,
+  type RegisteredAgent,
+} from "@promin/agent";
+import {
+  PgLeaderLeaseStore,
+  PostgresAgentInstanceRegistry,
+  PostgresAgentRegistry,
+  PostgresLeaseStore,
+  PostgresMemoryStore,
+  PostgresPendingApprovalStore,
+  PostgresRoleRegistry,
+  PostgresWorkerRegistry,
+  PostgresWorkflowStorage,
+  PostgresWorkflowVersionRegistry,
+} from "@promin/postgres";
+import { createWorkflowRunner } from "@promin/workflow";
+import type { DrizzleDb } from "@spilne/perfect-postgres";
 import { LocalWorkflows, ZoryaAgents, ZoryaServer } from "@promin/zorya";
-import { createSqliteZoryaStack } from "@promin/zorya/sqlite";
 
 interface Registration {
   readonly deploymentId: string;
@@ -12,58 +33,98 @@ interface Registration {
 
 const agentId = required("AGENT_ID");
 const agentApiKey = required("AGENT_API_KEY");
+const databaseUrl = required("DATABASE_URL");
+const sharedDir = required("SHARED_DIR");
 const coordinatorUrl = process.env.ZORYA_URL ?? "http://central:4100";
 const coordinatorApiKey = required("ZORYA_API_KEY");
 const publicUrl = required("AGENT_PUBLIC_URL").replace(/\/+$/, "");
 const port = Number(process.env.PORT ?? 4200);
-const stack = createSqliteZoryaStack({ path: process.env.ZORYA_DB ?? "/data/agent.db" });
+const instanceId = hostname();
 
-if (!(await stack.agentRegistry.get({ id: agentId }))) {
-  await stack.agentRegistry.register({
-    id: agentId,
-    version: "v1",
-    backend: {
-      type: "local",
-      model: { provider: "mock", id: "echo-v1" },
-      role: {
-        inline: {
-          systemPrompt: `You are ${agentId}, a deterministic Docker example agent.`,
-          tools: [],
+await mkdir(sharedDir, { recursive: true });
+const sql = postgres(databaseUrl, { max: 10, onnotice: () => {} });
+const db = drizzle(sql) as unknown as DrizzleDb;
+const storage = await PostgresWorkflowStorage.create({ db, instanceId });
+const runner = createWorkflowRunner({
+  storage,
+  lock: { durationMs: 30_000, heartbeatIntervalMs: 5_000 },
+});
+const workflows = new LocalWorkflows({
+  storage,
+  runner,
+  definitions: {},
+  versionRegistry: new PostgresWorkflowVersionRegistry(db),
+  cluster: { instanceId, leases: new PgLeaderLeaseStore({ db }) },
+});
+const agentRegistry = new PostgresAgentRegistry({ db });
+const memory = new PostgresMemoryStore({ db });
+const approvals = new PostgresPendingApprovalStore({ db });
+
+if (!(await agentRegistry.get({ id: agentId }))) {
+  await agentRegistry
+    .register({
+      id: agentId,
+      version: "v1",
+      backend: {
+        type: "local",
+        model: { provider: "mock", id: "echo-v1" },
+        role: {
+          inline: {
+            systemPrompt: `You are ${agentId}, a deterministic Docker example agent.`,
+            tools: [],
+          },
         },
       },
-    },
-    metadata: {
-      description: `Distributed agent hosted by ${publicUrl}`,
-      capabilities: ["chat"],
-      tags: ["docker", "distributed"],
-    },
-  });
+      metadata: {
+        description: `Replicated agent behind ${publicUrl}`,
+        capabilities: ["chat"],
+        tags: ["docker", "distributed", "replicated"],
+      },
+    })
+    .catch(async (error: unknown) => {
+      if (!(await agentRegistry.get({ id: agentId }))) throw error;
+    });
 }
 
-const llm = echoLLM({ template: `${agentId} on ${publicUrl} heard: {task}` });
-const workflows = new LocalWorkflows({
-  storage: stack.storage,
-  runner: stack.runner,
-  definitions: {},
-  sleepScanIntervalMs: 0,
-});
+const llm: LLMProvider = {
+  chat: async ({ messages }) => {
+    const task = String(messages.at(-1)?.content ?? "");
+    return {
+      content: `${agentId} on ${instanceId} heard: ${task}`,
+      finishReason: "stop",
+    };
+  },
+};
 const agents = new ZoryaAgents({
-  registry: stack.agentRegistry,
-  memory: stack.memoryStore,
-  approvals: stack.pendingApprovalStore,
-  instances: stack.instanceRegistry,
-  roles: stack.roleRegistry,
+  registry: agentRegistry,
+  memory,
+  approvals,
+  instances: new PostgresAgentInstanceRegistry({ db }),
+  roles: new PostgresRoleRegistry({ db }),
+  turnGate: new AgentTurnGate({
+    leaseStore: new PostgresLeaseStore({ db }),
+    defaultTtlMs: 60_000,
+  }),
+  workerId: instanceId,
+  turnRecovery: { intervalMs: 2_000, graceMs: 2_000 },
   resolve: (recipe: RegisteredAgent) =>
     resolveLocalAgent(recipe, {
-      runner: stack.runner,
-      memory: stack.memoryStore,
-      approvals: stack.pendingApprovalStore,
+      runner,
+      memory,
+      approvals,
       llm: () => llm,
       tools: {},
     }),
 });
-const server = new ZoryaServer({ workflows, agents, apiKeys: [agentApiKey] });
-const listening = server.listen({ port });
+const server = new ZoryaServer({
+  workflows,
+  agents,
+  apiKeys: [agentApiKey],
+  remoteWorkers: {
+    workerRegistry: await PostgresWorkerRegistry.create({ db, instanceId }),
+  },
+});
+const listening = server.listen({ port, hostname: "0.0.0.0" });
 await server.ready();
 
 let registration: Registration | undefined;
@@ -71,14 +132,14 @@ let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 let stopping = false;
 
 await registerUntilReady();
-console.log(`[${agentId}] ready on ${publicUrl} (local port ${listening.port})`);
+console.log(`[${agentId}] ${instanceId} ready on ${publicUrl} (local port ${listening.port})`);
 
 async function registerUntilReady(): Promise<void> {
   while (!stopping) {
     try {
       registration = await register();
       scheduleHeartbeat(registration);
-      console.log(`[${agentId}] registered as deployment ${registration.deploymentId}`);
+      console.log(`[${agentId}] ${instanceId} registered as ${registration.deploymentId}`);
       return;
     } catch (error) {
       console.warn(`[${agentId}] registration failed; retrying`, messageOf(error));
@@ -141,7 +202,7 @@ async function stop(): Promise<void> {
     await coordinatorFetch(registration.unregisterPath, { method: "DELETE" }).catch(() => {});
   }
   await server.stop();
-  stack.db.close();
+  await sql.end({ timeout: 2 });
 }
 
 process.on("SIGINT", () => void stop());

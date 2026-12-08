@@ -322,6 +322,7 @@ export type {
 
 export {
   LocalAgent,
+  agentInvokeWorkflowId,
   threadTurnWorkflowId,
   threadTurnOfRun,
   threadTurnRunMetadata,
@@ -437,8 +438,13 @@ export { resolveRoleBinding, inlineRoleDefinition } from "./role/resolve-role.ts
 export type { ResolveRoleBindingDeps } from "./role/resolve-role.ts";
 export { resolveLocalAgent, resolveCredentialRef } from "./registry/resolve-local-agent.ts";
 export type { ResolveLocalAgentDeps } from "./registry/resolve-local-agent.ts";
-export { DEFAULT_REMOTE_REQUEST_TIMEOUT_MS, RemoteAgent } from "./registry/remote-agent.ts";
-export type { RemoteAgentConfig } from "./registry/remote-agent.ts";
+export {
+  DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
+  RemoteAgent,
+  RemoteThreadSuspendedError,
+  RemoteTurnNotRunningError,
+} from "./registry/remote-agent.ts";
+export type { RemoteAgentConfig, RemotePendingApproval } from "./registry/remote-agent.ts";
 export { resolveRemoteAgent } from "./registry/resolve-remote-agent.ts";
 export type { RemoteAgentBackend } from "./registry/types.ts";
 

@@ -108,6 +108,9 @@ export function mountRemoteDeployments(params: {
     ...(remoteDeployments.endpointPolicy !== undefined && {
       endpointPolicy: remoteDeployments.endpointPolicy,
     }),
+    ...(remoteDeployments.defaultTurnTimeoutMs !== undefined && {
+      defaultTurnTimeoutMs: remoteDeployments.defaultTurnTimeoutMs,
+    }),
   };
   const sweeper = new RemoteDeploymentSweeper({
     ...remoteDeps,

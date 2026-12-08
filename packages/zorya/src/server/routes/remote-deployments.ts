@@ -46,6 +46,9 @@ export const REMOTE_DEPLOYMENT_TAG_PREFIX = "remote-deployment:";
 /** Accepted `ttlMs` range on register. */
 export const MIN_DEPLOYMENT_TTL_MS = 1_000;
 export const MAX_DEPLOYMENT_TTL_MS = 60 * 60 * 1_000;
+/** Default deadline for turns forwarded to a self-registered node. */
+export const DEFAULT_REMOTE_TURN_TIMEOUT_MS = 10 * 60_000;
+export const MAX_REMOTE_TURN_TIMEOUT_MS = 24 * 60 * 60_000;
 
 /** Most agents one deployment may register. */
 const MAX_AGENTS_PER_DEPLOYMENT = 100;
@@ -58,6 +61,8 @@ export interface RemoteDeploymentsGatewayDeps {
   readonly agents: AgentRegistry;
   /** Outbound endpoint policy. Default: public http(s) hosts only. */
   readonly endpointPolicy?: OutboundPolicy;
+  /** Turn deadline baked into registered remote recipes. Default: 10 minutes. */
+  readonly defaultTurnTimeoutMs?: number;
   /**
    * Whether a deployment's recipe may become an existing agent's active
    * version (false while the agent has a promotion gate: the recipe is
@@ -71,11 +76,14 @@ interface RegisterRequest {
   readonly agents?: unknown;
   readonly auth?: unknown;
   readonly ttlMs?: unknown;
+  readonly timeoutMs?: unknown;
 }
+
+type ParsedRegisterDeployment = RegisterDeploymentInput & { readonly timeoutMs?: number };
 
 function parseRegisterBody(
   body: RegisterRequest | null,
-): RegisterDeploymentInput | { error: string; message?: string } {
+): ParsedRegisterDeployment | { error: string; message?: string } {
   if (!body) return { error: "missing_body" };
   if (typeof body.endpoint !== "string" || body.endpoint.length === 0) {
     return { error: "missing_endpoint" };
@@ -119,11 +127,27 @@ function parseRegisterBody(
     }
     ttlMs = body.ttlMs;
   }
+  let timeoutMs: number | undefined;
+  if (body.timeoutMs !== undefined) {
+    if (
+      typeof body.timeoutMs !== "number" ||
+      !Number.isInteger(body.timeoutMs) ||
+      body.timeoutMs <= 0 ||
+      body.timeoutMs > MAX_REMOTE_TURN_TIMEOUT_MS
+    ) {
+      return {
+        error: "invalid_timeoutMs",
+        message: `timeoutMs must be an integer in [1, ${MAX_REMOTE_TURN_TIMEOUT_MS}].`,
+      };
+    }
+    timeoutMs = body.timeoutMs;
+  }
   return {
     endpoint: body.endpoint,
     agents: [...agents],
     ...(auth !== undefined && { auth }),
     ...(ttlMs !== undefined && { ttlMs }),
+    ...(timeoutMs !== undefined && { timeoutMs }),
   };
 }
 
@@ -181,6 +205,7 @@ async function upsertRecipes(params: {
   deployment: RegisteredDeployment;
   seen: ReadonlyMap<string, string | null>;
   canAutoPromote: RemoteDeploymentsGatewayDeps["canAutoPromote"];
+  timeoutMs: number;
 }): Promise<{ lost: string[]; drafts: string[] }> {
   const { agents, deployment, seen } = params;
   const lost: string[] = [];
@@ -200,6 +225,7 @@ async function upsertRecipes(params: {
         agentId,
         expectedActive,
         promote,
+        timeoutMs: params.timeoutMs,
       });
       if (!written.active) drafts.push(agentId);
     } catch (err) {
@@ -216,6 +242,7 @@ async function registerRecipe(params: {
   agentId: string;
   expectedActive: string | null;
   promote: boolean;
+  timeoutMs: number;
 }): Promise<RegisteredAgent> {
   const { agents, deployment, agentId } = params;
   return agents.register({
@@ -226,6 +253,7 @@ async function registerRecipe(params: {
       type: "remote",
       endpoint: deployment.endpoint,
       remoteAgentId: agentId,
+      timeoutMs: params.timeoutMs,
       ...(deployment.auth !== undefined && { auth: deployment.auth }),
     },
     metadata: {
@@ -300,7 +328,10 @@ export function registerDeployment(deps: RemoteDeploymentsGatewayDeps) {
       ...(deps.endpointPolicy !== undefined && { policy: deps.endpointPolicy }),
     });
     if (!endpoint.ok) return jsonError(400, endpoint.error, endpoint.message);
-    const input: RegisterDeploymentInput = { ...parsed, endpoint: endpoint.url };
+    const { timeoutMs, ...deploymentFields } = parsed;
+    const input: RegisterDeploymentInput = { ...deploymentFields, endpoint: endpoint.url };
+    const recipeTimeoutMs =
+      timeoutMs ?? deps.defaultTurnTimeoutMs ?? DEFAULT_REMOTE_TURN_TIMEOUT_MS;
 
     await sweepExpiredDeployments(deps);
     const claim = await claimableIds(deps, input);
@@ -325,6 +356,7 @@ export function registerDeployment(deps: RemoteDeploymentsGatewayDeps) {
         deployment,
         seen: claim.seen,
         canAutoPromote: deps.canAutoPromote,
+        timeoutMs: recipeTimeoutMs,
       }));
     } catch (err) {
       await rollback();

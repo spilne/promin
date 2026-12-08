@@ -1,4 +1,4 @@
-# Distributed Zorya with four workers and two agents
+# Distributed Zorya with four workers and replicated agents
 
 This stack is a runnable topology example:
 
@@ -10,16 +10,20 @@ This stack is a runnable topology example:
             worker RPC / WS  │  remote-agent HTTP
           ┌────────┬─────────┼──────────┬─────────┐
           ▼        ▼         ▼          ▼         ▼
-       worker-1 worker-2  worker-3  worker-4   agent-one
-                                                  + agent-two
+       worker-1 worker-2  worker-3  worker-4   service DNS
+                                               ┌────┴────┐
+                                         agent-one×2 agent-two×2
+                                              shared Postgres
 ```
 
 - `central` persists workflow state, worker registrations, and remote-agent
   recipes in SQLite and exposes the Zorya API on <http://localhost:4100>.
 - Four workers advertise the same `distributed-job` workflow. Each accepts
   four runs concurrently by default, so the pool has 16 execution slots.
-- Two separately persisted Zorya agent nodes expose `research-agent` and
-  `support-agent`. They self-register, heartbeat, and gracefully unregister.
+- Two Zorya agent services expose `research-agent` and `support-agent`, with
+  two replicas per service. Siblings share Postgres, a turn gate, and the
+  `agent-shared` volume; they register the same service endpoint, heartbeat,
+  and gracefully unregister independently.
 - The coordinator validates remote endpoints at registration and on every
   call. Private-network access is limited to the two named Compose services.
 - The agents use a deterministic local echo model. That makes the example and
@@ -65,10 +69,12 @@ curl -s http://localhost:4100/api/workflows/distributed-job/runs \
 
 ## Smoke and performance check
 
-The test waits for all services, invokes both remote agents concurrently,
-submits 64 workflow runs, verifies every run completes, and verifies all four
-workers handled work. It prints observed agent p50/p95 latency and completed
-workflow throughput for the local machine:
+The test waits for all services and all four agent registrations, invokes both
+remote agents concurrently, and asserts that both replicas of each service
+answered. It also runs one thread through the service, removes one registration
+per service and verifies its live sibling keeps serving, submits 64 workflow
+runs, and verifies all four workers handled work. It prints observed agent
+p50/p95 latency and completed workflow throughput for the local machine:
 
 ```bash
 docker compose --profile test run --rm smoke
@@ -91,17 +97,32 @@ The checked-in key defaults make a clone easy to run and are intentionally
 unsafe outside local development. Set `ZORYA_API_KEY`,
 `ZORYA_WORKER_API_KEY`, both agent keys, and
 `PROMIN_SECRETS_PASSPHRASE` to secret-manager values before deployment.
-Terminate TLS at an ingress or service mesh, remove host-published agent ports
-when direct debugging is unnecessary.
+Terminate TLS at an ingress or service mesh. The agent services intentionally
+have no host-published ports: the coordinator reaches their shared Compose DNS
+name and Compose balances connections across their replicas.
 
-Each agent node here keeps its own SQLite file, so it runs as exactly one
-replica. To run several replicas of an agent node, give them one Postgres
-database for every agent store, a turn gate over `PostgresLeaseStore`, one
-shared directory if the agents use file or shell tools, and one service
-name the coordinator reaches them through (a second node registering the
-same agent from a different endpoint is refused). The stores, what each
-guarantees and the tuning are in
+The example uses one Postgres database per replicated agent service. Every
+agent store, workflow run and thread lease is shared inside that service; the
+named volume is the corresponding shared directory for agents that add file or
+shell tools. A different deployment can use one database with separate schemas,
+but replicas of one service must see the same data. The stores, guarantees and
+tuning are in
 [Agents on several instances](../../../packages/zorya/DEPLOYMENT.md#agents-on-several-instances).
+
+To observe process failover manually while the smoke load runs, kill one
+container (not the whole service) and invoke again:
+
+```bash
+docker kill "$(docker compose ps -q agent-one | head -n 1)"
+curl -s http://localhost:4100/api/agents/research-agent/invoke \
+  -H 'Authorization: Bearer dev-operator-key-change-me' \
+  -H 'Content-Type: application/json' \
+  -d '{"task":"after-kill","namespaceId":"demo","resourceId":"alice"}'
+```
+
+Compose restarts the killed replica. The surviving sibling continues existing
+threads from the shared database; interrupted turns are recovered after the
+configured grace period.
 
 Stop the stack and remove its example data with:
 

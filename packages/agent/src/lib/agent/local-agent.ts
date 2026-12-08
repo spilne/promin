@@ -2404,6 +2404,22 @@ export function threadTurnWorkflowId(params: {
   return `thread-turn-${digest.slice(0, 40)}`;
 }
 
+/**
+ * Workflow id of an idempotent one-shot invocation received by an agent
+ * gateway. The namespace and agent are part of the digest so a caller can
+ * safely reuse the same key in another scope.
+ */
+export function agentInvokeWorkflowId(params: {
+  readonly namespaceId: string;
+  readonly agentId: string;
+  readonly runKey: string;
+}): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([params.namespaceId, params.agentId, params.runKey]))
+    .digest("hex");
+  return `agent-invoke-${digest.slice(0, 40)}`;
+}
+
 /** `WorkflowState.metadata` keys a thread turn's run carries. */
 export const THREAD_TURN_RUN_METADATA = {
   agentId: "agentTurnAgentId",

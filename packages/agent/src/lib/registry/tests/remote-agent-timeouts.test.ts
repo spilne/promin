@@ -7,7 +7,11 @@
 
 import { describe, expect, it } from "bun:test";
 import { FakeWallClock } from "@promin/workflow";
-import { DEFAULT_REMOTE_REQUEST_TIMEOUT_MS, RemoteAgent } from "../remote-agent.ts";
+import {
+  DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
+  RemoteAgent,
+  RemoteThreadSuspendedError,
+} from "../remote-agent.ts";
 
 /** A transport that never answers until the request is aborted. */
 function hangingFetch(seen: string[]) {
@@ -280,24 +284,36 @@ describe("RemoteAgent timeouts", () => {
     }
   });
 
-  it("settles a suspended approval stream as a successful stop", async () => {
+  it("surfaces a suspended approval stream with its approval", async () => {
     const agent = new RemoteAgent({
       endpoint: "https://peer.example",
       remoteAgentId: "peer",
       fetch: async () =>
         new Response(
-          'data: {"delta":"partial"}\n\nevent: approval-requested\ndata: {}\n\nevent: suspended\ndata: {}\n\n',
+          'data: {"delta":"partial"}\n\nevent: approval-requested\ndata: {"toolCallId":"call-1","toolName":"shell","input":{"cmd":"pwd"}}\n\nevent: suspended\ndata: {}\n\n',
           { headers: { "content-type": "text/event-stream" } },
         ),
     });
     const out = agent.stream({ task: "hello" });
 
-    expect(await out.text).toBe("partial");
-    expect(await out.finishReason).toBe("stop");
-    expect((await collect(out.fullStream)).at(-1)).toMatchObject({
-      type: "finish",
-      reason: "stop",
-    });
+    const error = await out.text.then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(error).toBeInstanceOf(RemoteThreadSuspendedError);
+    expect((error as RemoteThreadSuspendedError).approvals).toEqual([
+      expect.objectContaining({ toolCallId: "call-1", toolName: "shell", input: { cmd: "pwd" } }),
+    ]);
+    expect(await out.finishReason).toBe("error");
+    expect(await collect(out.fullStream)).toEqual([
+      { type: "text-delta", delta: "partial" },
+      {
+        type: "approval-requested",
+        toolCallId: "call-1",
+        toolName: "shell",
+        input: { cmd: "pwd" },
+      },
+    ]);
   });
 
   it("does not leak an unhandled text rejection when error surfaces are fully consumed", async () => {
@@ -457,7 +473,7 @@ describe("RemoteAgent timeouts", () => {
     const out = (await agent.thread("t1")).stream({ task: "hello" });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    await out.cancel();
+    const cancellation = out.cancel();
 
     expect(await out.text).toBe("");
     expect(await out.finishReason).toBe("cancelled");
@@ -465,6 +481,7 @@ describe("RemoteAgent timeouts", () => {
     await waitForTimer(clock);
     expect(clock.pendingCount()).toBe(1);
     clock.advance(25);
+    await expect(cancellation).rejects.toThrow("timed out");
     await until(() => cancelRequestAborted);
     await until(() => clock.pendingCount() === 0);
   });
