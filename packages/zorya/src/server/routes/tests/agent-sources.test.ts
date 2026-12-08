@@ -14,7 +14,7 @@ import { InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow"
 import { LocalWorkflows, ZoryaAgents } from "../../../index.ts";
 import { ZoryaServer } from "../../server.ts";
 
-function boot(scanRoot?: string) {
+function boot(scanRoot?: string, registry = new InMemoryAgentRegistry()) {
   const storage = new InMemoryWorkflowStorage();
   const runner = createWorkflowRunner({ storage });
   const workflows = new LocalWorkflows({
@@ -23,7 +23,6 @@ function boot(scanRoot?: string) {
     definitions: {},
     sleepScanIntervalMs: 0,
   });
-  const registry = new InMemoryAgentRegistry();
   const stub = { invoke: async () => ({ text: Promise.resolve("ok") }), withScope: () => stub };
   const agents = new ZoryaAgents({
     registry,
@@ -71,6 +70,43 @@ describe("GET /api/agents/_sources — file-managed agent tracking", () => {
       expect(body.fileManaged).not.toContain("api-made");
 
       await agents.stop();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a scan-managed agent disabled after every version was removed", async () => {
+    const root = join(tmpdir(), `agent-disabled-${process.pid}-${Date.now()}`);
+    await mkdir(root, { recursive: true });
+    await writeFile(
+      join(root, "disabled.agent.ts"),
+      `export const disabled = { id: "disabled", backend: { type: "local", model: { provider: "anthropic", id: "x" }, role: { inline: { systemPrompt: null, tools: [] } } } };`,
+    );
+    const registry = new InMemoryAgentRegistry();
+    try {
+      const first = boot(root, registry);
+      await first.agents.start();
+      await registry.setEnabled({ id: "disabled", enabled: false });
+      await registry.unregister({ id: "disabled" });
+      await first.agents.stop();
+
+      const rescanned = boot(root, registry);
+      await rescanned.agents.start();
+      const invoke = await rescanned.server.handle(
+        new Request("http://test/api/agents/disabled/invoke", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            task: "hello",
+            namespaceId: "default",
+            resourceId: "operator",
+          }),
+        }),
+      );
+
+      expect(invoke.status).toBe(410);
+      expect(await registry.get({ id: "disabled" })).toMatchObject({ enabled: false });
+      await rescanned.agents.stop();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -203,10 +203,11 @@ export class SqliteVersionedRegistry<TBody, TFilter, TInput = TBody> implements 
       let history: string[] = head ? (JSON.parse(head.history) as string[]) : [];
       let enabled = head?.enabled === 0 ? false : true;
       if (active === null) {
-        // The id's first live version: active, switch reset.
+        // The first live version is active; an existing head keeps its
+        // operator-controlled kill switch across removal of all versions.
         active = version;
         history = [];
-        enabled = true;
+        if (!head) enabled = true;
       } else if (options.promote && active !== version) {
         history = pushHistory({ history, previous: active, next: version });
         active = version;

@@ -128,10 +128,11 @@ export class InMemoryVersionedRegistry<TBody, TFilter, TInput = TBody> implement
       head.nextSeq = seq + 1;
     }
     if (head.active === null) {
-      // The id's first live version: active, switch reset.
+      // The id's first live version is active. A surviving head keeps its
+      // operator-controlled kill switch after every version was removed.
       head.active = row.version;
       head.history = [];
-      head.enabled = true;
+      if (!existing) head.enabled = true;
     } else if (options.promote && head.active !== row.version) {
       head.history = pushHistory({
         history: head.history,

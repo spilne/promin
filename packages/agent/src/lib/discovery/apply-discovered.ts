@@ -224,9 +224,6 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
         const all = await registry.versions({ id: entry.id });
         const fileVersions = all.filter((v) => v.source === FILE_SOURCE);
         if (fileVersions.length === 0) continue;
-        // Removing a disabled id's last version would drop its kill switch:
-        // the file coming back would register it enabled.
-        if (!entry.enabled && fileVersions.length === all.length) continue;
         missing.add(entry.id);
         if (misses) {
           const count = (misses.counts.get(entry.id) ?? 0) + 1;

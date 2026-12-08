@@ -389,17 +389,26 @@ function sharedSemantics<TBody, TFilter, TInput>(params: {
       expect(await registry.unregister({ id: "b", version: "v9" })).toBe(false);
     });
 
-    it("a re-created id never reuses a label: new bodies continue the sequence", async () => {
+    it("a re-created id keeps its kill switch and never reuses a label", async () => {
       const { registry } = await make();
       await registry.register({ id: "a", ...sample(1), enabled: false });
       await registry.register({ id: "a", ...sample(2) });
       await registry.unregister({ id: "a" });
       expect(await registry.get({ id: "a" })).toBeNull();
       const fresh = await registry.register({ id: "a", ...sample(3), expectedActive: null });
-      expect(fresh).toMatchObject({ version: "v3", active: true, enabled: true });
+      expect(fresh).toMatchObject({ version: "v3", active: true, enabled: false });
       // The old body comes back under its old label, so a pin `a@v1` keeps its text.
       const restored = await registry.register({ id: "a", ...sample(1) });
       expect(restored).toMatchObject({ version: "v1", active: false });
+
+      await registry.unregister({ id: "a" });
+      const reenabled = await registry.register({
+        id: "a",
+        ...sample(4),
+        enabled: true,
+        expectedActive: null,
+      });
+      expect(reenabled).toMatchObject({ version: "v4", active: true, enabled: true });
     });
 
     it("a removed label is never bound to another body", async () => {

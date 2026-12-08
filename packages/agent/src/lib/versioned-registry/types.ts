@@ -76,8 +76,8 @@ export interface RegisterOptions {
   /** Review state of a newly created version. Default `"trusted"`. */
   readonly trust?: VersionTrust;
   /**
-   * Set the id's kill switch with this write. Omitted: unchanged (an id
-   * with no live versions starts enabled).
+   * Set the id's kill switch with this write. Omitted: unchanged; an id
+   * seen for the first time starts enabled. The switch outlives its versions.
    */
   readonly enabled?: boolean;
 }

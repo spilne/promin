@@ -160,10 +160,11 @@ export class PostgresVersionedRegistry<TBody, TFilter, TInput = TBody> implement
         let history = head?.history ?? [];
         let enabled = head?.enabled ?? true;
         if (active === null) {
-          // The id's first live version: active, switch reset.
+          // The first live version is active; an existing head keeps its
+          // operator-controlled kill switch across removal of all versions.
           active = version;
           history = [];
-          enabled = true;
+          if (!head) enabled = true;
         } else if (options.promote && active !== version) {
           history = pushHistory({ history, previous: active, next: version });
           active = version;

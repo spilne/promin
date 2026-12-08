@@ -305,14 +305,26 @@ describe("applyDiscovered — a disabled entry", () => {
     expect(await registry.get({ id: "bot" })).toMatchObject({ version: "v2", enabled: false });
   });
 
-  it("is not removed by sync, so its file coming back cannot re-enable it", async () => {
+  it("is removed by sync and stays disabled when its file comes back", async () => {
     const registry = new InMemoryAgentRegistry();
     await applyDiscoveredAgents({ registry, agents: file("a"), sync: true });
     await registry.setEnabled({ id: "bot", enabled: false });
     // The file is gone from a complete scan, then back.
     const gone = await applyDiscoveredAgents({ registry, agents: [], sync: true });
-    expect(gone.deleted).toEqual([]);
+    expect(gone.deleted).toEqual(["bot"]);
+    expect(await registry.get({ id: "bot" })).toBeNull();
     await applyDiscoveredAgents({ registry, agents: file("a"), sync: true });
+    expect(await registry.get({ id: "bot" })).toMatchObject({ version: "v1", enabled: false });
+  });
+
+  it("stays disabled when an operator removes every version before the next scan", async () => {
+    const registry = new InMemoryAgentRegistry();
+    await applyDiscoveredAgents({ registry, agents: file("a") });
+    await registry.setEnabled({ id: "bot", enabled: false });
+    await registry.unregister({ id: "bot" });
+
+    await applyDiscoveredAgents({ registry, agents: file("a") });
+
     expect(await registry.get({ id: "bot" })).toMatchObject({ version: "v1", enabled: false });
   });
 
