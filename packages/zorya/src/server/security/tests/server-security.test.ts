@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { FakeWallClock, InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
+import { InMemoryMcpEndpointRegistry } from "@promin/agent";
+import { ZoryaMcpEndpoints } from "../../services/mcp-endpoints/index.ts";
 import { Auth } from "../../auth.ts";
 import { json, type Router } from "../../router.ts";
 import {
@@ -77,6 +79,102 @@ afterEach(async () => {
 });
 
 describe("ZoryaServer security", () => {
+  it("authenticates MCP registry and serving routes and checks endpoint and tenant identity", async () => {
+    const scopes: string[] = [];
+    const registry = new InMemoryMcpEndpointRegistry();
+    await registry.register({ id: "math", tools: [] });
+    const server = new ZoryaServer({
+      workflows: workflows(),
+      logger: quietLogger,
+      mcpEndpoints: new ZoryaMcpEndpoints({ registry }),
+      security: fakeSecurity({
+        authenticate: async (req) =>
+          req.headers.get("authorization") === "Bearer enterprise" ? userPrincipal() : undefined,
+        authorize: async ({ context, permission, resource }) => {
+          scopes.push(
+            [
+              context.effective.id,
+              permission.resource,
+              permission.action,
+              resource.namespaceId,
+              resource.id,
+            ].join("/"),
+          );
+          return resource.namespaceId === "acme"
+            ? { allowed: true, reason: "access_role_allow" }
+            : { allowed: false, reason: "permission_denied" };
+        },
+      }),
+    });
+    servers.push(server);
+    const get = (path: string, headers?: Record<string, string>) =>
+      server.handle(new Request("http://zorya" + path, { headers: headers ?? {} }));
+    for (const path of ["/api/mcp-endpoints", "/mcp/math", "/ns/acme/mcp/math"]) {
+      expect((await get(path)).status).toBe(401);
+    }
+    const headers = bearer("enterprise");
+    expect((await get("/api/mcp-endpoints", headers)).status).toBe(403);
+    expect((await get("/mcp/math", headers)).status).toBe(403);
+    expect((await get("/ns/globex/mcp/math", headers)).status).toBe(403);
+    expect(
+      (await get("/ns/acme/mcp/math", { ...headers, "x-zorya-resource": "other" })).status,
+    ).toBe(403);
+    // The MCP transport answers GET with 405 after route admission.
+    expect(
+      (await get("/ns/acme/mcp/math", { ...headers, "x-zorya-resource": "user-1" })).status,
+    ).toBe(405);
+    expect(scopes).toEqual([
+      "user-1/mcp-endpoint/read/org/",
+      "user-1/mcp-endpoint/invoke/org/math",
+      "user-1/mcp-endpoint/invoke/globex/math",
+      "user-1/mcp-endpoint/invoke/acme/math",
+    ]);
+  });
+
+  it("uses the resolved represented user to authorize a delegated MCP request", async () => {
+    const registry = new InMemoryMcpEndpointRegistry();
+    await registry.register({ id: "math", tools: [] });
+    const service: Principal = {
+      kind: "service-account",
+      id: "bridge",
+      canActFor: true,
+      accessRoles: {},
+    };
+    const decisions: string[] = [];
+    const server = new ZoryaServer({
+      workflows: workflows(),
+      logger: quietLogger,
+      mcpEndpoints: new ZoryaMcpEndpoints({ registry }),
+      security: {
+        ...fakeSecurity({
+          authenticate: async () => service,
+          authorize: async ({ context, permission }) => {
+            decisions.push([context.actor.id, context.effective.id, permission.action].join("/"));
+            return { allowed: true, reason: "access_role_allow" };
+          },
+        }),
+        resolveIdentity: async ({ actor, asserted }) =>
+          asserted?.id === "alice" ? { actor, effective: asserted } : undefined,
+      },
+    });
+    servers.push(server);
+    const call = (path: string, resource?: string) =>
+      server.handle(
+        new Request("http://zorya" + path, {
+          headers: resource ? { "x-zorya-resource": resource } : {},
+        }),
+      );
+    expect((await call("/api/mcp-endpoints")).status).toBe(200);
+    expect((await call("/mcp/math")).status).toBe(405);
+    expect((await call("/ns/acme/mcp/math", "missing-user")).status).toBe(403);
+    expect((await call("/ns/acme/mcp/math", "alice")).status).toBe(405);
+    expect(decisions).toEqual([
+      "bridge/bridge/read",
+      "bridge/bridge/invoke",
+      "bridge/alice/invoke",
+    ]);
+  });
+
   it("API keys: a request without the key answers 401, with it 200", async () => {
     const server = new ZoryaServer({
       workflows: workflows(),

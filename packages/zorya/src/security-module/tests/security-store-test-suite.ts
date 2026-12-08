@@ -682,12 +682,14 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
     it("serializes high-contention denial increments and outbox claims", async () => {
       const fixture = await factory.createClocked();
       const { store } = fixture;
+      // Exercise contention within one denial window and one lease, even on slow CI workers.
+      const windowMs = 120_000;
       const increments = await Promise.all(
         Array.from({ length: 5_000 }, () =>
           store.incrementDenialBucket({
             key: "stress",
             now: 1,
-            windowMs: 1_000,
+            windowMs,
             emitLimit: 17,
           }),
         ),
@@ -711,14 +713,14 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
         Array.from({ length: 100 }, (_, index) =>
           store.claimAuditOutbox({
             owner: `worker-${index}`,
-            leaseMs: 1_000,
+            leaseMs: windowMs,
             limit: 1,
           }),
         ),
       );
       expect(claims.flat()).toHaveLength(1);
       expect(new Set(claims.flat().map((row) => row.eventId))).toEqual(new Set(["stress-event"]));
-    });
+    }, 60_000);
 
     it("snapshots hostile fields once and returns detached immutable records", async () => {
       const store = await factory.create();

@@ -64,7 +64,7 @@ postgresDescribe("PostgreSQL security migrations", { timeout: 120_000 }, (pg) =>
       pg.db,
       sql`SELECT count(*)::int AS count FROM zorya_security.__zorya_security_migrations`,
     );
-    expect(historyAfterUpgrade[0]?.count).toBe(2);
+    expect(historyAfterUpgrade[0]?.count).toBe(3);
 
     await execRaw(pg.db, sql`DROP SCHEMA zorya_security_data CASCADE`);
     await execRaw(pg.db, sql`DROP SCHEMA zorya_security CASCADE`);
@@ -103,7 +103,7 @@ postgresDescribe("PostgreSQL security migrations", { timeout: 120_000 }, (pg) =>
       pg.db,
       sql`SELECT count(*)::int AS count FROM zorya_security.__zorya_security_migrations`,
     );
-    expect(historyAfterRerun[0]?.count).toBe(2);
+    expect(historyAfterRerun[0]?.count).toBe(3);
   }, 120_000);
 
   it("keeps the database permission vocabulary in sync with the security contract", async () => {
@@ -160,7 +160,7 @@ postgresDescribe("PostgreSQL security migrations", { timeout: 120_000 }, (pg) =>
         sql`SELECT pg_catalog.count(*)::pg_catalog.int4 AS count
             FROM zorya_security.__zorya_security_migrations`,
       );
-      expect(history?.count).toBe(2);
+      expect(history?.count).toBe(3);
       const [tables] = await execRaw(
         hostileDb,
         sql`SELECT pg_catalog.count(*)::pg_catalog.int4 AS count

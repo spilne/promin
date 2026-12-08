@@ -88,6 +88,12 @@ export interface ApplyDiscoveredParams<TBody, TFilter, TInput> {
   readonly syncMisses?: SyncMissTracking;
   /** Only touch ids with this prefix. */
   readonly idPrefix?: string;
+  /**
+   * `source` this pass writes and owns. Default `FILE_SOURCE`. Code-defined
+   * entries (`"code"`) reconcile the same way, and `sync` only ever removes
+   * versions with this source.
+   */
+  readonly source?: string;
   /** Review state of versions this pass creates. Default `"trusted"`. */
   readonly trust?: VersionTrust;
   /** Called before a changed entry is registered (e.g. to warn about missing env). */
@@ -122,6 +128,7 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
 ): Promise<ApplyDiscoveredResult> {
   const { registry, idPrefix } = params;
   const kindName = registry.kind.name;
+  const source = params.source ?? FILE_SOURCE;
   const inScope = (id: string): boolean => idPrefix === undefined || id.startsWith(idPrefix);
   const mayPromote = async (id: string): Promise<boolean> =>
     params.canAutoPromote === undefined || (await params.canAutoPromote({ id }));
@@ -137,7 +144,7 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
     const versions = await registry.versions({ id: input.id });
     const active = versions.find((v) => v.active) ?? null;
     try {
-      const stored = findStored({ registry, versions, active, input });
+      const stored = findStored({ registry, versions, active, input, source });
       if (stored) {
         // The text is stored but another file-written version is active: a
         // scanner that read older text put its own version back. The folder
@@ -145,7 +152,7 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
         if (
           !stored.active &&
           active !== null &&
-          active.source === FILE_SOURCE &&
+          active.source === source &&
           (await mayPromote(input.id))
         ) {
           await registry.promote({
@@ -161,7 +168,7 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
       params.beforeRegister?.(input);
       // A file edit replaces what a file published. A version an operator
       // authored stays active; the file's new text waits as a draft.
-      const fileOwnsActive = active === null || active.source === FILE_SOURCE;
+      const fileOwnsActive = active === null || active.source === source;
       const gated = active !== null && fileOwnsActive && !(await mayPromote(input.id));
       const promote = fileOwnsActive && !gated;
       const written = await registry.register({
@@ -170,7 +177,7 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
         // write applies only while the active version is the one read above.
         expectedActive: active?.version ?? null,
         enabled: undefined,
-        source: FILE_SOURCE,
+        source,
         trust: params.trust ?? "trusted",
         promote,
       });
@@ -222,7 +229,7 @@ export async function applyDiscovered<TBody, TFilter, TInput>(
       for (const entry of await listAllVersioned({ registry })) {
         if (!inScope(entry.id) || discovered.has(entry.id)) continue;
         const all = await registry.versions({ id: entry.id });
-        const fileVersions = all.filter((v) => v.source === FILE_SOURCE);
+        const fileVersions = all.filter((v) => v.source === source);
         if (fileVersions.length === 0) continue;
         missing.add(entry.id);
         if (misses) {
@@ -259,15 +266,16 @@ function findStored<TBody, TFilter, TInput>(params: {
   readonly versions: ReadonlyArray<Versioned<TBody>>;
   readonly active: Versioned<TBody> | null;
   readonly input: RegisterVersionInput<TInput>;
+  readonly source: string;
 }): Versioned<TBody> | undefined {
-  const { versions, active, input } = params;
+  const { versions, active, input, source } = params;
   const hash = prepareRegister({ kind: params.registry.kind, input }).hash;
   const matching = versions.filter((v) => contentHash(bodyOf(v)) === hash);
   const activeMatch = active !== null && matching.includes(active) ? active : undefined;
   if (input.version === undefined) return activeMatch ?? matching.at(-1);
   // A pinned label names its own version. Text that is already active, or
   // what the scanner last wrote, under another label is not stored again.
-  const lastFile = versions.findLast((v) => v.source === FILE_SOURCE);
+  const lastFile = versions.findLast((v) => v.source === source);
   return (
     matching.find((v) => v.version === input.version) ??
     activeMatch ??

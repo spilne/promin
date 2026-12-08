@@ -4,6 +4,7 @@ export {
   CANCELLED_ANSWER,
   RESPOND_TOOL_NAME,
   BUDGET_EXCEEDED_ANSWER,
+  OUTPUT_INVALID_ANSWER,
   STALLED_ANSWER,
   STEP_LIMIT_ANSWER,
   StructuredOutputParseError,
@@ -385,6 +386,7 @@ export {
   AGENT_KIND,
   DAG_KIND,
   FRAGMENT_KIND,
+  MCP_ENDPOINT_KIND,
   ROLE_KIND,
   SKILL_KIND,
 } from "./versioned-registry/kinds.ts";
@@ -396,6 +398,7 @@ export {
   InMemoryAgentRegistry,
   InMemoryDagRegistry,
   InMemoryFragmentRegistry,
+  InMemoryMcpEndpointRegistry,
   InMemoryRoleRegistry,
   InMemorySkillRegistry,
   type InMemoryRegistryConfig,
@@ -603,6 +606,21 @@ export type {
   ApplyDiscoveredFragmentsParams,
   FragmentScanLoopOptions,
 } from "./discovery/fragment-scanner.ts";
+export {
+  CODE_SOURCE,
+  McpEndpointScanner,
+  applyDiscoveredMcpEndpoints,
+  registerMcpEndpointDefinitions,
+  startMcpEndpointScanLoop,
+} from "./discovery/mcp-endpoint-scanner.ts";
+export type {
+  RegisterMcpEndpointDefinitionsParams,
+  McpEndpointSpec,
+  McpEndpointScannerOptions,
+  McpEndpointScanResult,
+  ApplyDiscoveredMcpEndpointsParams,
+  McpEndpointScanLoopOptions,
+} from "./discovery/mcp-endpoint-scanner.ts";
 
 // ThreadLeaseStore — coordination primitive for horizontally-scaled
 // agent runtimes. AgentTurnGate exposes strict-mode policy on top.
@@ -736,7 +754,49 @@ export {
   type ResolvedMcpCredential,
 } from "./mcp/load-mcp-tools-from-recipe.ts";
 
+// MCP endpoints — host tools served over MCP (the server side of ./mcp).
+export {
+  MCP_ENDPOINT_ID_PATTERN,
+  MCP_ENDPOINT_TOOL_NAME,
+  type McpEndpointFilter,
+  type McpEndpointMetadata,
+  type McpEndpointRecipe,
+  type McpEndpointRecipeInput,
+  type McpEndpointRegistry,
+  type McpEndpointResolvedTool,
+  type McpEndpointSkipCode,
+  type McpEndpointSkippedTool,
+  type McpEndpointToolBinding,
+  type McpEndpointToolSource,
+  type RegisteredMcpEndpoint,
+  type RegisterMcpEndpointInput,
+  type ResolvedMcpEndpointTools,
+} from "./mcp-endpoint/types.ts";
+export {
+  compileMcpEndpoint,
+  isMcpEndpointDefinition,
+  mcpEndpoint,
+  splitMcpEndpointTools,
+  type CompiledMcpEndpoint,
+  type McpEndpointDefinition,
+  type McpEndpointDefinitionInput,
+  type McpEndpointToolEntry,
+} from "./mcp-endpoint/define-mcp-endpoint.ts";
+export { McpEndpointPrivateTools } from "./mcp-endpoint/mcp-endpoint-private-tools.ts";
+export { McpEndpoint, McpEndpointBuilder } from "./mcp-endpoint/mcp-endpoint-builder.ts";
+export {
+  mergeToolSources,
+  readToolSource,
+  resolveMcpEndpointTools,
+} from "./mcp-endpoint/resolve-mcp-endpoint-tools.ts";
+export {
+  DEFAULT_MCP_ENDPOINT_TOOL_TIMEOUT_MS,
+  handleMcpEndpointRequest,
+  type HandleMcpEndpointRequestParams,
+} from "./mcp-endpoint/mcp-endpoint-handler.ts";
+
 export { tool, createScopedTool, createElevatedTool, filterToolsByCapability } from "./tool.ts";
+export { agentToolJsonSchema } from "./tool-json-schema.ts";
 export type {
   AgentTool,
   ApprovalDecision,
@@ -1028,8 +1088,23 @@ export type {
 
 // Agentic DAG — operator-authored multi-agent execution graph.
 export { pickPath } from "./dag/dag-helpers.ts";
+export { evaluateCondition, conditionDepth, MAX_CONDITION_DEPTH } from "./dag/conditions.ts";
+export {
+  DagRecipeSchema,
+  readStoredRecipe,
+  recipeIssues,
+  NODE_ID_PATTERN,
+} from "./dag/recipe-schema.ts";
 export { validateDag, topologicalOrder } from "./dag/validate.ts";
 export { AgentRefusedError, DagValidationError, isAgentRefusal } from "./dag/types.ts";
+export { applyTransform, TransformError } from "./dag/transform.ts";
+export {
+  compileOutputSchema,
+  extractJson,
+  MAX_OUTPUT_SCHEMA_BYTES,
+  OutputSchemaError,
+  schemaInstruction,
+} from "./dag/output-schema.ts";
 export { createRegistryAgentResolver } from "./dag/registry-agent-resolver.ts";
 export type {
   AgentResolver,
@@ -1042,13 +1117,67 @@ export type {
   RegisterDagInput,
   DagRunScope,
   DagNode,
+  DagNodeStats,
+  DagParentFrame,
+  ApprovalNode,
+  DecideNode,
+  DecisionModelRef,
+  SubDagNode,
+  AgentNode,
+  ForEach,
+  Repeat,
+  TransformNode,
+  TransformOp,
+  NodeBase,
   DagEdge,
   NodeInputSource,
+  Condition,
+  ConditionScalar,
 } from "./dag/types.ts";
-export { createDagWorkflow, DAG_WORKFLOW_NAME, dagNodeRunId } from "./dag/durable-executor.ts";
+export { childRunId, nodeKey } from "./dag/runners/env.ts";
+export type { AttemptOutcome, AttemptParams, NodeRunEnv, RunAttempt } from "./dag/runners/env.ts";
+export { runAgentAttempt } from "./dag/runners/agent-attempt.ts";
+export { runSubDagAttempt } from "./dag/runners/sub-dag-attempt.ts";
+export { runDecide } from "./dag/runners/decide.ts";
+export { DAG_APPROVAL_TOOL_NAME, runApproval } from "./dag/runners/approval.ts";
+export {
+  createDagWorkflow,
+  DAG_WORKFLOW_NAME,
+  dagNodeRunId,
+  MAX_CHILD_RUNS,
+  MAX_DAG_DEPTH,
+} from "./dag/durable-executor.ts";
 export type {
   DurableDagInput,
   DurableDagOutput,
   CreateDagWorkflowConfig,
   DagUsageRecorder,
 } from "./dag/durable-executor.ts";
+
+// Typed decision providers.
+export { checkAnswers, DecisionAnswerError } from "./decision/types.ts";
+export type {
+  DecisionAnswer,
+  DecisionProvider,
+  DecisionQuestion,
+  DecisionRequest,
+  DecisionResult,
+  ProbabilitySource,
+} from "./decision/types.ts";
+export {
+  createSystemOneDecisionProvider,
+  DEFAULT_DECISION_TIMEOUT_MS,
+} from "./decision/system-one-provider.ts";
+export type { SystemOneOptions } from "./decision/system-one-provider.ts";
+export { decideWithRetry } from "./decision/decide-with-retry.ts";
+export { createLlmDecisionProvider, DECIDE_TOOL_NAME } from "./decision/llm-decision-provider.ts";
+export {
+  createCatalogDecisionResolver,
+  DecisionModelRefusedError,
+  InMemoryDecisionModelCatalog,
+} from "./decision/decision-model-catalog.ts";
+export type {
+  DecisionModelCatalogItem,
+  DecisionResolver,
+  ResolvedDecisionModel,
+} from "./decision/decision-model-catalog.ts";
