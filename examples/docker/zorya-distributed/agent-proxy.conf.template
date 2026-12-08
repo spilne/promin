@@ -1,0 +1,20 @@
+resolver 127.0.0.11 valid=5s ipv6=off;
+
+upstream agent_nodes {
+  zone agent_nodes 64k;
+  server ${AGENT_UPSTREAM}:4200 resolve;
+}
+
+server {
+  listen 4200;
+
+  location / {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_connect_timeout 1s;
+    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_next_upstream_tries 2;
+    proxy_pass http://agent_nodes;
+  }
+}

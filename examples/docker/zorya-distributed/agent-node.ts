@@ -33,6 +33,7 @@ interface Registration {
 
 const agentId = required("AGENT_ID");
 const agentApiKey = required("AGENT_API_KEY");
+const agentWorkerApiKey = required("AGENT_WORKER_API_KEY");
 const databaseUrl = required("DATABASE_URL");
 const sharedDir = required("SHARED_DIR");
 const coordinatorUrl = process.env.ZORYA_URL ?? "http://central:4100";
@@ -121,6 +122,7 @@ const server = new ZoryaServer({
   agents,
   apiKeys: [agentApiKey],
   remoteWorkers: {
+    apiKeys: [agentWorkerApiKey],
     workerRegistry: await PostgresWorkerRegistry.create({ db, instanceId }),
   },
 });

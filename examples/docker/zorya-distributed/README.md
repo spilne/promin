@@ -10,7 +10,7 @@ This stack is a runnable topology example:
             worker RPC / WS  │  remote-agent HTTP
           ┌────────┬─────────┼──────────┬─────────┐
           ▼        ▼         ▼          ▼         ▼
-       worker-1 worker-2  worker-3  worker-4   service DNS
+       worker-1 worker-2  worker-3  worker-4   service proxies
                                                ┌────┴────┐
                                          agent-one×2 agent-two×2
                                               shared Postgres
@@ -20,10 +20,12 @@ This stack is a runnable topology example:
   recipes in SQLite and exposes the Zorya API on <http://localhost:4100>.
 - Four workers advertise the same `distributed-job` workflow. Each accepts
   four runs concurrently by default, so the pool has 16 execution slots.
-- Two Zorya agent services expose `research-agent` and `support-agent`, with
-  two replicas per service. Siblings share Postgres, a turn gate, and the
-  `agent-shared` volume; they register the same service endpoint, heartbeat,
-  and gracefully unregister independently.
+- Two stable service proxies expose `research-agent` and `support-agent`, with
+  two Zorya replicas behind each proxy. Siblings share Postgres, a turn gate,
+  and the `agent-shared` volume; they register the same proxy endpoint,
+  heartbeat, and gracefully unregister independently. The explicit proxy is
+  important: DNS with multiple container addresses does not rebalance an HTTP
+  client connection that is kept alive.
 - The coordinator validates remote endpoints at registration and on every
   call. Private-network access is limited to the two named Compose services.
 - The agents use a deterministic local echo model. That makes the example and
@@ -95,11 +97,11 @@ SMOKE_WORKFLOW_RUNS=200 SMOKE_AGENT_INVOCATIONS=100 \
 
 The checked-in key defaults make a clone easy to run and are intentionally
 unsafe outside local development. Set `ZORYA_API_KEY`,
-`ZORYA_WORKER_API_KEY`, both agent keys, and
+`ZORYA_WORKER_API_KEY`, both agent API keys, both agent worker-plane keys, and
 `PROMIN_SECRETS_PASSPHRASE` to secret-manager values before deployment.
 Terminate TLS at an ingress or service mesh. The agent services intentionally
-have no host-published ports: the coordinator reaches their shared Compose DNS
-name and Compose balances connections across their replicas.
+have no host-published ports: the coordinator reaches their stable Compose
+proxy name, which balances requests across the replicas.
 
 The example uses one Postgres database per replicated agent service. Every
 agent store, workflow run and thread lease is shared inside that service; the
@@ -113,7 +115,7 @@ To observe process failover manually while the smoke load runs, kill one
 container (not the whole service) and invoke again:
 
 ```bash
-docker kill "$(docker compose ps -q agent-one | head -n 1)"
+docker kill "$(docker compose ps -q agent-one-node | head -n 1)"
 curl -s http://localhost:4100/api/agents/research-agent/invoke \
   -H 'Authorization: Bearer dev-operator-key-change-me' \
   -H 'Content-Type: application/json' \

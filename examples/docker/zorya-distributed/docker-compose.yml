@@ -1,9 +1,10 @@
 name: promin-zorya-distributed
 
+x-build: &app-build
+  context: ../../../
+  dockerfile: examples/docker/zorya-distributed/Dockerfile
+
 x-app: &app
-  build:
-    context: ../../../
-    dockerfile: examples/docker/zorya-distributed/Dockerfile
   image: promin-zorya-distributed:local
   restart: unless-stopped
 
@@ -38,6 +39,17 @@ x-agent: &agent
     ZORYA_API_KEY: ${ZORYA_API_KEY:-dev-operator-key-change-me}
     SHARED_DIR: /shared
 
+x-agent-proxy: &agent-proxy
+  image: nginx:1.29-alpine
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4200/api/ready"]
+    interval: 3s
+    timeout: 2s
+    retries: 20
+  volumes:
+    - ./agent-proxy.conf.template:/etc/nginx/templates/default.conf.template:ro
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -66,6 +78,7 @@ services:
 
   central:
     <<: *app
+    build: *app-build
     command: ["bun", "--conditions=@promin/source", "run", "central.ts"]
     ports:
       - "127.0.0.1:${ZORYA_PORT:-4100}:4100"
@@ -114,7 +127,7 @@ services:
       <<: *worker-environment
       WORKER_ID: worker-four
 
-  agent-one:
+  agent-one-node:
     <<: *agent
     deploy:
       replicas: 2
@@ -122,12 +135,13 @@ services:
       <<: *agent-environment
       AGENT_ID: research-agent
       AGENT_API_KEY: ${AGENT_ONE_API_KEY:-dev-agent-one-key-change-me}
+      AGENT_WORKER_API_KEY: ${AGENT_ONE_WORKER_API_KEY:-dev-agent-one-worker-key-change-me}
       AGENT_PUBLIC_URL: http://agent-one:4200
       DATABASE_URL: "${AGENT_DATABASE_ROOT:-postgresql://postgres:postgres@postgres:5432}/research_agent"
     volumes:
       - agent-shared:/shared
 
-  agent-two:
+  agent-two-node:
     <<: *agent
     deploy:
       replicas: 2
@@ -135,10 +149,27 @@ services:
       <<: *agent-environment
       AGENT_ID: support-agent
       AGENT_API_KEY: ${AGENT_TWO_API_KEY:-dev-agent-two-key-change-me}
+      AGENT_WORKER_API_KEY: ${AGENT_TWO_WORKER_API_KEY:-dev-agent-two-worker-key-change-me}
       AGENT_PUBLIC_URL: http://agent-two:4200
       DATABASE_URL: "${AGENT_DATABASE_ROOT:-postgresql://postgres:postgres@postgres:5432}/support_agent"
     volumes:
       - agent-shared:/shared
+
+  agent-one:
+    <<: *agent-proxy
+    depends_on:
+      agent-one-node:
+        condition: service_healthy
+    environment:
+      AGENT_UPSTREAM: agent-one-node
+
+  agent-two:
+    <<: *agent-proxy
+    depends_on:
+      agent-two-node:
+        condition: service_healthy
+    environment:
+      AGENT_UPSTREAM: agent-two-node
 
   smoke:
     <<: *app
