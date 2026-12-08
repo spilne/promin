@@ -284,7 +284,7 @@ export function createLayeredMemoryTool(
       `  setWorking: ${SET_WORKING_DESCRIPTION}\n` +
       `  recall: ${RECALL_DESCRIPTION}`,
     parameters: LayeredMemoryToolInputSchema,
-    execute: async (input) => {
+    execute: async (input, ctx) => {
       switch (input.command) {
         case "set": {
           if (input.scope === "resource") {
@@ -370,6 +370,9 @@ export function createLayeredMemoryTool(
             await config.store.upsertResource(resourceKey, { workingMemory: input.markdown });
             return "Updated resource working memory.";
           }
+          if (ctx?.turnFence?.signal.aborted) {
+            return "This turn was stopped; nothing was saved to thread working memory.";
+          }
           // Auto-create the thread if it doesn't exist yet — symmetric with
           // `appendMessages` / `appendThreadFact` which also auto-create.
           if (!(await config.store.getThread(threadKey))) {
@@ -380,7 +383,9 @@ export function createLayeredMemoryTool(
                 : {},
             );
           }
-          await config.store.setThreadWorking(threadKey, input.markdown);
+          await config.store.setThreadWorking(threadKey, input.markdown, {
+            ...(ctx?.turnFence?.epoch !== undefined && { turnEpoch: ctx.turnFence.epoch }),
+          });
           return "Updated thread working memory.";
         }
         case "recall": {

@@ -121,6 +121,7 @@ export type {
   TokenBudget,
   ResolvedContext,
   AppendMessagesOptions,
+  ThreadWriteOptions,
   ConsolidationReservation,
   ConsolidationReservationRequest,
 } from "./memory/types.ts";

@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { RunPrincipalRef, RunSecurityContext } from "@promin/workflow";
 import type { SubAgentDelegation } from "./delegation/types.ts";
 import type { ToolAuditEntry, ToolAuditLogger } from "./tool-audit/types.ts";
+import type { TurnFence } from "./lease/agent-turn-gate.ts";
 import type {
   EpisodeInput,
   EpisodeListParams,
@@ -106,6 +107,8 @@ export interface ToolExecuteContext {
    * Always set by the agent engine.
    */
   readonly signal?: AbortSignal;
+  /** Turn lease fencing thread-scoped writes, when this is a thread turn. */
+  readonly turnFence?: TurnFence;
   /** Time limit the engine enforces on this call, when one applies. */
   readonly timeoutMs?: number;
 }

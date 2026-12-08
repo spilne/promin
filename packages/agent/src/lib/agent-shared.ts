@@ -1,6 +1,7 @@
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import type { AgentTool, ToolExecuteContext, ToolScope } from "./tool.ts";
 import type { ToolAuditLogger } from "./tool-audit/types.ts";
+import type { TurnFence } from "./lease/agent-turn-gate.ts";
 import type { ToolCall, ToolResultMessage, Message } from "./message.ts";
 import type {
   LLMProvider,
@@ -120,6 +121,8 @@ export interface ExecuteToolCallOptions {
   readonly toolAuditLogger?: ToolAuditLogger;
   /** Turn cancellation. Aborting it aborts `ctx.signal` and fails the call. */
   readonly signal?: AbortSignal;
+  /** Thread turn lease surfaced on `ctx.turnFence`. */
+  readonly turnFence?: TurnFence;
   /** Time limit for this call. Unset or `0`: none. */
   readonly timeoutMs?: number;
   /** Time source for the timeout. Default: `SystemWallClock`. */
@@ -183,6 +186,7 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
   const ctx: ToolExecuteContext = {
     toolCallId: call.id,
     signal: controller.signal,
+    ...(options.turnFence && { turnFence: options.turnFence }),
     ...(timeoutMs > 0 && { timeoutMs }),
     ...(options.onProgress && { writer: { write: options.onProgress } }),
     ...(options.scope && { scope: options.scope }),

@@ -779,6 +779,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
           })),
         );
       }
+      // `setThreadMetadata` replaces the bag. The only value carried from
+      // the earlier parent read is its immutable owner stamp; branch fields
+      // are this fork's own values, so no concurrent per-key update is lost.
       await memory.setThreadMetadata(childKey, {
         ...parentMetadata,
         branchParentThreadId: parentThreadId,
@@ -1913,6 +1916,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       bus,
       scope: this.toolScope(),
       signal: capture.abort.signal,
+      fence: capture.fence,
       transcript: this.transcript({ source, fence: capture.fence }),
       runMetadata: {
         ...params.runMetadata,
@@ -2142,6 +2146,8 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   async setMetadata(metadata: Readonly<Record<string, unknown>>): Promise<void> {
     if (!this.deps.memory) return;
     const row = await this.ensureThreadRow();
+    // Replacement is intentional last-writer-wins. The only field carried
+    // from this read is the immutable owner stamp written at thread creation.
     await this.deps.memory.setThreadMetadata(this.deps.key, {
       ...metadata,
       [THREAD_AGENT_METADATA_KEY]: row.metadata[THREAD_AGENT_METADATA_KEY] ?? this.deps.agentId,
@@ -2459,6 +2465,7 @@ function buildTurnWorkflow<TOutput>(params: {
   bus: SessionEventBus;
   scope: import("../tool.ts").ToolScope;
   signal: AbortSignal;
+  fence?: TurnFence;
   transcript?: TurnTranscript;
   approvalIndex?: TurnApprovalIndex;
   usageRecorder?: TurnUsageRecorder;
@@ -2469,6 +2476,7 @@ function buildTurnWorkflow<TOutput>(params: {
     bus: params.bus,
     scope: params.scope,
     signal: params.signal,
+    ...(params.fence && { fence: params.fence }),
     ...(params.runMetadata && { runMetadata: params.runMetadata }),
     ...(params.transcript && { transcript: params.transcript }),
     ...(params.approvalIndex && { approvalIndex: params.approvalIndex }),

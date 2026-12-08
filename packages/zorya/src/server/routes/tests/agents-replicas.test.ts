@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
+import { z } from "zod";
 import {
   AGENT_RUN_METADATA,
   AGENT_TURN_WORKFLOW_TYPE,
@@ -23,6 +24,7 @@ import {
   threadTurnRunMetadata,
   threadTurnWorkflowId,
   type LLMProvider,
+  type AgentTool,
   type RegisteredAgent,
 } from "@promin/agent";
 import {
@@ -53,6 +55,51 @@ const NS = "ns";
 const scope = { namespaceId: NS, resourceId: "alice" };
 const LEASE_TTL_MS = 60_000;
 const key = { namespaceId: NS, threadId: "t1" };
+
+/**
+ * The production clustered store issues durable fencing epochs. The ordinary
+ * in-memory store intentionally does not, so this replica harness adds the
+ * monotonic epochs that a shared store supplies.
+ */
+class ReplicaLeaseStore extends InMemoryLeaseStore {
+  private readonly generationByKey = new Map<string, number>();
+  private readonly epochByLeaseId = new Map<string, number>();
+
+  override async acquire(params: Parameters<InMemoryLeaseStore["acquire"]>[0]) {
+    const result = await super.acquire(params);
+    if (!result.acquired) {
+      return {
+        acquired: false as const,
+        currentLease: this.withEpoch(result.currentLease),
+      };
+    }
+    const encoded = `${params.key.namespaceId}|${params.key.threadId}`;
+    const epoch = (this.generationByKey.get(encoded) ?? 0) + 1;
+    this.generationByKey.set(encoded, epoch);
+    this.epochByLeaseId.set(result.lease.leaseId, epoch);
+    return { acquired: true as const, lease: { ...result.lease, epoch } };
+  }
+
+  override async renew(params: Parameters<InMemoryLeaseStore["renew"]>[0]) {
+    const result = await super.renew(params);
+    return result.renewed
+      ? { renewed: true as const, lease: this.withEpoch(result.lease) }
+      : {
+          renewed: false as const,
+          currentLease: result.currentLease ? this.withEpoch(result.currentLease) : null,
+        };
+  }
+
+  override async get(params: Parameters<InMemoryLeaseStore["get"]>[0]) {
+    const lease = await super.get(params);
+    return lease ? this.withEpoch(lease) : null;
+  }
+
+  private withEpoch<T extends { readonly leaseId: string }>(lease: T): T & { epoch?: number } {
+    const epoch = this.epochByLeaseId.get(lease.leaseId);
+    return { ...lease, ...(epoch !== undefined && { epoch }) };
+  }
+}
 
 /** Hide the indexed orphan query to exercise the age-only storage fallback. */
 function withoutOrphanQuery(inner: InMemoryWorkflowStorage): WorkflowStorage {
@@ -112,17 +159,33 @@ const instantLlm = (text: string): LLMProvider => ({
   chat: async () => ({ content: text, finishReason: "stop" }),
 });
 
-async function shared() {
+async function shared(roleTools: readonly string[] = []) {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
   const storage = new InMemoryWorkflowStorage({ clock });
   const memory = new InMemoryMemoryStore();
   const approvals = new InMemoryPendingApprovalStore({ clock });
   const registry = new InMemoryAgentRegistry({ clock });
-  const leaseStore = new InMemoryLeaseStore({ clock });
+  const leaseStore = new ReplicaLeaseStore({ clock });
   const schedulerStorage = new InMemorySchedulerStorage({ clock });
-  await registry.register({ id: "support", backend: localBackend });
+  await registry.register({
+    id: "support",
+    backend: {
+      ...localBackend,
+      role: {
+        inline: {
+          ...localBackend.role.inline,
+          tools: [...roleTools],
+        },
+      },
+    },
+  });
 
-  function replica(params: { id: string; llm: LLMProvider; persist?: boolean }) {
+  function replica(params: {
+    id: string;
+    llm: LLMProvider;
+    persist?: boolean;
+    tools?: Record<string, AgentTool<any, any>>;
+  }) {
     const runner = createWorkflowRunner({ storage });
     const recovered: TurnRecoveryEvent[] = [];
     const agents = new ZoryaAgents({
@@ -146,7 +209,7 @@ async function shared() {
           memory,
           approvals,
           llm: () => params.llm,
-          tools: {},
+          tools: params.tools ?? {},
         }),
     });
     const workflows = new LocalWorkflows({
@@ -631,6 +694,75 @@ describe("two replicas — a turn that loses its lease", () => {
     expect(await world.contents()).toEqual(["question"]);
     // And B's lease is untouched by A letting go.
     expect((await world.leaseStore.get(key))?.ownerId).toBe("replica-b");
+    await a.server.stop();
+  });
+
+  it("cannot overwrite working memory after another holder advances the fence", async () => {
+    const world = await shared(["late_write"]);
+    let release!: () => void;
+    const resume = new Promise<void>((resolve) => (release = resolve));
+    let toolStarted = false;
+    let toolFinished = false;
+    let toolFence: { readonly epoch?: number; readonly signal: AbortSignal } | undefined;
+    const lateWrite: AgentTool<Record<string, never>, string> = {
+      name: "late_write",
+      description: "write after a pause",
+      parameters: z.object({}),
+      execute: async (_input, ctx) => {
+        toolFence = ctx?.turnFence;
+        toolStarted = true;
+        try {
+          await resume;
+          await world.memory.setThreadWorking(key, "stale holder", {
+            ...(ctx?.turnFence?.epoch !== undefined && { turnEpoch: ctx.turnFence.epoch }),
+          });
+          return "written";
+        } finally {
+          toolFinished = true;
+        }
+      },
+    };
+    const llm: LLMProvider = {
+      chat: async () => ({
+        content: null,
+        finishReason: "tool_calls",
+        toolCalls: [{ id: "late-1", name: "late_write", input: {} }],
+      }),
+    };
+    const a = world.replica({
+      id: "replica-a",
+      llm,
+      tools: { late_write: lateWrite },
+    });
+    const started = await a.server.handle(
+      req("POST", "/api/agents/support/threads/t1/stream", {
+        ...scope,
+        task: "write late",
+      }),
+    );
+    const reading = started.text();
+    await until(() => toolStarted);
+
+    const lost = (await world.leaseStore.get(key))!;
+    await world.leaseStore.release({ leaseId: lost.leaseId });
+    const taken = await world.leaseStore.acquire({
+      key,
+      ownerId: "replica-b",
+      ttlMs: LEASE_TTL_MS,
+    });
+    expect(taken.acquired).toBe(true);
+    if (!taken.acquired) throw new Error("lease takeover failed");
+    await world.memory.setThreadWorking(key, "new holder", {
+      ...(taken.lease.epoch !== undefined && { turnEpoch: taken.lease.epoch }),
+    });
+
+    world.clock.advance(LEASE_TTL_MS / 3);
+    await until(() => toolFence?.signal.aborted === true);
+    release();
+    await until(() => toolFinished);
+    await reading;
+
+    expect((await world.memory.getThread(key))?.workingMemory).toBe("new holder");
     await a.server.stop();
   });
 });

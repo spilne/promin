@@ -528,8 +528,13 @@ export class InMemoryMemoryStore implements MemoryStore {
     return page.slice(0, params.limit ?? DEFAULT_THREAD_PAGE_SIZE);
   }
 
-  async setThreadWorking(key: ThreadKey, content: string | null): Promise<void> {
+  async setThreadWorking(
+    key: ThreadKey,
+    content: string | null,
+    opts?: { readonly turnEpoch?: number },
+  ): Promise<void> {
     const row = await this.requireThread(key);
+    this.fenceThreadWrite(key, opts?.turnEpoch);
     this.threads.set(this.threadK(key), {
       ...row,
       workingMemory: content,
@@ -622,18 +627,7 @@ export class InMemoryMemoryStore implements MemoryStore {
       const done = this.appendsByThread.get(k)?.get(idempotencyKey);
       if (done) return done;
     }
-    if (opts?.turnEpoch !== undefined) {
-      const currentEpoch = this.turnEpochByThread.get(k) ?? 0;
-      if (opts.turnEpoch < currentEpoch) {
-        throw new StaleTurnEpochError({
-          namespaceId: key.namespaceId,
-          threadId: key.threadId,
-          epoch: opts.turnEpoch,
-          currentEpoch,
-        });
-      }
-      this.turnEpochByThread.set(k, opts.turnEpoch);
-    }
+    this.fenceThreadWrite(key, opts?.turnEpoch);
     const now = this.now();
     let seq = this.seqByThread.get(k) ?? 0;
     const stored: StoredMessage[] = msgs.map((m) => {
@@ -767,6 +761,21 @@ export class InMemoryMemoryStore implements MemoryStore {
   }
 
   // --- helpers ----------------------------------------------------------
+
+  private fenceThreadWrite(key: ThreadKey, turnEpoch: number | undefined): void {
+    if (turnEpoch === undefined) return;
+    const k = this.threadK(key);
+    const currentEpoch = this.turnEpochByThread.get(k) ?? 0;
+    if (turnEpoch < currentEpoch) {
+      throw new StaleTurnEpochError({
+        namespaceId: key.namespaceId,
+        threadId: key.threadId,
+        epoch: turnEpoch,
+        currentEpoch,
+      });
+    }
+    this.turnEpochByThread.set(k, turnEpoch);
+  }
 
   private async requireThread(key: ThreadKey): Promise<ThreadRow> {
     const row = await this.getThread(key);

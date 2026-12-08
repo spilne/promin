@@ -925,14 +925,27 @@ export class SqliteMemoryStore implements MemoryStore {
     }));
   }
 
-  async setThreadWorking(key: ThreadKey, content: string | null): Promise<void> {
-    await this.requireThread(key);
-    this.db
-      .query(
-        `UPDATE ${this.prefix}_thread SET working_memory = ?, updated_at = ?
-         WHERE namespace_id = ? AND thread_id = ?`,
-      )
-      .run(content, this.clock(), key.namespaceId, key.threadId);
+  async setThreadWorking(
+    key: ThreadKey,
+    content: string | null,
+    opts?: { readonly turnEpoch?: number },
+  ): Promise<void> {
+    this.write(() => {
+      const exists = this.db
+        .query<{ present: number }>(
+          `SELECT 1 AS present FROM ${this.prefix}_thread
+           WHERE namespace_id = ? AND thread_id = ?`,
+        )
+        .get(key.namespaceId, key.threadId);
+      if (!exists) throw new Error(`Thread not found: ${key.namespaceId}/${key.threadId}`);
+      this.fenceThreadWrite(key, opts?.turnEpoch);
+      this.db
+        .query(
+          `UPDATE ${this.prefix}_thread SET working_memory = ?, updated_at = ?
+           WHERE namespace_id = ? AND thread_id = ?`,
+        )
+        .run(content, this.clock(), key.namespaceId, key.threadId);
+    });
   }
 
   async setThreadTitle(key: ThreadKey, title: string | null): Promise<void> {
@@ -1065,30 +1078,7 @@ export class SqliteMemoryStore implements MemoryStore {
       }
       // Refuse a writer whose turn lease a newer one has already written under.
       const turnEpoch = opts?.turnEpoch;
-      if (turnEpoch !== undefined) {
-        const currentEpoch =
-          this.db
-            .query<{ turn_epoch: number }>(
-              `SELECT turn_epoch FROM ${this.prefix}_thread_fence
-               WHERE namespace_id = ? AND thread_id = ?`,
-            )
-            .get(key.namespaceId, key.threadId)?.turn_epoch ?? 0;
-        if (turnEpoch < currentEpoch) {
-          throw new StaleTurnEpochError({
-            namespaceId: key.namespaceId,
-            threadId: key.threadId,
-            epoch: turnEpoch,
-            currentEpoch,
-          });
-        }
-        this.db
-          .query(
-            `INSERT INTO ${this.prefix}_thread_fence (namespace_id, thread_id, turn_epoch)
-             VALUES (?, ?, ?)
-             ON CONFLICT (namespace_id, thread_id) DO UPDATE SET turn_epoch = excluded.turn_epoch`,
-          )
-          .run(key.namespaceId, key.threadId, turnEpoch);
-      }
+      this.fenceThreadWrite(key, turnEpoch);
       const lastSeq =
         this.db
           .query<{ s: number | null }>(
@@ -1292,6 +1282,33 @@ export class SqliteMemoryStore implements MemoryStore {
   }
 
   // --- helpers ---------------------------------------------------------
+
+  /** Check and advance the shared turn fence. Caller holds `write()`. */
+  private fenceThreadWrite(key: ThreadKey, turnEpoch: number | undefined): void {
+    if (turnEpoch === undefined) return;
+    const currentEpoch =
+      this.db
+        .query<{ turn_epoch: number }>(
+          `SELECT turn_epoch FROM ${this.prefix}_thread_fence
+           WHERE namespace_id = ? AND thread_id = ?`,
+        )
+        .get(key.namespaceId, key.threadId)?.turn_epoch ?? 0;
+    if (turnEpoch < currentEpoch) {
+      throw new StaleTurnEpochError({
+        namespaceId: key.namespaceId,
+        threadId: key.threadId,
+        epoch: turnEpoch,
+        currentEpoch,
+      });
+    }
+    this.db
+      .query(
+        `INSERT INTO ${this.prefix}_thread_fence (namespace_id, thread_id, turn_epoch)
+         VALUES (?, ?, ?)
+         ON CONFLICT (namespace_id, thread_id) DO UPDATE SET turn_epoch = excluded.turn_epoch`,
+      )
+      .run(key.namespaceId, key.threadId, turnEpoch);
+  }
 
   private async requireThread(key: ThreadKey): Promise<ThreadRow> {
     const row = await this.getThread(key);

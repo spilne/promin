@@ -1177,7 +1177,7 @@ export function memoryStoreTestSuite(factory: () => MemoryStore | Promise<Memory
       });
     });
 
-    describe("turn-lease epoch fence on appends", () => {
+    describe("turn-lease epoch fence", () => {
       const key = { namespaceId: NS, threadId: T_DEFAULT };
 
       it("refuses an append under an epoch older than one that already wrote, storing nothing", async () => {
@@ -1208,6 +1208,40 @@ export function memoryStoreTestSuite(factory: () => MemoryStore | Promise<Memory
         await s.appendMessages(key, [userMsg("b")], { turnEpoch: 3 });
         await s.appendMessages(key, [userMsg("c")], { turnEpoch: 40 });
         expect((await s.getMessages(key)).map((m) => m.content)).toEqual(["a", "b", "c"]);
+      });
+
+      it("refuses stale thread working-memory writes and leaves the current content", async () => {
+        const s = await make();
+        await s.createThread(key);
+        await s.setThreadWorking(key, "new holder", { turnEpoch: 9 });
+
+        const refused = await s
+          .setThreadWorking(key, "stale holder", { turnEpoch: 7 })
+          .catch((err: unknown) => err);
+
+        expect(refused).toBeInstanceOf(StaleTurnEpochError);
+        expect(refused).toMatchObject({ epoch: 7, currentEpoch: 9, threadId: T_DEFAULT });
+        expect((await s.getThread(key))?.workingMemory).toBe("new holder");
+      });
+
+      it("accepts same, higher, and unfenced thread working-memory writes", async () => {
+        const s = await make();
+        await s.createThread(key);
+        await s.setThreadWorking(key, "epoch 3", { turnEpoch: 3 });
+        await s.setThreadWorking(key, "same epoch", { turnEpoch: 3 });
+        await s.setThreadWorking(key, "higher epoch", { turnEpoch: 4 });
+        await s.setThreadWorking(key, "unfenced");
+        expect((await s.getThread(key))?.workingMemory).toBe("unfenced");
+      });
+
+      it("shares one fence between transcript appends and working memory", async () => {
+        const s = await make();
+        await s.appendMessages(key, [userMsg("new holder")], { turnEpoch: 9 });
+        const refused = await s
+          .setThreadWorking(key, "old scratchpad", { turnEpoch: 7 })
+          .catch((err: unknown) => err);
+        expect(refused).toBeInstanceOf(StaleTurnEpochError);
+        expect((await s.getThread(key))?.workingMemory).toBeNull();
       });
 
       it("leaves appends without an epoch unfenced, and they do not move the fence", async () => {

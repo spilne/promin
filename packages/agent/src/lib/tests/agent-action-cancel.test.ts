@@ -103,6 +103,8 @@ describe("executeToolCall — context, timeout and cancellation", () => {
 describe("agentAction — cancellation", () => {
   it("threads the signal into LLM calls and tools and ends the turn as cancelled", async () => {
     const controller = new AbortController();
+    const fenceController = new AbortController();
+    const fence = { epoch: 42, signal: fenceController.signal };
     const seen: ToolExecuteContext[] = [];
     const llm = reactiveLLM((messages) =>
       lastMessage(messages)?.role === "tool"
@@ -121,6 +123,7 @@ describe("agentAction — cancellation", () => {
         llm,
         tools: { hang: hangingTool({ seen }) },
         signal: controller.signal,
+        fence,
         bus,
       }),
       workflowId: "cancel-1",
@@ -129,6 +132,7 @@ describe("agentAction — cancellation", () => {
     await until(() => seen.length === 1);
     expect(llm.calls[0]?.signal).toBe(controller.signal);
     expect(seen[0]?.toolCallId).toBe("c-1");
+    expect(seen[0]?.turnFence).toBe(fence);
     controller.abort();
 
     const result = await run;

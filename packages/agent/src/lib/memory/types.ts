@@ -498,6 +498,16 @@ export interface AppendMessagesOptions {
   readonly turnEpoch?: number;
 }
 
+/** Options for a thread-scoped state write made by a turn. */
+export interface ThreadWriteOptions {
+  /**
+   * Fencing epoch of the turn lease the writer holds. A write below the
+   * thread's highest observed epoch is refused with `StaleTurnEpochError`.
+   * Omitted writes remain unfenced for hosts and operator actions.
+   */
+  readonly turnEpoch?: number;
+}
+
 /** An append carried a turn-lease epoch older than one the thread has already seen. */
 export class StaleTurnEpochError extends Error {
   readonly _tag = "StaleTurnEpoch";
@@ -762,7 +772,11 @@ export interface MemoryStore {
    * `lastActiveAt` come from the store's own bookkeeping, not a scan.
    */
   listThreads(params: ListThreadsParams): Promise<ThreadSummary[]>;
-  setThreadWorking(key: ThreadKey, content: string | null): Promise<void>;
+  setThreadWorking(
+    key: ThreadKey,
+    content: string | null,
+    opts?: ThreadWriteOptions,
+  ): Promise<void>;
   /** Set the thread's display title. `null` clears it (UI falls back to threadId). */
   setThreadTitle(key: ThreadKey, title: string | null): Promise<void>;
   /** Replace the thread's whole metadata bag with `metadata` (keys are not merged). */
@@ -773,6 +787,11 @@ export interface MemoryStore {
   /**
    * Add a fact, creating the thread when missing. Returns the current fact
    * that already says the same instead of storing a second one; see `FactInput`.
+   */
+  /**
+   * Append an additive fact. Unlike the transcript and replaceable working
+   * memory, fact and episode histories are not fenced by a turn lease; their
+   * store-level deduplication and supersession rules remain authoritative.
    */
   appendThreadFact(key: ThreadKey, fact: FactInput): Promise<Fact>;
   listThreadFacts(key: ThreadKey, params?: FactListParams): Promise<Fact[]>;

@@ -16,7 +16,12 @@ import { describe, it, expect } from "bun:test";
 import { createLayeredMemoryTool } from "../tools/layered-memory-tools.ts";
 import { InMemoryMemoryStore } from "../memory/in-memory-memory-store.ts";
 import { zodToToolJsonSchema } from "../tool-json-schema.ts";
-import { MAX_FACT_CHARS, MAX_WORKING_MEMORY_CHARS, type MemoryStore } from "../memory/types.ts";
+import {
+  MAX_FACT_CHARS,
+  MAX_WORKING_MEMORY_CHARS,
+  StaleTurnEpochError,
+  type MemoryStore,
+} from "../memory/types.ts";
 
 const NS = "acme";
 const ALICE = "alice";
@@ -31,7 +36,8 @@ function makeTool(opts: { withResource?: boolean; store?: MemoryStore } = {}) {
     threadId: T,
   });
   // Parse like the agent runtime does before `execute`, so defaults apply.
-  const run = (input: unknown) => tool.execute(tool.parameters.parse(input));
+  const run = (input: unknown, ctx?: Parameters<typeof tool.execute>[1]) =>
+    tool.execute(tool.parameters.parse(input), ctx);
   return { store, tool, run };
 }
 
@@ -126,6 +132,37 @@ describe("layered memory tool — setWorking", () => {
     });
     const r = await store.getResource({ namespaceId: NS, resourceId: ALICE });
     expect(r?.workingMemory).toBe("alice is on parental leave");
+  });
+
+  it("refuses a thread write after its turn fence aborts", async () => {
+    const { store, run } = makeTool({ withResource: true });
+    const controller = new AbortController();
+    controller.abort(new Error("lease lost"));
+
+    const out = await run(
+      { command: "setWorking", markdown: "stale scratchpad" },
+      { turnFence: { epoch: 7, signal: controller.signal } },
+    );
+
+    expect(out).toContain("turn was stopped");
+    expect(await store.getThread({ namespaceId: NS, threadId: T })).toBeNull();
+  });
+
+  it("passes a live turn fence epoch to a thread working-memory write", async () => {
+    const { store, run } = makeTool({ withResource: true });
+    const controller = new AbortController();
+    await run(
+      { command: "setWorking", markdown: "current holder" },
+      { turnFence: { epoch: 9, signal: controller.signal } },
+    );
+
+    const refused = await store
+      .setThreadWorking({ namespaceId: NS, threadId: T }, "old holder", { turnEpoch: 7 })
+      .catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(StaleTurnEpochError);
+    expect((await store.getThread({ namespaceId: NS, threadId: T }))?.workingMemory).toBe(
+      "current holder",
+    );
   });
 });
 

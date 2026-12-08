@@ -848,14 +848,32 @@ export class PostgresMemoryStore implements MemoryStore {
     }));
   }
 
-  async setThreadWorking(key: ThreadKey, content: string | null): Promise<void> {
-    await this.requireThread(key);
-    await this.db
-      .update(agentThread)
-      .set({ workingMemory: content, updatedAt: this.clock() })
-      .where(
-        and(eq(agentThread.namespaceId, key.namespaceId), eq(agentThread.threadId, key.threadId)),
-      );
+  async setThreadWorking(
+    key: ThreadKey,
+    content: string | null,
+    opts?: { readonly turnEpoch?: number },
+  ): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await lockThread({ tx, key });
+      const [thread] = await tx
+        .select({ threadId: agentThread.threadId })
+        .from(agentThread)
+        .where(
+          and(eq(agentThread.namespaceId, key.namespaceId), eq(agentThread.threadId, key.threadId)),
+        );
+      if (!thread) throw new Error(`Thread not found: ${key.namespaceId}/${key.threadId}`);
+      await this.assertFreshTurnEpoch({ tx, key, turnEpoch: opts?.turnEpoch });
+      await tx
+        .update(agentThread)
+        .set({
+          workingMemory: content,
+          updatedAt: this.clock(),
+          ...(opts?.turnEpoch !== undefined && { turnEpoch: opts.turnEpoch }),
+        })
+        .where(
+          and(eq(agentThread.namespaceId, key.namespaceId), eq(agentThread.threadId, key.threadId)),
+        );
+    });
   }
 
   async setThreadTitle(key: ThreadKey, title: string | null): Promise<void> {
@@ -991,29 +1009,8 @@ export class PostgresMemoryStore implements MemoryStore {
         existing = await this.messagesByAppendKey({ key, appendKey, db: tx });
         if (existing.length > 0) return;
       }
-      // Refuse a writer whose turn lease a newer one has already written
-      // under; checked behind the thread lock, so it cannot race that write.
       const turnEpoch = opts?.turnEpoch;
-      if (turnEpoch !== undefined) {
-        const [fence] = await tx
-          .select({ turnEpoch: agentThread.turnEpoch })
-          .from(agentThread)
-          .where(
-            and(
-              eq(agentThread.namespaceId, key.namespaceId),
-              eq(agentThread.threadId, key.threadId),
-            ),
-          );
-        const currentEpoch = fence?.turnEpoch ?? 0;
-        if (turnEpoch < currentEpoch) {
-          throw new StaleTurnEpochError({
-            namespaceId: key.namespaceId,
-            threadId: key.threadId,
-            epoch: turnEpoch,
-            currentEpoch,
-          });
-        }
-      }
+      await this.assertFreshTurnEpoch({ tx, key, turnEpoch });
       const lastSeqRows = await tx
         .select({ s: sql<number | null>`MAX(${agentMessage.seq})` })
         .from(agentMessage)
@@ -1343,6 +1340,33 @@ export class PostgresMemoryStore implements MemoryStore {
       throw new Error(`Thread not found: ${key.namespaceId}/${key.threadId}`);
     }
     return row;
+  }
+
+  /** Check a turn epoch while the caller holds the thread advisory lock. */
+  private async assertFreshTurnEpoch(params: {
+    readonly tx: PgTransaction;
+    readonly key: ThreadKey;
+    readonly turnEpoch: number | undefined;
+  }): Promise<void> {
+    if (params.turnEpoch === undefined) return;
+    const [fence] = await params.tx
+      .select({ turnEpoch: agentThread.turnEpoch })
+      .from(agentThread)
+      .where(
+        and(
+          eq(agentThread.namespaceId, params.key.namespaceId),
+          eq(agentThread.threadId, params.key.threadId),
+        ),
+      );
+    const currentEpoch = fence?.turnEpoch ?? 0;
+    if (params.turnEpoch < currentEpoch) {
+      throw new StaleTurnEpochError({
+        namespaceId: params.key.namespaceId,
+        threadId: params.key.threadId,
+        epoch: params.turnEpoch,
+        currentEpoch,
+      });
+    }
   }
 
   /**

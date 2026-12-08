@@ -118,6 +118,7 @@ import { TURN_TRACE_META_KEY, type TurnSpan, type TurnTrace } from "./trace.ts";
 import { runTraceExport, type AgentTraceExporter } from "./trace-export.ts";
 import type { ToolRegistry } from "./tool-registry.ts";
 import { buildToolDefs } from "./tool-registry.ts";
+import type { TurnFence } from "./lease/agent-turn-gate.ts";
 
 /** Immutable workflow type stamped on every durable agent turn. */
 export const AGENT_TURN_WORKFLOW_TYPE = "agent-turn";
@@ -441,6 +442,8 @@ export interface AgentActionConfig<TOutput = any> {
   bus?: SessionEventBus;
   /** Caller scope, surfaced on every tool's `ctx.scope`. */
   scope?: ToolScope;
+  /** Thread turn lease, surfaced on every tool's `ctx.turnFence`. */
+  fence?: TurnFence;
   /** Durable transcript sink — see `TurnTranscript`. Thread turns set it. */
   transcript?: TurnTranscript;
   /**
@@ -480,11 +483,18 @@ export interface AgentActionConfig<TOutput = any> {
 /**
  * Engine settings a long-lived agent applies to every turn —
  * `AgentActionConfig` minus the per-run wiring (`bus`, `scope`, `signal`,
- * `transcript`, `approvalIndex`, `usageRecorder`, `runMetadata`).
+ * `fence`, `transcript`, `approvalIndex`, `usageRecorder`, `runMetadata`).
  */
 export type AgentEngineConfig<TOutput = any> = Omit<
   AgentActionConfig<TOutput>,
-  "bus" | "scope" | "signal" | "transcript" | "approvalIndex" | "usageRecorder" | "runMetadata"
+  | "bus"
+  | "scope"
+  | "signal"
+  | "fence"
+  | "transcript"
+  | "approvalIndex"
+  | "usageRecorder"
+  | "runMetadata"
 >;
 
 export class StructuredOutputParseError extends Error {
@@ -1780,6 +1790,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           ...(config.scope && { scope: config.scope }),
           ...(config.toolAuditLogger && { toolAuditLogger: config.toolAuditLogger }),
           ...(config.signal && { signal: config.signal }),
+          ...(config.fence && { turnFence: config.fence }),
           ...(timeoutFor(call) !== undefined && { timeoutMs: timeoutFor(call) }),
           clock,
           onProgress: (payload) =>
