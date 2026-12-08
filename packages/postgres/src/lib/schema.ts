@@ -986,6 +986,7 @@ export const knowledgeBaseSource = pgTable(
     status: text("status").$type<"pending" | "ingesting" | "ready" | "failed">().notNull(),
     error: text("error"),
     chunkCount: integer("chunk_count").notNull(),
+    indexedVersion: text("indexed_version"),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
     updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
     /** Worker holding the ingestion claim; set while `status` is `ingesting`. */

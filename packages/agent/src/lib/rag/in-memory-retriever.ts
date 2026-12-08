@@ -59,17 +59,27 @@ export class InMemoryRetriever implements IngestibleRetriever {
   }
 
   /** Chunk a document, embed (when configured) and store the chunks. */
-  async addDocument(document: KnowledgeIngestDocument): Promise<KnowledgeChunk[]> {
+  async addDocument(
+    document: KnowledgeIngestDocument,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<KnowledgeChunk[]> {
+    options.signal?.throwIfAborted();
     const chunks = this.chunker.chunk(document);
-    await this.addChunks(chunks);
+    await this.addChunks(chunks, options);
     return chunks;
   }
 
-  async addChunks(chunks: ReadonlyArray<KnowledgeChunk>): Promise<void> {
+  async addChunks(
+    chunks: ReadonlyArray<KnowledgeChunk>,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<void> {
     for (const chunk of chunks) {
+      options.signal?.throwIfAborted();
+      const embedding = this.embeddings ? await this.embeddings.embed(chunk.text) : undefined;
+      options.signal?.throwIfAborted();
       this.chunks.push({
         chunk,
-        ...(this.embeddings && { embedding: await this.embeddings.embed(chunk.text) }),
+        ...(embedding && { embedding }),
       });
     }
   }

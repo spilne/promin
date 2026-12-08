@@ -129,7 +129,10 @@ export interface IngestibleRetriever extends Retriever {
    * a versioned document get version-scoped ids, so they never overwrite
    * another version's.
    */
-  addDocument(document: KnowledgeIngestDocument): Promise<KnowledgeChunk[]>;
+  addDocument(
+    document: KnowledgeIngestDocument,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<KnowledgeChunk[]>;
   /**
    * Drop chunks of a source: all of them, one version, or all but one
    * version (see `DeleteSourceRequest`). Dropping what is absent is a no-op.

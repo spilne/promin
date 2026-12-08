@@ -179,7 +179,9 @@ export interface KnowledgeIngestionConfig {
   readonly staleAfterMs?: number;
   /**
    * This worker's id. A process restarting under the same id resumes its
-   * interrupted ingestions at once instead of after `staleAfterMs`.
+   * interrupted ingestions at once instead of after `staleAfterMs`. It must
+   * be unique per live process (for example, a pod name rather than a
+   * deployment name), because startup releases claims held by this id.
    * Default: a random id per instance.
    */
   readonly workerId?: string;
@@ -968,15 +970,20 @@ export class ZoryaKnowledgeBases {
       if (!runtime) return;
       let outcome: KnowledgeSourceRecord;
       try {
-        const chunks = await runtime.retriever.addDocument({ ...toDocument(source), version });
+        const chunks = await runtime.retriever.addDocument(
+          { ...toDocument(source), version },
+          { signal: heartbeat.signal },
+        );
         const { error: _error, ...rest } = source;
         outcome = {
           ...rest,
           status: "ready",
           chunkCount: chunks.length,
+          indexedVersion: version,
           updatedAt: this.clock.currentTimeMs(),
         };
       } catch (err) {
+        if (heartbeat.signal.aborted) return;
         await runtime.retriever.deleteSource({ sourceId: source.id, version }).catch(() => {});
         outcome = {
           ...source,
@@ -1008,14 +1015,22 @@ export class ZoryaKnowledgeBases {
           await this.touch(runtime);
           return;
         }
-        // Superseded: drop exactly what this ingestion wrote; the version the
-        // store now holds is indexed by whoever ingests it.
-        await runtime.retriever.deleteSource({ sourceId: source.id, version });
         const current = await this.store.getSource({ ...claimed, sourceId: source.id });
         if (!current) {
           await runtime.retriever.deleteSource({ sourceId: source.id }).catch(() => {});
           runtime.sources.delete(source.id);
+          runtime.indexed.delete(source.id);
+          return;
         }
+        if (current.status === "ready" && current.indexedVersion === version) {
+          // A stale claimant and its winner wrote identical chunk ids. Those
+          // rows belong to the winner now, so the loser must leave them alone.
+          runtime.sources.set(source.id, summarize(current));
+          runtime.indexed.set(source.id, current.updatedAt);
+          return;
+        }
+        // Superseded by a different source version: drop only this attempt.
+        await runtime.retriever.deleteSource({ sourceId: source.id, version });
         runtime.indexed.delete(source.id);
       });
     } finally {
@@ -1028,8 +1043,9 @@ export class ZoryaKnowledgeBases {
    * until stopped, so a long ingestion is never taken over as stale. Stops
    * by itself once the claim is gone.
    */
-  private heartbeat(claimed: ClaimedKnowledgeSource): { stop(): void } {
+  private heartbeat(claimed: ClaimedKnowledgeSource): { signal: AbortSignal; stop(): void } {
     const everyMs = Math.max(1, Math.floor(this.staleAfterMs / 3));
+    const controller = new AbortController();
     let stopped = false;
     let timer: TimerHandle | undefined;
     const schedule = () => {
@@ -1045,6 +1061,7 @@ export class ZoryaKnowledgeBases {
           .then(
             (held) => {
               if (held) schedule();
+              else controller.abort(new Error("Knowledge ingestion claim lost"));
             },
             (err: unknown) => {
               console.warn(`[knowledge] renewing an ingestion claim failed: ${errorMessage(err)}`);
@@ -1056,6 +1073,7 @@ export class ZoryaKnowledgeBases {
     };
     schedule();
     return {
+      signal: controller.signal,
       stop: () => {
         stopped = true;
         timer?.clear();
@@ -1211,7 +1229,13 @@ function sourceFields(
  * unless they are the same write.
  */
 function sourceVersion(source: KnowledgeSourceRecord): string {
-  const { status: _status, error: _error, chunkCount: _chunkCount, ...written } = source;
+  const {
+    status: _status,
+    error: _error,
+    chunkCount: _chunkCount,
+    indexedVersion: _indexedVersion,
+    ...written
+  } = source;
   return createHash("sha256").update(JSON.stringify(written)).digest("hex").slice(0, 16);
 }
 

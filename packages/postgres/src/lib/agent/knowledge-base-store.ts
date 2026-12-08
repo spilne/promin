@@ -45,6 +45,7 @@ const SUMMARY_COLUMNS = {
   status: knowledgeBaseSource.status,
   error: knowledgeBaseSource.error,
   chunkCount: knowledgeBaseSource.chunkCount,
+  indexedVersion: knowledgeBaseSource.indexedVersion,
   createdAt: knowledgeBaseSource.createdAt,
   updatedAt: knowledgeBaseSource.updatedAt,
 };
@@ -285,6 +286,7 @@ function sourceValues(params: {
     status: source.status,
     error: source.error ?? null,
     chunkCount: source.chunkCount,
+    indexedVersion: source.indexedVersion ?? null,
     createdAt: source.createdAt,
     updatedAt: source.updatedAt,
     claimedBy: null,
@@ -315,6 +317,7 @@ function toSummary(row: SummaryRow): KnowledgeSourceSummary {
     status: row.status,
     ...(row.error !== null && { error: row.error }),
     chunkCount: row.chunkCount,
+    ...(row.indexedVersion !== null && { indexedVersion: row.indexedVersion }),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

@@ -40,14 +40,21 @@ class SharedDurableRetriever implements IngestibleRetriever {
   /** The next `addDocument` waits on this before writing. */
   hold?: Promise<void>;
   adds = 0;
+  writes = 0;
+  honorAbort = true;
 
-  async addDocument(document: KnowledgeIngestDocument): Promise<KnowledgeChunk[]> {
+  async addDocument(
+    document: KnowledgeIngestDocument,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<KnowledgeChunk[]> {
     this.adds += 1;
     const hold = this.hold;
     this.hold = undefined;
     if (hold) await hold;
+    if (this.honorAbort) options.signal?.throwIfAborted();
     const chunks = this.chunker.chunk(document);
     for (const chunk of chunks) this.rows.set(chunk.id, chunk);
+    this.writes += 1;
     return chunks;
   }
 
@@ -135,6 +142,65 @@ describe("ZoryaKnowledgeBases — concurrency", () => {
     expect([...retriever.rows.values()].map((c) => c.text)).toEqual(["new text"]);
     await a.stop();
     await b.stop();
+  });
+
+  it("a stale loser cannot delete the winner's chunks for the same content version", async () => {
+    const clock = FakeWallClock.create(1_000);
+    const store = new InMemoryKnowledgeBaseStore({ clock });
+    const heartbeatClaim = store.heartbeatClaim.bind(store);
+    store.heartbeatClaim = async (params) =>
+      params.workerId === "A" ? false : heartbeatClaim(params);
+    const retriever = new SharedDurableRetriever();
+    retriever.honorAbort = false;
+    const staleAfterMs = 3_000;
+    const a = replica({ store, retriever, workerId: "A", clock, staleAfterMs });
+    const b = replica({ store, retriever, workerId: "B", clock, staleAfterMs });
+    await a.create({ namespaceId: NS, id: "docs" });
+    await b.ensure({ namespaceId: NS, ids: ["docs"] });
+
+    const held = gate();
+    retriever.hold = held.promise;
+    await a.ingest({ namespaceId: NS, baseId: "docs", source: { id: "s", text: "shared" } });
+    await until(() => retriever.adds === 1);
+
+    // A's process is stalled and its heartbeat learns the claim is gone. Once
+    // the original claim is stale, B takes over and writes the same chunk ids.
+    clock.advance(1_000);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    clock.advance(staleAfterMs + 1);
+    await b.drain();
+    held.open();
+    await a.drain();
+
+    expect(await store.getSource({ namespaceId: NS, baseId: "docs", sourceId: "s" })).toMatchObject(
+      { status: "ready", text: "shared", chunkCount: 1 },
+    );
+    expect([...retriever.rows.values()].map((chunk) => chunk.text)).toEqual(["shared"]);
+    await a.stop();
+    await b.stop();
+  });
+
+  it("stops before the next index write after losing its ingestion claim", async () => {
+    const clock = FakeWallClock.create(1_000);
+    const store = new InMemoryKnowledgeBaseStore({ clock });
+    const retriever = new SharedDurableRetriever();
+    const staleAfterMs = 3_000;
+    const a = replica({ store, retriever, workerId: "A", clock, staleAfterMs });
+    await a.create({ namespaceId: NS, id: "docs" });
+
+    const held = gate();
+    retriever.hold = held.promise;
+    await a.ingest({ namespaceId: NS, baseId: "docs", source: { id: "s", text: "slow" } });
+    await until(() => retriever.adds === 1);
+
+    expect(await store.releaseClaims({ workerId: "A" })).toBe(1);
+    clock.advance(1_000);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    held.open();
+    await a.stop();
+
+    expect(retriever.writes).toBe(0);
+    expect(retriever.rows.size).toBe(0);
   });
 
   it("a long ingestion renews its claim, so another replica never takes it over", async () => {

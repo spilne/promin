@@ -13,7 +13,7 @@
 //   CREATE TABLE <prefix>_sources (
 //     namespace_id TEXT, base_id TEXT, source_id TEXT, title TEXT, uri TEXT,
 //     mime_type TEXT, tags TEXT, metadata TEXT, text TEXT, status TEXT,
-//     error TEXT, chunk_count INTEGER, created_at INTEGER, updated_at INTEGER,
+//     error TEXT, chunk_count INTEGER, indexed_version TEXT, created_at INTEGER, updated_at INTEGER,
 //     claimed_by TEXT, claimed_at INTEGER,
 //     PRIMARY KEY (namespace_id, base_id, source_id)
 //   )
@@ -68,6 +68,7 @@ interface SourceRow {
   status: KnowledgeSourceStatus;
   error: string | null;
   chunk_count: number;
+  indexed_version: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -76,7 +77,7 @@ type SummaryRow = Omit<SourceRow, "text">;
 
 const SUMMARY_COLUMNS =
   "namespace_id, base_id, source_id, title, uri, mime_type, tags, metadata, status, error, " +
-  "chunk_count, created_at, updated_at";
+  "chunk_count, indexed_version, created_at, updated_at";
 
 export class SqliteKnowledgeBaseStore implements KnowledgeBaseStore {
   private readonly db: SqliteDatabase;
@@ -127,6 +128,7 @@ export class SqliteKnowledgeBaseStore implements KnowledgeBaseStore {
         status       TEXT NOT NULL,
         error        TEXT,
         chunk_count  INTEGER NOT NULL,
+        indexed_version TEXT,
         created_at   INTEGER NOT NULL,
         updated_at   INTEGER NOT NULL,
         claimed_by   TEXT,
@@ -134,6 +136,12 @@ export class SqliteKnowledgeBaseStore implements KnowledgeBaseStore {
         PRIMARY KEY (namespace_id, base_id, source_id)
       )
     `);
+    const sourceColumns = this.db
+      .query<{ name: string }>(`PRAGMA table_info(${this.sources})`)
+      .all();
+    if (!sourceColumns.some(({ name }) => name === "indexed_version")) {
+      this.db.run(`ALTER TABLE ${this.sources} ADD COLUMN indexed_version TEXT`);
+    }
     this.db.run(`
       CREATE INDEX IF NOT EXISTS ${this.sources}_queue_idx ON ${this.sources} (updated_at)
         WHERE status IN ('pending', 'ingesting')
@@ -230,8 +238,8 @@ export class SqliteKnowledgeBaseStore implements KnowledgeBaseStore {
       .query(
         `INSERT INTO ${this.sources}
            (namespace_id, base_id, source_id, title, uri, mime_type, tags, metadata, text, status,
-            error, chunk_count, created_at, updated_at, claimed_by, claimed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+            error, chunk_count, indexed_version, created_at, updated_at, claimed_by, claimed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
          ON CONFLICT(namespace_id, base_id, source_id) DO UPDATE SET
            title = excluded.title,
            uri = excluded.uri,
@@ -242,6 +250,7 @@ export class SqliteKnowledgeBaseStore implements KnowledgeBaseStore {
            status = excluded.status,
            error = excluded.error,
            chunk_count = excluded.chunk_count,
+           indexed_version = excluded.indexed_version,
            created_at = excluded.created_at,
            updated_at = excluded.updated_at,
            claimed_by = NULL,
@@ -289,7 +298,7 @@ export class SqliteKnowledgeBaseStore implements KnowledgeBaseStore {
       .query<{ source_id: string }>(
         `UPDATE ${this.sources}
          SET title = ?, uri = ?, mime_type = ?, tags = ?, metadata = ?, text = ?, status = ?,
-             error = ?, chunk_count = ?, created_at = ?, updated_at = ?,
+             error = ?, chunk_count = ?, indexed_version = ?, created_at = ?, updated_at = ?,
              claimed_by = NULL, claimed_at = NULL
          WHERE namespace_id = ? AND base_id = ? AND source_id = ?
            AND status = 'ingesting' AND claimed_by = ?
@@ -343,6 +352,7 @@ function sourceColumns(
   KnowledgeSourceStatus,
   string | null,
   number,
+  string | null,
   number,
   number,
 ] {
@@ -356,6 +366,7 @@ function sourceColumns(
     source.status,
     source.error ?? null,
     source.chunkCount,
+    source.indexedVersion ?? null,
     source.createdAt,
     source.updatedAt,
   ];
@@ -384,6 +395,7 @@ function toSummary(row: SummaryRow): KnowledgeSourceSummary {
     status: row.status,
     ...(row.error !== null && { error: row.error }),
     chunkCount: row.chunk_count,
+    ...(row.indexed_version !== null && { indexedVersion: row.indexed_version }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

@@ -87,6 +87,7 @@ export function knowledgeBaseStoreTestSuite(params: {
         metadata: { version: 1 },
         text: "Restart workers when heartbeat lag exceeds the threshold.",
         chunkCount: 2,
+        indexedVersion: "version-1",
         createdAt: 1_500,
         updatedAt: 1_600,
       });
@@ -120,6 +121,7 @@ export function knowledgeBaseStoreTestSuite(params: {
       expect(row!.sources[0]).not.toHaveProperty("uri");
       expect(row!.sources[0]).not.toHaveProperty("mimeType");
       expect(row!.sources[0]).not.toHaveProperty("error");
+      expect(row!.sources[0]).not.toHaveProperty("indexedVersion");
       expect(row!.sources[0]).not.toHaveProperty("text");
     });
 

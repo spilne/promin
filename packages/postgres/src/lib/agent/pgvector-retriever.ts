@@ -147,16 +147,24 @@ export class PgVectorRetriever implements IngestibleRetriever {
   }
 
   /** Chunk a document, embed each chunk, and upsert the rows. */
-  async addDocument(document: KnowledgeIngestDocument): Promise<KnowledgeChunk[]> {
+  async addDocument(
+    document: KnowledgeIngestDocument,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<KnowledgeChunk[]> {
+    options.signal?.throwIfAborted();
     const chunks = this.chunker.chunk(document);
-    await this.addChunks(chunks);
+    await this.addChunks(chunks, options);
     return chunks;
   }
 
   /** Embed and upsert chunks by id (a re-ingested chunk replaces its row). */
-  async addChunks(chunks: ReadonlyArray<KnowledgeChunk>): Promise<void> {
+  async addChunks(
+    chunks: ReadonlyArray<KnowledgeChunk>,
+    options: { readonly signal?: AbortSignal } = {},
+  ): Promise<void> {
     for (const chunk of chunks) {
-      await this.upsertChunk(chunk);
+      options.signal?.throwIfAborted();
+      await this.upsertChunk(chunk, options.signal);
     }
   }
 
@@ -211,9 +219,10 @@ export class PgVectorRetriever implements IngestibleRetriever {
     }));
   }
 
-  private async upsertChunk(chunk: KnowledgeChunk): Promise<void> {
+  private async upsertChunk(chunk: KnowledgeChunk, signal?: AbortSignal): Promise<void> {
     if (!chunk.id) throw new Error("PgVectorRetriever: chunk id must not be empty");
     const vector = this.vectorParam(await this.embeddings.embed(chunk.text));
+    signal?.throwIfAborted();
     const now = this.clock.currentTimeMs();
     await this.db.execute(sql`
       INSERT INTO ${this.table} (

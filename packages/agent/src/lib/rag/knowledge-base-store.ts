@@ -69,6 +69,8 @@ export interface KnowledgeSourceRecord {
   readonly error?: string;
   /** Chunks the retriever stored for this source at its last ingestion. 0 when it failed. */
   readonly chunkCount: number;
+  /** Version stamped on the ready source's indexed chunks. Absent until ingestion succeeds. */
+  readonly indexedVersion?: string;
   /** Epoch ms. */
   readonly createdAt: number;
   /** Epoch ms; changes on every write of the source (not on a claim). */
