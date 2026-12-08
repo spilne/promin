@@ -10,7 +10,11 @@
 import { describe, expect, it } from "bun:test";
 import { InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
 import { InMemorySchedulerStorage } from "@promin/workflow/scheduler";
-import { LocalAgent } from "../../agent/local-agent.ts";
+import {
+  AGENT_RUN_METADATA,
+  LocalAgent,
+  THREAD_TURN_RUN_METADATA,
+} from "../../agent/local-agent.ts";
 import { InMemoryAgentRegistry } from "../../versioned-registry/in-memory-registries.ts";
 import { createDurableSchedulerTools } from "../durable-scheduler-tool.ts";
 import { inProcessSchedulerClient } from "../scheduler-client.ts";
@@ -275,12 +279,27 @@ describe("scheduler tool — end-to-end via LocalAgent + dispatchAgentSchedule",
 
     const fixedId = "sched-xyz.0";
     const thread = await agent.thread("t1");
-    const out = await thread.send({ task: "hello" }, { runId: fixedId });
+    const out = await thread.send(
+      { task: "hello" },
+      {
+        runId: fixedId,
+        runMetadata: {
+          [AGENT_RUN_METADATA.origin]: "schedule",
+          [AGENT_RUN_METADATA.scheduleId]: "sched-xyz",
+        },
+      },
+    );
     await out.text;
 
     const wf = await workflowStorage.loadWorkflow(fixedId);
     expect(wf).not.toBeNull();
     expect(wf!.workflowId).toBe(fixedId);
+    expect(wf!.metadata).toMatchObject({
+      [AGENT_RUN_METADATA.origin]: "schedule",
+      [AGENT_RUN_METADATA.scheduleId]: "sched-xyz",
+      [THREAD_TURN_RUN_METADATA.agentId]: "writer",
+      [THREAD_TURN_RUN_METADATA.threadId]: "t1",
+    });
   });
 
   it("isAgentSchedule + the fire-callback shape match the schedule the tool writes", async () => {

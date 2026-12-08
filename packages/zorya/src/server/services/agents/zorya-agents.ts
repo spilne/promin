@@ -188,11 +188,11 @@ export interface ZoryaAgentsConfig {
    */
   budgets?: AgentBudgets;
   /**
-   * Recovery of thread turns whose process stopped mid-turn (a crash, a
-   * kill, a restart): the server finds them and carries each on from what
-   * it had recorded, on whichever instance leads the sweep. On by default;
-   * `false` leaves interrupted turns as they are (`running`, never
-   * finished). See `AgentTurnRecovery`.
+   * Recovery of agent runs whose process stopped mid-turn (a crash, a kill,
+   * a restart): thread turns and scheduled ticks continue from their durable
+   * state, while disconnected gateway one-shots are failed safely. On by
+   * default; `false` leaves interrupted runs as they are. See
+   * `AgentTurnRecovery`.
    */
   turnRecovery?: AgentTurnRecoveryOptions | false;
 }

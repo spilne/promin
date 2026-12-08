@@ -1019,6 +1019,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     onApprovalRequired?: (call: ToolCall) => Promise<ApprovalDecision>;
     allowedTools?: ReadonlyArray<string>;
     usageRecorder?: TurnUsageRecorder;
+    runMetadata?: Readonly<Record<string, unknown>>;
   }): ReturnType<typeof agentAction> {
     // Tools come from buildTools so the network tools auto-attach for
     // one-shot invoke too. No threadId here (one-shot is stateless), so
@@ -1052,6 +1053,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       signal: params.signal,
       ...(params.approvalIndex && { approvalIndex: params.approvalIndex }),
       ...(params.usageRecorder && { usageRecorder: params.usageRecorder }),
+      ...(params.runMetadata && { runMetadata: params.runMetadata }),
     });
     this.config.runner.exemptInternalWorkflowFromRunAdmission?.(workflow);
     return workflow;
@@ -1109,6 +1111,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         onApprovalRequired: opts.onApprovalRequired,
       }),
       ...(opts?.allowedTools && { allowedTools: opts.allowedTools }),
+      ...(opts?.runMetadata && { runMetadata: opts.runMetadata }),
       ...(budgets &&
         namespaceId !== undefined && {
           usageRecorder: ledgerRecorder({
@@ -1820,6 +1823,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
         input: existing.input as AgentRunInput,
         persona,
         capture,
+        ...(opts?.runMetadata && { runMetadata: opts.runMetadata }),
         ...(input.source !== undefined && { source: input.source }),
       });
       await this.afterTurn();
@@ -1880,6 +1884,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       },
       persona,
       capture,
+      ...(opts?.runMetadata && { runMetadata: opts.runMetadata }),
       retrieverFailures: knowledge.failures,
       ...(input.source !== undefined && { source: input.source }),
     });
@@ -1896,6 +1901,8 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     source?: AgentInputSource;
     /** Context-mode retrievers that failed while the turn was prepared. */
     retrieverFailures?: ReadonlyArray<RetrieverFailure>;
+    /** Origin metadata supplied by the infrastructure starting this turn. */
+    runMetadata?: Readonly<Record<string, unknown>>;
   }): Promise<AgentResult> {
     const { workflowId, input, persona, capture, source } = params;
     const bus = new SessionEventBus();
@@ -1907,13 +1914,16 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       scope: this.toolScope(),
       signal: capture.abort.signal,
       transcript: this.transcript({ source, fence: capture.fence }),
-      runMetadata: threadTurnRunMetadata({
-        agentId: this.deps.agentId,
-        threadId: this.deps.key.threadId,
-        ...(this.deps.key.resourceId !== undefined && {
-          resourceId: this.deps.key.resourceId,
+      runMetadata: {
+        ...params.runMetadata,
+        ...threadTurnRunMetadata({
+          agentId: this.deps.agentId,
+          threadId: this.deps.key.threadId,
+          ...(this.deps.key.resourceId !== undefined && {
+            resourceId: this.deps.key.resourceId,
+          }),
         }),
-      }),
+      },
       approvalIndex: this.approvalIndex(),
       ...(this.deps.budgets && {
         usageRecorder: ledgerRecorder({
@@ -2393,6 +2403,17 @@ export const THREAD_TURN_RUN_METADATA = {
   agentId: "agentTurnAgentId",
   threadId: "agentTurnThreadId",
   resourceId: "agentTurnResourceId",
+} as const;
+
+/** Durable metadata keys used to identify a recoverable agent run's origin. */
+export const AGENT_RUN_METADATA = {
+  origin: "agentRunOrigin",
+  agentId: "agentRunAgentId",
+  scheduleId: "agentScheduleId",
+  scheduleIncarnation: "agentScheduleIncarnation",
+  scheduleTick: "agentScheduleTick",
+  scheduleAt: "agentScheduleAt",
+  scheduleTarget: "agentScheduleTarget",
 } as const;
 
 /** Which thread a turn's run belongs to. */

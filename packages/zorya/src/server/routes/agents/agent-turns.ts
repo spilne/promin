@@ -8,6 +8,7 @@
 
 import {
   admitTurn,
+  AGENT_RUN_METADATA,
   ApprovalAlreadyDecidedError,
   ApprovalBoundaryConflictError,
   ApprovalExpiredError,
@@ -140,7 +141,15 @@ export function invokeAgent(deps: AgentGatewayDeps) {
     if (scoped instanceof Response) return scoped;
 
     try {
-      const out = await scoped.agent.invoke({ task: parsed.task });
+      const out = await scoped.agent.invoke(
+        { task: parsed.task },
+        {
+          runMetadata: {
+            [AGENT_RUN_METADATA.origin]: "invoke",
+            [AGENT_RUN_METADATA.agentId]: id,
+          },
+        },
+      );
       const response: InvokeResponse = {
         text: await out.text,
         finishReason: await out.finishReason,
@@ -179,7 +188,15 @@ export function streamAgent(deps: AgentGatewayDeps) {
     const refused = await budgetPreflight({ deps, scoped });
     if (refused) return refused;
 
-    const out = scoped.agent.stream({ task: parsed.task });
+    const out = scoped.agent.stream(
+      { task: parsed.task },
+      {
+        runMetadata: {
+          [AGENT_RUN_METADATA.origin]: "invoke",
+          [AGENT_RUN_METADATA.agentId]: id,
+        },
+      },
+    );
     const stream = deps.turnStreams.start({
       id: `invoke-${crypto.randomUUID()}`,
       out,

@@ -1,5 +1,6 @@
 export {
   agentAction,
+  AGENT_TURN_WORKFLOW_TYPE,
   CANCELLED_ANSWER,
   RESPOND_TOOL_NAME,
   BUDGET_EXCEEDED_ANSWER,
@@ -324,6 +325,7 @@ export {
   threadTurnOfRun,
   threadTurnRunMetadata,
   THREAD_TURN_RUN_METADATA,
+  AGENT_RUN_METADATA,
   type ThreadTurnRef,
 } from "./agent/local-agent.ts";
 export { THREAD_AGENT_METADATA_KEY } from "./agent/types.ts";
@@ -853,6 +855,7 @@ export type {
   HttpSchedulerClientConfig,
 } from "./tools/scheduler-client.ts";
 export {
+  agentScheduleRecoveryTarget,
   dispatchAgentSchedule,
   isAgentSchedule,
   startAgentSchedule,

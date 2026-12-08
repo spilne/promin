@@ -1,20 +1,17 @@
 // ---------------------------------------------------------------------------
-// AgentTurnRecovery — carries on thread turns whose process stopped.
+// AgentTurnRecovery — settles agent runs whose process stopped.
 //
-// A thread turn is a durable run, but its workflow is built per request
-// from the agent's recipe, so the workflow layers' orphan recovery (which
-// resumes runs of registered definitions) passes it by. Left alone, a turn
-// interrupted by a crash or a kill stays `running` forever: the user's
-// message sits in the thread without an answer, a scheduled turn is lost,
-// and a turn caught between recording an approval and suspending on it
-// blocks its thread.
+// Agent turns are durable runs, but their workflows are built per request
+// from the agent's recipe, so workflow-layer orphan recovery (which resumes
+// registered definitions) passes them by. Left alone, an interrupted thread
+// turn or scheduled tick stays `running` forever. Gateway one-shots are not
+// safe to resume: their caller and per-call tool boundary are gone.
 //
-// This loop finds those runs — `pending` or `running`, their run lock free
-// or expired, unchanged for a grace period — by the thread identity each
-// turn's run carries in its metadata, resolves the agent again and
-// continues the turn under the same run id (`AgentThread.recoverTurn`).
-// Replay reads what the turn already did from its journal, so nothing runs
-// twice.
+// This loop finds runs with a known agent origin — `pending` or `running`,
+// their run lock free or expired, unchanged for a grace period. Thread turns
+// continue under the same id, scheduled ticks re-enter the scheduler under
+// their deterministic id, and gateway one-shots end with a distinct failure
+// tag. Unstamped runs are left to their owning workflow or parent.
 //
 // A recovered turn takes its thread's turn lease like any other turn. While
 // the lease of the process that died has not expired the thread is busy and
@@ -26,6 +23,8 @@
 // ---------------------------------------------------------------------------
 
 import {
+  AGENT_RUN_METADATA,
+  AGENT_TURN_WORKFLOW_TYPE,
   LocalAgent,
   ThreadNotFoundError,
   ThreadTurnNotFoundError,
@@ -41,11 +40,13 @@ import {
   type WorkflowState,
   type WorkflowStorage,
 } from "@promin/workflow";
+import { scheduleTickRunId } from "@promin/workflow/scheduler";
 import type { Principal, ZoryaSecurity } from "../../security/index.ts";
 import type { TurnStreamHub, TurnStreamOwner } from "../../routes/agents/agent-sse.ts";
 import { leaderElectionFor, type ZoryaCluster } from "../workflows/cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, type OrphanRef } from "../workflows/run-maintenance.ts";
 import type { ZoryaAgents } from "./zorya-agents.ts";
+import type { ZoryaScheduler } from "../scheduler/index.ts";
 
 /** Default interval between recovery sweeps. */
 export const DEFAULT_TURN_RECOVERY_INTERVAL_MS = 15_000;
@@ -53,25 +54,35 @@ export const DEFAULT_TURN_RECOVERY_INTERVAL_MS = 15_000;
 export const DEFAULT_TURN_RECOVERY_GRACE_MS = 10_000;
 /** Default number of turns recovered at once. */
 export const DEFAULT_TURN_RECOVERY_CONCURRENCY = 4;
+/** Short lease used to fence direct terminal recovery writes. */
+const TURN_RECOVERY_WRITE_LOCK_MS = 30_000;
+
+/** Error tag used when a disconnected gateway one-shot is ended safely. */
+export const AGENT_RUN_INTERRUPTED_ERROR_TAG = "AgentRunInterruptedError";
 
 /** What a sweep did with one interrupted turn. */
 export type TurnRecoveryOutcome =
-  /** The turn ran on to its end (or to its next suspension). */
+  /** The run was resumed, handed back to its owner, or was already terminal. */
   | "recovered"
+  /** Another driver holds the workflow lock; the run is left for a later sweep. */
+  | "run_busy"
   /** The thread's turn lease is held; the turn is left for a later sweep. */
   | "thread_busy"
   /** The agent is disabled; the turn is left until it is enabled again. */
   | "agent_disabled"
   /** The turn can never continue (agent or thread gone, starter unknown) and was cancelled. */
   | "cancelled"
+  /** A gateway one-shot lost its caller and was ended rather than resumed unsafely. */
+  | "interrupted"
   /** Continuing it failed; the run's own state says how. */
   | "failed";
 
 export interface TurnRecoveryEvent {
   readonly workflowId: string;
-  readonly turn: ThreadTurnRef;
+  readonly turn?: ThreadTurnRef;
+  readonly origin: "thread" | "schedule" | "invoke";
   readonly outcome: TurnRecoveryOutcome;
-  /** Why, for `cancelled` and `failed`. */
+  /** Why, for `cancelled`, `interrupted` and `failed`. */
   readonly reason?: string;
 }
 
@@ -92,8 +103,10 @@ export interface AgentTurnRecoveryOptions {
 
 export interface AgentTurnRecoveryConfig extends AgentTurnRecoveryOptions {
   readonly agents: ZoryaAgents;
-  /** The storage thread turns run on (the server's workflow storage). */
+  /** The storage agent runs use (the server's workflow storage). */
   readonly storage: WorkflowStorage;
+  /** Scheduler used to redeliver interrupted scheduled runs through their original path. */
+  readonly scheduler?: ZoryaScheduler;
   /** Set on a clustered server: one instance sweeps at a time. */
   readonly cluster?: ZoryaCluster;
   /** Re-resolves the identity a turn was started under, on a secured server. */
@@ -106,9 +119,54 @@ export interface AgentTurnRecoveryConfig extends AgentTurnRecoveryOptions {
   readonly onError?: (message: string, error: unknown) => void;
 }
 
+type AgentRunOrigin =
+  | { readonly kind: "invoke"; readonly agentId: string }
+  | {
+      readonly kind: "schedule";
+      readonly agentId: string;
+      readonly scheduleId: string;
+      readonly incarnation: string;
+      readonly tickNumber: number;
+      readonly scheduledAt: number;
+      readonly target: string;
+    };
+
+function agentRunOriginOf(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+): AgentRunOrigin | null {
+  const kind = metadata?.[AGENT_RUN_METADATA.origin];
+  const agentId = metadata?.[AGENT_RUN_METADATA.agentId];
+  if (typeof agentId !== "string" || agentId.trim().length === 0) return null;
+  if (kind === "invoke") return { kind, agentId };
+  if (kind !== "schedule") return null;
+  const scheduleId = metadata?.[AGENT_RUN_METADATA.scheduleId];
+  const incarnation = metadata?.[AGENT_RUN_METADATA.scheduleIncarnation];
+  const tickNumber = metadata?.[AGENT_RUN_METADATA.scheduleTick];
+  const scheduledAt = metadata?.[AGENT_RUN_METADATA.scheduleAt];
+  const target = metadata?.[AGENT_RUN_METADATA.scheduleTarget];
+  if (
+    typeof scheduleId !== "string" ||
+    scheduleId.trim().length === 0 ||
+    typeof incarnation !== "string" ||
+    incarnation.trim().length === 0 ||
+    typeof tickNumber !== "number" ||
+    !Number.isSafeInteger(tickNumber) ||
+    tickNumber < 0 ||
+    typeof scheduledAt !== "number" ||
+    !Number.isFinite(scheduledAt) ||
+    !Number.isFinite(new Date(scheduledAt).getTime()) ||
+    typeof target !== "string" ||
+    target.length === 0
+  ) {
+    return null;
+  }
+  return { kind, agentId, scheduleId, incarnation, tickNumber, scheduledAt, target };
+}
+
 export class AgentTurnRecovery {
   private readonly agents: ZoryaAgents;
   private readonly storage: WorkflowStorage;
+  private readonly scheduler: ZoryaScheduler | undefined;
   private readonly security: ZoryaSecurity | undefined;
   private readonly turnStreams: TurnStreamHub | undefined;
   private readonly clock: WallClock;
@@ -123,6 +181,7 @@ export class AgentTurnRecovery {
   constructor(config: AgentTurnRecoveryConfig) {
     this.agents = config.agents;
     this.storage = config.storage;
+    this.scheduler = config.scheduler;
     this.security = config.security;
     this.turnStreams = config.turnStreams;
     this.clock = config.clock ?? SystemWallClock;
@@ -186,19 +245,49 @@ export class AgentTurnRecovery {
       keepGoing: () => this.loop.stillLeading(),
       visit: async (run) => {
         const turn = threadTurnOfRun(run.metadata);
-        if (!turn || this.recovering.has(run.workflowId)) return;
+        const rawOrigin = run.metadata?.[AGENT_RUN_METADATA.origin];
+        const origin = agentRunOriginOf(run.metadata);
+        // An explicit but malformed/unknown origin is not ours to guess at.
+        if ((rawOrigin !== undefined && !origin) || (!turn && !origin)) return;
+        // The complete provenance must agree with fields outside the caller-
+        // supplied metadata bag before agent recovery owns this run.
+        if (origin) {
+          const state = await this.storage.loadWorkflow(run.workflowId);
+          if (!state || state.workflowType !== AGENT_TURN_WORKFLOW_TYPE) return;
+        }
+        if (origin?.kind === "invoke" && run.workflowName !== origin.agentId) return;
+        if (
+          origin?.kind === "schedule" &&
+          run.workflowId !==
+            scheduleTickRunId({
+              scheduleId: origin.scheduleId,
+              incarnation: origin.incarnation,
+              tickNumber: origin.tickNumber,
+            })
+        ) {
+          return;
+        }
+        if (this.recovering.has(run.workflowId)) return;
         found++;
         while (this.recovering.size >= this.concurrency) {
           await Promise.race(this.recovering.values());
         }
-        const done = this.recover({ run, turn })
+        const eventBase = {
+          workflowId: run.workflowId,
+          ...(turn !== null && { turn }),
+          origin: origin?.kind ?? ("thread" as const),
+        };
+        const done = this.recover({
+          run,
+          ...(turn !== null && { turn }),
+          ...(origin && { origin }),
+        })
           .then(
-            (result) => this.report({ workflowId: run.workflowId, turn, ...result }),
+            (result) => this.report({ ...eventBase, ...result }),
             (error: unknown) => {
               this.onError(`agent turn recovery of ${run.workflowId} failed`, error);
               this.report({
-                workflowId: run.workflowId,
-                turn,
+                ...eventBase,
                 outcome: "failed",
                 reason: error instanceof Error ? error.message : String(error),
               });
@@ -221,12 +310,42 @@ export class AgentTurnRecovery {
 
   private async recover(params: {
     readonly run: OrphanRef;
-    readonly turn: ThreadTurnRef;
+    readonly turn?: ThreadTurnRef;
+    readonly origin?: AgentRunOrigin;
   }): Promise<{ outcome: TurnRecoveryOutcome; reason?: string }> {
-    const { run, turn } = params;
+    const { run, turn, origin } = params;
     const state = await this.storage.loadWorkflow(run.workflowId);
     // Settled, or taken up by a send that named its turn key, since the listing.
     if (!state || isTerminalWorkflowStatus(state.status)) return { outcome: "recovered" };
+
+    if (origin?.kind === "invoke") {
+      const reason = "the process running this agent run stopped";
+      return this.interrupt({ state, reason });
+    }
+    if (origin?.kind === "schedule") {
+      const scheduler = this.scheduler;
+      if (!scheduler) throw new Error("scheduled agent run recovery has no scheduler");
+      try {
+        const result = await scheduler.redeliverAgentTick({
+          scheduleId: origin.scheduleId,
+          incarnation: origin.incarnation,
+          tickNumber: origin.tickNumber,
+          scheduledAt: new Date(origin.scheduledAt),
+          target: origin.target,
+        });
+        if (result === "gone") {
+          return this.cancel({
+            state,
+            reason: `agent schedule "${origin.scheduleId}" no longer matches the interrupted tick's execution target`,
+          });
+        }
+        return { outcome: "recovered" };
+      } catch (error) {
+        if (error instanceof TurnInProgressError) return { outcome: "thread_busy" };
+        throw error;
+      }
+    }
+    if (!turn) throw new Error(`agent run "${run.workflowId}" has no recoverable turn`);
     const namespaceId = state.namespace;
     if (namespaceId === undefined) {
       return this.cancel({
@@ -374,11 +493,65 @@ export class AgentTurnRecovery {
   private async cancel(params: {
     readonly state: WorkflowState;
     readonly reason: string;
-  }): Promise<{ outcome: TurnRecoveryOutcome; reason: string }> {
-    await this.storage.cancelWorkflow({
-      workflowId: params.state.workflowId,
-      cascade: true,
+  }): Promise<{ outcome: TurnRecoveryOutcome; reason?: string }> {
+    return this.withTerminalWrite(
+      params.state.workflowId,
+      params.state.run,
+      async (state, guard) => {
+        if (isTerminalWorkflowStatus(state.status)) return { outcome: "recovered" };
+        await this.storage.cancelWorkflow({
+          workflowId: state.workflowId,
+          cascade: true,
+          ...(guard !== undefined && { guard }),
+        });
+        return { outcome: "cancelled", reason: params.reason };
+      },
+    );
+  }
+
+  /** Fail a disconnected gateway call only while holding its workflow lock. */
+  private async interrupt(params: {
+    readonly state: WorkflowState;
+    readonly reason: string;
+  }): Promise<{ outcome: TurnRecoveryOutcome; reason?: string }> {
+    return this.withTerminalWrite(
+      params.state.workflowId,
+      params.state.run,
+      async (state, guard) => {
+        if (isTerminalWorkflowStatus(state.status)) return { outcome: "recovered" };
+        await this.storage.failWorkflow({
+          workflowId: state.workflowId,
+          error: params.reason,
+          errorTag: AGENT_RUN_INTERRUPTED_ERROR_TAG,
+          ...(guard !== undefined && { guard }),
+        });
+        return { outcome: "interrupted", reason: params.reason };
+      },
+    );
+  }
+
+  /** Acquire and fence terminal writes; a live driver always wins the race. */
+  private async withTerminalWrite(
+    workflowId: string,
+    expectedRun: number,
+    write: (
+      state: WorkflowState,
+      guard: { readonly fenceToken: string } | undefined,
+    ) => Promise<{ outcome: TurnRecoveryOutcome; reason?: string }>,
+  ): Promise<{ outcome: TurnRecoveryOutcome; reason?: string }> {
+    const locked = await this.storage.tryLockAndLoad({
+      workflowId,
+      lockDurationMs: TURN_RECOVERY_WRITE_LOCK_MS,
     });
-    return { outcome: "cancelled", reason: params.reason };
+    if (!locked.locked) return { outcome: "run_busy" };
+    const guard = locked.token !== undefined ? { fenceToken: locked.token } : undefined;
+    try {
+      if (!locked.state || locked.state.run !== expectedRun) return { outcome: "recovered" };
+      return await write(locked.state, guard);
+    } finally {
+      await this.storage
+        .releaseLock({ workflowId, ...(guard !== undefined && { guard }) })
+        .catch(() => undefined);
+    }
   }
 }

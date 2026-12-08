@@ -50,6 +50,11 @@ import { RunsService, type RunActionResult } from "../services/runs-service.ts";
 import { UnknownWorkflowError, WorkflowIdConflictError } from "../services/workflows/errors.ts";
 import { requestRunSecurityContext } from "../security/index.ts";
 import type { RunExecutionSource } from "../security/run-execution-security.ts";
+import { AGENT_RUN_METADATA } from "@promin/agent";
+
+const RESERVED_AGENT_RUN_METADATA_KEYS: ReadonlySet<string> = new Set(
+  Object.values(AGENT_RUN_METADATA),
+);
 
 export type RunContinuationAuthorizer = (params: {
   readonly workflowId: string;
@@ -150,6 +155,16 @@ export function triggerRun(deps: RunRoutesDeps) {
     }
     const { name } = parseParams({ params, schema: WorkflowParamsSchema });
     const body = (await parseBody({ req, schema: TriggerRunRequestSchema.optional() })) ?? {};
+    if (
+      body.metadata !== undefined &&
+      Object.keys(body.metadata).some((key) => RESERVED_AGENT_RUN_METADATA_KEYS.has(key))
+    ) {
+      return jsonError(
+        400,
+        "reserved_metadata",
+        "Agent run provenance metadata is reserved for the agent runtime",
+      );
+    }
     await requireActiveNamespace({
       registry: deps.namespaces,
       namespace: body.namespace,

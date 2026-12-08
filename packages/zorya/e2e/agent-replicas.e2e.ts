@@ -39,6 +39,7 @@ const HOST_ENV = {
   GRACE_MS: "1000",
   SCAN_MS: "300",
   CANCEL_WATCH_MS: "200",
+  SCHEDULE_MS: "200",
 };
 
 const scope = { namespaceId: "acme", resourceId: "alice" };
@@ -411,6 +412,75 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
         "user: streamkill:4000:survived",
         "assistant: b partial b says survived",
       ]);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "a non-thread scheduled tick survives its firing replica and later ticks stay on cadence",
+    async () => {
+      const { replicas } = await startReplicas(["a", "b"]);
+      const [a, b] = replicas as [(typeof replicas)[0], (typeof replicas)[0]];
+      const scheduleId = `schedule-${crypto.randomUUID()}`;
+      const created = await post(`${a.url}/api/schedules`, {
+        id: scheduleId,
+        intervalMs: 6_000,
+        metadata: {
+          agentTrigger: true,
+          agentId: "worker",
+          task: "slow:4000:scheduled",
+          namespaceId: scope.namespaceId,
+          resourceId: scope.resourceId,
+          createdByAgent: "worker",
+        },
+      });
+      expect(created.status).toBe(201);
+      const { incarnation } = (await created.json()) as { incarnation: string };
+
+      await waitUntil({
+        what: "one replica to start the first scheduled turn",
+        check: async () =>
+          a.proc.output.includes(`SCHEDULED a [Scheduled trigger ${scheduleId}`) ||
+          b.proc.output.includes(`SCHEDULED b [Scheduled trigger ${scheduleId}`),
+      });
+      const firing = a.proc.output.includes(`SCHEDULED a [Scheduled trigger ${scheduleId}`) ? a : b;
+      const survivor = firing === a ? b : a;
+      await firing.proc.kill9();
+
+      type Run = {
+        workflowId: string;
+        status: string;
+        createdAt: string;
+        metadata?: Record<string, unknown>;
+      };
+      const runIds = [0, 1].map((tickNumber) => `${scheduleId}.${incarnation}.${tickNumber}`);
+      let runs: Run[] = [];
+      await waitUntil({
+        what: "the survivor to finish the interrupted tick and the following tick",
+        timeoutMs: 60_000,
+        check: async () => {
+          const responses = await Promise.all(
+            runIds.map((runId) => fetch(`${survivor.url}/api/runs/${encodeURIComponent(runId)}`)),
+          );
+          if (responses.some((response) => !response.ok)) return false;
+          runs = await Promise.all(
+            responses.map(async (response) => (await response.json()) as Run),
+          );
+          return runs.every((run) => run.status === "completed");
+        },
+      });
+
+      const [interrupted, next] = runs as [Run, Run];
+      expect(interrupted.workflowId).toBe(runIds[0]!);
+      expect(survivor.proc.output).toContain(
+        `RECOVERY ${survivor.id} ${interrupted.workflowId} recovered`,
+      );
+      const scheduledAt = next.metadata?.agentScheduleAt;
+      expect(typeof scheduledAt).toBe("number");
+      expect(Date.parse(next.createdAt) - (scheduledAt as number)).toBeLessThan(3_000);
+      expect(
+        (await fetch(`${survivor.url}/api/schedules/${scheduleId}`, { method: "DELETE" })).status,
+      ).toBe(204);
     },
     TEST_TIMEOUT_MS,
   );

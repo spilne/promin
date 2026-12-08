@@ -20,6 +20,7 @@ import { LocalWorkflows, QueuedWorkflows } from "../../services/workflows/index.
 import { InMemoryWorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
 import { InMemoryWorkflowStartQueue } from "@promin/workflow/distributed";
 import { invoke } from "./invoke-handler.ts";
+import { AGENT_RUN_METADATA } from "@promin/agent";
 
 /** Yield to the event loop until `predicate` holds, bounded by iterations. */
 async function until(predicate: () => boolean | Promise<boolean>): Promise<void> {
@@ -74,6 +75,24 @@ function waiting(name: string) {
 }
 
 describe("POST /api/workflows/:name/runs — existing workflowId", () => {
+  it("rejects agent provenance supplied through public workflow metadata", async () => {
+    const ordinary = counted("ordinary");
+    const { post, storage } = setup({ ordinary: ordinary.wf });
+
+    const response = await post("/api/workflows/ordinary/runs", {
+      workflowId: "forged-agent-run",
+      workflowType: "agent-turn",
+      metadata: {
+        [AGENT_RUN_METADATA.origin]: "invoke",
+        [AGENT_RUN_METADATA.agentId]: "ordinary",
+      },
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "reserved_metadata" });
+    expect(await storage.loadWorkflow("forged-agent-run")).toBeNull();
+  });
+
   it("a retried trigger with the same workflowId answers the run and does not re-run it", async () => {
     const charge = counted("charge");
     const { post, status, storage } = setup({ charge: charge.wf });

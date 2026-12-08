@@ -10,7 +10,11 @@
 
 import { describe, expect, it } from "bun:test";
 import {
+  AGENT_RUN_METADATA,
+  AGENT_TURN_WORKFLOW_TYPE,
   AgentTurnGate,
+  agentScheduleRecoveryTarget,
+  frameTask,
   InMemoryAgentRegistry,
   InMemoryLeaseStore,
   InMemoryMemoryStore,
@@ -26,8 +30,22 @@ import {
   InMemoryWorkflowStorage,
   createWorkflowRunner,
   isCancelledRun,
+  type WorkflowStorage,
 } from "@promin/workflow";
-import { LocalWorkflows, ZoryaAgents, type TurnRecoveryEvent } from "../../../index.ts";
+import {
+  InMemorySchedulerStorage,
+  scheduleTickRunId,
+  type DurableScheduleConfig,
+  type ScheduleTick,
+} from "@promin/workflow/scheduler";
+import {
+  AGENT_RUN_INTERRUPTED_ERROR_TAG,
+  AgentTurnRecovery,
+  LocalWorkflows,
+  ZoryaAgents,
+  ZoryaScheduler,
+  type TurnRecoveryEvent,
+} from "../../../index.ts";
 import { ZoryaServer } from "../../server.ts";
 import { localBackend, req } from "./agent-gateway-harness.ts";
 
@@ -35,6 +53,20 @@ const NS = "ns";
 const scope = { namespaceId: NS, resourceId: "alice" };
 const LEASE_TTL_MS = 60_000;
 const key = { namespaceId: NS, threadId: "t1" };
+
+/** Hide the indexed orphan query to exercise the age-only storage fallback. */
+function withoutOrphanQuery(inner: InMemoryWorkflowStorage): WorkflowStorage {
+  return new Proxy(inner, {
+    get(target, prop, receiver) {
+      if (prop === "listOrphanedRuns") return undefined;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+    has(target, prop) {
+      return prop === "listOrphanedRuns" ? false : Reflect.has(target, prop);
+    },
+  });
+}
 
 /** Yield to the event loop until `check` holds (bounded, no real waiting). */
 async function until(check: () => boolean | Promise<boolean>): Promise<void> {
@@ -87,6 +119,7 @@ async function shared() {
   const approvals = new InMemoryPendingApprovalStore({ clock });
   const registry = new InMemoryAgentRegistry({ clock });
   const leaseStore = new InMemoryLeaseStore({ clock });
+  const schedulerStorage = new InMemorySchedulerStorage({ clock });
   await registry.register({ id: "support", backend: localBackend });
 
   function replica(params: { id: string; llm: LLMProvider; persist?: boolean }) {
@@ -116,23 +149,40 @@ async function shared() {
           tools: {},
         }),
     });
+    const workflows = new LocalWorkflows({
+      storage,
+      runner,
+      definitions: {},
+      sleepScanIntervalMs: 0,
+    });
+    const scheduler = new ZoryaScheduler({
+      storage: schedulerStorage,
+      workflows,
+      agents,
+      clock,
+    });
     const server = new ZoryaServer({
       insecure: true,
-      workflows: new LocalWorkflows({
-        storage,
-        runner,
-        definitions: {},
-        sleepScanIntervalMs: 0,
-      }),
+      workflows,
+      scheduler,
       agents,
       clock,
       logger: { log: () => {}, warn: () => {}, error: () => {} },
     });
-    return { server, agents, recovered, recovery: server.agentTurnRecovery! };
+    return { server, agents, scheduler, recovered, recovery: server.agentTurnRecovery! };
   }
 
   const contents = async () => (await memory.getMessages(key)).map((m) => m.content);
-  return { clock, storage, memory, leaseStore, registry, replica, contents };
+  return {
+    clock,
+    storage,
+    schedulerStorage,
+    memory,
+    leaseStore,
+    registry,
+    replica,
+    contents,
+  };
 }
 
 describe("two replicas — durable stream reattach", () => {
@@ -623,6 +673,7 @@ describe("two replicas — recovery of an interrupted turn", () => {
       {
         workflowId,
         turn: { agentId: "support", threadId: "t1", resourceId: "alice" },
+        origin: "thread",
         outcome: "recovered",
       },
     ]);
@@ -735,6 +786,340 @@ describe("two replicas — recovery of an interrupted turn", () => {
     world.clock.advance(5_000);
     expect(await b.recovery.sweep()).toEqual({ found: 0 });
     expect((await world.storage.loadWorkflow("plain-run"))?.status).toBe("pending");
+    await b.server.stop();
+  });
+});
+
+describe("two replicas — recovery by agent run origin", () => {
+  async function interruptedSchedule(
+    world: Awaited<ReturnType<typeof shared>>,
+    params: { id: string; threadId?: string },
+  ): Promise<{ runId: string; tick: ScheduleTick; schedule: DurableScheduleConfig }> {
+    const task = `run ${params.id}`;
+    const schedule: DurableScheduleConfig = {
+      id: params.id,
+      intervalMs: 60_000,
+      enabled: true,
+      securityContext: {
+        actor: { kind: "operator", id: "operator" },
+        effective: { kind: "user", id: "alice" },
+      },
+      metadata: {
+        agentTrigger: true,
+        agentId: "support",
+        task,
+        namespaceId: NS,
+        resourceId: "alice",
+        ...(params.threadId !== undefined && { threadId: params.threadId }),
+        createdByAgent: "support",
+      },
+    };
+    await world.schedulerStorage.upsertSchedule(schedule);
+    const incarnation = (await world.schedulerStorage.loadScheduleState(params.id))!.incarnation;
+    const scheduledAt = new Date(world.clock.currentTimeMs() - 2_000);
+    const tick: ScheduleTick = {
+      scheduleId: params.id,
+      scheduledAt,
+      firedAt: scheduledAt,
+      incarnation,
+      tickNumber: 3,
+    };
+    const runId = scheduleTickRunId(tick);
+    if (params.threadId !== undefined) {
+      const threadKey = { namespaceId: NS, threadId: params.threadId, resourceId: "alice" };
+      await world.memory.createThread(threadKey);
+      await world.memory.setThreadMetadata(threadKey, { agentId: "support" });
+    }
+    const source = {
+      kind: "scheduled" as const,
+      firedAt: scheduledAt,
+      scheduleId: params.id,
+    };
+    await world.storage.createWorkflow({
+      workflowId: runId,
+      workflowName: "support",
+      workflowType: AGENT_TURN_WORKFLOW_TYPE,
+      namespace: NS,
+      securityContext: {
+        actor: { kind: "operator", id: "operator" },
+        effective: { kind: "user", id: "alice" },
+      },
+      input: { task: frameTask({ task, source }), messages: [] },
+      metadata: {
+        [AGENT_RUN_METADATA.origin]: "schedule",
+        [AGENT_RUN_METADATA.agentId]: "support",
+        [AGENT_RUN_METADATA.scheduleId]: params.id,
+        [AGENT_RUN_METADATA.scheduleIncarnation]: incarnation,
+        [AGENT_RUN_METADATA.scheduleTick]: tick.tickNumber,
+        [AGENT_RUN_METADATA.scheduleAt]: scheduledAt.getTime(),
+        [AGENT_RUN_METADATA.scheduleTarget]: agentScheduleRecoveryTarget(
+          schedule as DurableScheduleConfig & {
+            metadata: import("@promin/agent").AgentScheduleMetadata;
+          },
+        ),
+        ...(params.threadId !== undefined &&
+          threadTurnRunMetadata({
+            agentId: "support",
+            threadId: params.threadId,
+            resourceId: "alice",
+          })),
+      },
+    });
+    world.clock.advance(5_000);
+    return { runId, tick, schedule };
+  }
+
+  it("redelivers non-thread and thread schedule ticks through the scheduler", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("recovered schedule") });
+    const oneShot = await interruptedSchedule(world, { id: "one-shot-schedule" });
+    const threaded = await interruptedSchedule(world, {
+      id: "thread-schedule",
+      threadId: "scheduled-thread",
+    });
+
+    expect(await b.recovery.sweep()).toEqual({ found: 2 });
+    await b.recovery.idle();
+    await until(async () => {
+      const runs = await Promise.all([
+        world.storage.loadWorkflow(oneShot.runId),
+        world.storage.loadWorkflow(threaded.runId),
+      ]);
+      return runs.every((run) => run?.status === "completed");
+    });
+
+    expect(b.recovered).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          workflowId: oneShot.runId,
+          origin: "schedule",
+          outcome: "recovered",
+        }),
+        expect.objectContaining({
+          workflowId: threaded.runId,
+          origin: "schedule",
+          turn: {
+            agentId: "support",
+            threadId: "scheduled-thread",
+            resourceId: "alice",
+          },
+          outcome: "recovered",
+        }),
+      ]),
+    );
+    expect(
+      (await world.memory.getMessages({ namespaceId: NS, threadId: "scheduled-thread" })).map(
+        (message) => message.content,
+      ),
+    ).toEqual([
+      frameTask({
+        task: "run thread-schedule",
+        source: {
+          kind: "scheduled",
+          firedAt: threaded.tick.scheduledAt,
+          scheduleId: threaded.tick.scheduleId,
+        },
+      }),
+      "recovered schedule",
+    ]);
+    await b.server.stop();
+  });
+
+  it("cancels the old run when its schedule was deleted or recreated", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("must not run") });
+    const interrupted = await interruptedSchedule(world, { id: "deleted-schedule" });
+    await world.schedulerStorage.deleteSchedule(interrupted.schedule.id);
+    await world.schedulerStorage.upsertSchedule(interrupted.schedule);
+
+    expect(await b.recovery.sweep()).toEqual({ found: 1 });
+    await b.recovery.idle();
+    expect(b.recovered).toMatchObject([
+      { workflowId: interrupted.runId, origin: "schedule", outcome: "cancelled" },
+    ]);
+    expect(isCancelledRun((await world.storage.loadWorkflow(interrupted.runId))!)).toBe(true);
+    await b.server.stop();
+  });
+
+  it("cancels an old tick when an in-place edit changes its execution target", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("must not run") });
+    const interrupted = await interruptedSchedule(world, { id: "edited-schedule" });
+    const before = await world.schedulerStorage.loadScheduleState(interrupted.schedule.id);
+    await world.schedulerStorage.upsertSchedule({
+      ...interrupted.schedule,
+      metadata: {
+        ...interrupted.schedule.metadata,
+        task: "a different task",
+      },
+    });
+    expect(
+      (await world.schedulerStorage.loadScheduleState(interrupted.schedule.id))?.incarnation,
+    ).toBe(before?.incarnation);
+
+    expect(await b.recovery.sweep()).toEqual({ found: 1 });
+    await b.recovery.idle();
+    expect(isCancelledRun((await world.storage.loadWorkflow(interrupted.runId))!)).toBe(true);
+    await b.server.stop();
+  });
+
+  it("fails interrupted gateway one-shots once and ignores unstamped child runs", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("must not run") });
+    await world.storage.createWorkflow({
+      workflowId: "interrupted-invoke",
+      workflowName: "support",
+      workflowType: AGENT_TURN_WORKFLOW_TYPE,
+      namespace: NS,
+      input: { task: "gateway call", messages: [] },
+      metadata: {
+        [AGENT_RUN_METADATA.origin]: "invoke",
+        [AGENT_RUN_METADATA.agentId]: "support",
+      },
+    });
+    await world.storage.createWorkflow({
+      workflowId: "sub-agent-child",
+      workflowName: "support",
+      namespace: NS,
+      parentWorkflowId: "parent-run",
+      input: { task: "child", messages: [] },
+    });
+    world.clock.advance(5_000);
+
+    expect(await b.recovery.sweep()).toEqual({ found: 1 });
+    await b.recovery.idle();
+    const interrupted = await world.storage.loadWorkflow("interrupted-invoke");
+    expect(interrupted).toMatchObject({
+      status: "failed",
+      errorTag: AGENT_RUN_INTERRUPTED_ERROR_TAG,
+    });
+    expect((await world.storage.loadWorkflow("sub-agent-child"))?.status).toBe("pending");
+    expect(b.recovered).toMatchObject([
+      { workflowId: "interrupted-invoke", origin: "invoke", outcome: "interrupted" },
+    ]);
+    expect(await b.recovery.sweep()).toEqual({ found: 0 });
+    await b.server.stop();
+  });
+
+  it("ignores incomplete or inconsistent origin metadata", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("must not run") });
+    await world.storage.createWorkflow({
+      workflowId: "missing-agent-id",
+      workflowName: "ordinary",
+      input: null,
+      metadata: { [AGENT_RUN_METADATA.origin]: "invoke" },
+    });
+    await world.storage.createWorkflow({
+      workflowId: "wrong-workflow-name",
+      workflowName: "ordinary",
+      input: null,
+      metadata: {
+        [AGENT_RUN_METADATA.origin]: "invoke",
+        [AGENT_RUN_METADATA.agentId]: "support",
+      },
+    });
+    world.clock.advance(5_000);
+
+    expect(await b.recovery.sweep()).toEqual({ found: 0 });
+    expect((await world.storage.loadWorkflow("missing-agent-id"))?.status).toBe("pending");
+    expect((await world.storage.loadWorkflow("wrong-workflow-name"))?.status).toBe("pending");
+    await b.server.stop();
+  });
+
+  it("does not terminate a live invoke through the age-only orphan fallback", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("must not run") });
+    await world.storage.createWorkflow({
+      workflowId: "live-invoke",
+      workflowName: "support",
+      workflowType: AGENT_TURN_WORKFLOW_TYPE,
+      namespace: NS,
+      input: { task: "still running", messages: [] },
+      metadata: {
+        [AGENT_RUN_METADATA.origin]: "invoke",
+        [AGENT_RUN_METADATA.agentId]: "support",
+      },
+    });
+    const held = await world.storage.tryLock({
+      workflowId: "live-invoke",
+      lockDurationMs: 60_000,
+    });
+    expect(held.acquired).toBe(true);
+    world.clock.advance(5_000);
+    const events: TurnRecoveryEvent[] = [];
+    const recovery = new AgentTurnRecovery({
+      agents: b.agents,
+      storage: withoutOrphanQuery(world.storage),
+      scheduler: b.scheduler,
+      clock: world.clock,
+      graceMs: 1_000,
+      onTurn: (event) => events.push(event),
+    });
+
+    expect(await recovery.sweep()).toEqual({ found: 1 });
+    await recovery.idle();
+    expect((await world.storage.loadWorkflow("live-invoke"))?.status).toBe("pending");
+    expect(events).toMatchObject([
+      { workflowId: "live-invoke", origin: "invoke", outcome: "run_busy" },
+    ]);
+    await world.storage.releaseLock({
+      workflowId: "live-invoke",
+      ...(held.token !== undefined && { guard: { fenceToken: held.token } }),
+    });
+    await b.server.stop();
+  });
+
+  it("does not terminalize a fresh run generation found after the orphan scan", async () => {
+    const world = await shared();
+    const b = world.replica({ id: "replica-b", llm: instantLlm("must not run") });
+    await world.storage.createWorkflow({
+      workflowId: "rerun-race",
+      workflowName: "support",
+      workflowType: AGENT_TURN_WORKFLOW_TYPE,
+      namespace: NS,
+      input: { task: "old run", messages: [] },
+      metadata: {
+        [AGENT_RUN_METADATA.origin]: "invoke",
+        [AGENT_RUN_METADATA.agentId]: "support",
+      },
+    });
+    world.clock.advance(5_000);
+    let advanced = false;
+    const racingStorage: WorkflowStorage = new Proxy(world.storage, {
+      get(target, prop, receiver) {
+        if (prop === "tryLockAndLoad") {
+          return async (params: Parameters<WorkflowStorage["tryLockAndLoad"]>[0]) => {
+            if (!advanced) {
+              advanced = true;
+              await target.startFreshRun({
+                workflowId: "rerun-race",
+                expectedRun: 1,
+                nextInput: { value: { task: "fresh run", messages: [] } },
+              });
+            }
+            return target.tryLockAndLoad(params);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const recovery = new AgentTurnRecovery({
+      agents: b.agents,
+      storage: racingStorage,
+      scheduler: b.scheduler,
+      clock: world.clock,
+      graceMs: 1_000,
+    });
+
+    expect(await recovery.sweep()).toEqual({ found: 1 });
+    await recovery.idle();
+    expect(await world.storage.loadWorkflow("rerun-race")).toMatchObject({
+      run: 2,
+      status: "pending",
+      input: { task: "fresh run", messages: [] },
+    });
     await b.server.stop();
   });
 });

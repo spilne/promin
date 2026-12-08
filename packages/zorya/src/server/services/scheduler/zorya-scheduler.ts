@@ -15,14 +15,14 @@
 // lease across a run or an LLM turn.
 // ---------------------------------------------------------------------------
 
-import type { RunSecurityContext, WallClock } from "@promin/workflow";
+import { SystemWallClock, type RunSecurityContext, type WallClock } from "@promin/workflow";
 import type {
   DurableScheduleConfig,
   ScheduleTick,
   SchedulerStorage,
 } from "@promin/workflow/scheduler";
 import { scheduleTickRunId } from "@promin/workflow/scheduler";
-import { isAgentSchedule } from "@promin/agent";
+import { agentScheduleRecoveryTarget, isAgentSchedule } from "@promin/agent";
 import {
   SchedulerLoop,
   logSchedulerLoopError,
@@ -118,6 +118,8 @@ export class ZoryaScheduler {
    */
   readonly defaultNamespace?: string;
   private readonly namespaces: "all" | ReadonlySet<string | undefined>;
+  private readonly agents: AgentScheduleDispatcher | undefined;
+  private readonly clock: WallClock;
   private readonly loop: SchedulerLoop;
   private readonly onError: (event: SchedulerLoopErrorEvent) => void;
   private executionSecurity?: ScheduleExecutionSecurity;
@@ -130,6 +132,8 @@ export class ZoryaScheduler {
 
   constructor(config: ZoryaSchedulerConfig) {
     this.storage = config.storage;
+    this.agents = config.agents;
+    this.clock = config.clock ?? SystemWallClock;
     this.onError = config.onError ?? logSchedulerLoopError;
     if (config.namespace !== undefined) this.defaultNamespace = config.namespace;
     this.namespaces =
@@ -231,6 +235,78 @@ export class ZoryaScheduler {
   /** Drive one tick synchronously. Exposed for tests. */
   async tickOnce(): Promise<ScheduleTick[]> {
     return this.loop.tickOnce();
+  }
+
+  /**
+   * Restart an interrupted agent tick after the scheduler already committed
+   * its occurrence. The stored schedule is loaded and authorized again; its
+   * incarnation and execution target must still match so a delete, recreate,
+   * or semantic edit cannot inherit an old run. Returns `gone` when that
+   * exact agent schedule no longer exists.
+   */
+  async redeliverAgentTick(params: {
+    readonly scheduleId: string;
+    readonly incarnation: string;
+    readonly tickNumber: number;
+    readonly scheduledAt: Date;
+    readonly target: string;
+  }): Promise<"started" | "gone"> {
+    // Bracket the config read with incarnation reads. A delete/recreate can
+    // otherwise pair an old state with a new config that never coexisted.
+    const before = await this.storage.loadScheduleState(params.scheduleId);
+    const stored = await this.storage.loadSchedule(params.scheduleId);
+    const after = await this.storage.loadScheduleState(params.scheduleId);
+    if (
+      !stored ||
+      !before ||
+      !after ||
+      before.incarnation !== params.incarnation ||
+      after.incarnation !== params.incarnation ||
+      !isAgentSchedule(stored)
+    ) {
+      return "gone";
+    }
+    const agents = this.agents;
+    if (!agents) {
+      throw new Error(
+        `agent schedule "${params.scheduleId}" cannot be redelivered: no agent dispatcher`,
+      );
+    }
+
+    let schedule: DurableScheduleConfig = stored;
+    let identity: AuthorizedScheduleIdentity | undefined;
+    let reauthorize: (() => Promise<void>) | undefined;
+    const executionSecurity = this.executionSecurity;
+    if (executionSecurity) {
+      const authorized = await executionSecurity.authorizeDispatch(schedule);
+      schedule = authorized.schedule;
+      identity = authorized.identity;
+      reauthorize = async () => {
+        await executionSecurity.authorizeDispatch(schedule);
+      };
+    }
+    // The normal scheduler path stamps the post-authorization schedule, so
+    // legacy assignments adopted by security compare in the same shape here.
+    if (!isAgentSchedule(schedule) || agentScheduleRecoveryTarget(schedule) !== params.target) {
+      return "gone";
+    }
+    const tick: ScheduleTick = {
+      scheduleId: params.scheduleId,
+      ...(schedule.name !== undefined && { scheduleName: schedule.name }),
+      scheduledAt: params.scheduledAt,
+      firedAt: new Date(this.clock.currentTimeMs()),
+      incarnation: params.incarnation,
+      tickNumber: params.tickNumber,
+      ...(schedule.metadata !== undefined && { metadata: schedule.metadata }),
+    };
+    await this.startTurn({
+      agents,
+      tick,
+      schedule,
+      ...(identity !== undefined && { identity }),
+      ...(reauthorize !== undefined && { reauthorize }),
+    });
+    return "started";
   }
 
   async start(): Promise<void> {

@@ -299,16 +299,23 @@ const agents = new ZoryaAgents({
   off from the database for most of a TTL) is cancelled and writes nothing
   more, and the memory store refuses a transcript write carrying a lease
   epoch older than one it has already seen.
-- **A dead instance's turns are finished by a peer.** `AgentTurnRecovery`
+- **A dead instance's agent work is settled by a peer.** `AgentTurnRecovery`
   (on by default, one leader at a time) finds thread turns whose driver is
-  gone and carries each on under the same run, from its journal. It can
+  gone and carries each on under the same run, from its journal. Scheduled
+  agent ticks are redelivered through the shared `ZoryaScheduler`, with or
+  without a thread, using the same run id; later ticks are not held behind
+  the interrupted one. A deleted, recreated, or semantically repurposed
+  schedule cannot adopt the old tick because recovery checks its incarnation
+  and original execution target, then cancels the old run. It can
   start once the dead instance's run lock and thread lease have run out:
   with the defaults that is up to about 5 minutes after the crash, during
   which the thread answers 409. To recover faster, shorten both, for
   example `createWorkflowRunner({ storage, lock: { durationMs: 30_000,
 heartbeatIntervalMs: 10_000 } })` and `new AgentTurnGate({ leaseStore,
-defaultTtlMs: 30_000 })`. One-shot `invoke` / `stream` runs and
-  non-thread scheduled agent ticks are not recovered.
+defaultTtlMs: 30_000 })`. Gateway one-shot `invoke` / `stream` runs are
+  failed with `AgentRunInterruptedError`, not resumed: their caller is gone
+  and their allowed-tools/approval policy is not stored. Sub-agent, DAG-node
+  and unstamped runs are left to their owning recovery path.
 - **Cancel reaches any instance.** An instance that is not running the
   turn cancels its run in the shared storage; the instance running it
   notices within `streaming.cancelWatchMs` (2 s) and stops the model call

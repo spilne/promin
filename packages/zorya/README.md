@@ -487,15 +487,25 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   epoch than one it has seen. The default gate warns when the memory store
   is durable, and a clustered server refuses it (and every in-memory agent
   store; see [Clustering](#clustering)).
-- **Interrupted turns.** A turn whose process stopped mid-turn (a crash, a
-  kill, a restart) is found by `AgentTurnRecovery` and carried on from what
-  it had recorded, under the same run, by whichever instance leads the
-  sweep: the answer lands in the thread without the client sending
-  anything again. Recovery waits for the dead process's run lock
+- **Interrupted turns and scheduled ticks.** A thread turn whose process
+  stopped mid-turn (a crash, a kill, a restart) is found by
+  `AgentTurnRecovery` and carried on from what it had recorded, under the
+  same run, by whichever instance leads the sweep: the answer lands in the
+  thread without the client sending anything again. A scheduled agent tick,
+  with or without a thread, is redelivered through `ZoryaScheduler` under its
+  original deterministic run id, so authorization, turn error reporting and
+  later ticks keep their normal path; if that exact schedule incarnation was
+  deleted or its agent, task, scope, thread, or principal assignment changed,
+  its interrupted run is cancelled. Recovery waits for the dead process's run lock
   (`WorkflowRunnerConfig.lock.durationMs`, 2 minutes) and thread lease to
   run out, so lower both where a few minutes is too long. On by default;
-  tune or turn off with `ZoryaAgents({ turnRecovery })`. One-shot
-  `invoke` / `stream` runs are not recovered.
+  tune or turn off with `ZoryaAgents({ turnRecovery })`. A gateway one-shot
+  `invoke` / `stream` has no connected caller and its per-call tool boundary
+  is not durable, so recovery ends it as failed with error tag
+  `AgentRunInterruptedError` instead of resuming it with broader tools. Its
+  unrecorded spend is not added to the usage ledger. Sub-agent, DAG-node and
+  other unstamped runs remain the responsibility of their parent or workflow
+  recovery and are not touched here.
 - **Streams.** Every event of a turn stream carries `id: <turnId>:<seq>`;
   `turnId` is the turn's workflow id (also in the `thread` frame and the
   `x-turn-id` header). An idle stream sends a heartbeat comment every 15 s.

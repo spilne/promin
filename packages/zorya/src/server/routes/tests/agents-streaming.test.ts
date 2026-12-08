@@ -6,7 +6,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
-import { threadTurnWorkflowId, type LLMChatParams, type LLMProvider } from "@promin/agent";
+import {
+  AGENT_RUN_METADATA,
+  AGENT_TURN_WORKFLOW_TYPE,
+  threadTurnWorkflowId,
+  type LLMChatParams,
+  type LLMProvider,
+} from "@promin/agent";
 import { MAX_AGENT_TASK_CHARS } from "../agents/agent-scope.ts";
 import { MAX_THREAD_TITLE_CHARS } from "../agents/agent-threads.ts";
 import { bootAgents, jsonOf, req } from "./agent-gateway-harness.ts";
@@ -102,6 +108,31 @@ const deltasOf = (frames: ReadonlyArray<Frame>): string =>
     .filter((f) => f.event === undefined && typeof f.data?.delta === "string")
     .map((f) => f.data!.delta as string)
     .join("");
+
+describe("one-shot run origin", () => {
+  it("stamps invoke and stream runs so interrupted recovery can fail them safely", async () => {
+    const { server, storage } = await bootAgents({ reply: () => "ok" });
+    expect(
+      (await server.handle(req("POST", "/api/agents/support/invoke", { task: "invoke", ...scope })))
+        .status,
+    ).toBe(200);
+    const streamed = await server.handle(
+      req("POST", "/api/agents/support/stream", { task: "stream", ...scope }),
+    );
+    expect(streamed.status).toBe(200);
+    await streamed.text();
+
+    const runs = await storage.listWorkflows({ limit: 10 });
+    expect(runs).toHaveLength(2);
+    for (const run of runs) {
+      expect(run.workflowType).toBe(AGENT_TURN_WORKFLOW_TYPE);
+      expect(run.metadata).toMatchObject({
+        [AGENT_RUN_METADATA.origin]: "invoke",
+        [AGENT_RUN_METADATA.agentId]: "support",
+      });
+    }
+  });
+});
 
 describe("thread stream — event ids", () => {
   it("ids every event with the turn's workflow id and a sequence", async () => {

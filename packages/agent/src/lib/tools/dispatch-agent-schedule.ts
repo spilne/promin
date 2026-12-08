@@ -38,6 +38,7 @@ import type { ScheduleTick, DurableScheduleConfig } from "@promin/workflow/sched
 import { scheduleTickRunId } from "@promin/workflow/scheduler";
 import type { RunSecurityContext } from "@promin/workflow";
 import { THREAD_AGENT_METADATA_KEY, type Agent } from "../agent/types.ts";
+import { AGENT_RUN_METADATA } from "../agent/local-agent.ts";
 import type { AgentTurnGate, HeldTurnLease } from "../lease/agent-turn-gate.ts";
 import type { AgentRegistry, RegisteredAgent } from "../registry/types.ts";
 
@@ -67,6 +68,41 @@ export function isAgentSchedule(
   if (typeof m.task !== "string") return false;
   if (typeof m.namespaceId !== "string") return false;
   return true;
+}
+
+/**
+ * Stable snapshot of the execution boundary a scheduled agent tick was
+ * created under. Schedule updates keep their incarnation, so recovery also
+ * compares this key before replaying an old tick under a possibly different
+ * agent, task, tenant scope, thread, or principal assignment.
+ */
+export function agentScheduleRecoveryTarget(
+  schedule: DurableScheduleConfig & { metadata: AgentScheduleMetadata },
+): string {
+  const { metadata, securityContext } = schedule;
+  return JSON.stringify({
+    agentId: metadata.agentId,
+    task: metadata.task,
+    namespaceId: metadata.namespaceId,
+    resourceId: metadata.resourceId ?? null,
+    threadId: metadata.threadId ?? null,
+    securityContext:
+      securityContext === undefined
+        ? null
+        : {
+            actor: {
+              kind: securityContext.actor.kind,
+              id: securityContext.actor.id,
+            },
+            effective:
+              securityContext.effective === undefined
+                ? null
+                : {
+                    kind: securityContext.effective.kind,
+                    id: securityContext.effective.id,
+                  },
+          },
+  });
 }
 
 export interface DispatchAgentScheduleDeps {
@@ -205,6 +241,15 @@ export async function startAgentSchedule(
   // terminal gate answers a finished turn from storage instead of
   // billing the model again.
   const runId = scheduleTickRunId(tick);
+  const runMetadata = {
+    [AGENT_RUN_METADATA.origin]: "schedule",
+    [AGENT_RUN_METADATA.agentId]: meta.agentId,
+    [AGENT_RUN_METADATA.scheduleId]: tick.scheduleId,
+    [AGENT_RUN_METADATA.scheduleIncarnation]: tick.incarnation,
+    [AGENT_RUN_METADATA.scheduleTick]: tick.tickNumber,
+    [AGENT_RUN_METADATA.scheduleAt]: tick.scheduledAt.getTime(),
+    [AGENT_RUN_METADATA.scheduleTarget]: agentScheduleRecoveryTarget(schedule),
+  } as const;
 
   // A turn into a thread holds the thread's turn lease until it settles.
   const held = meta.threadId
@@ -232,9 +277,14 @@ export async function startAgentSchedule(
     // Kick the turn off; only its outcome is awaited, in `done`.
     turn = Promise.resolve(
       thread
-        ? thread.send(input, { runId, ...(held !== undefined && { fence: held.fence }) })
+        ? thread.send(input, {
+            runId,
+            runMetadata,
+            ...(held !== undefined && { fence: held.fence }),
+          })
         : agent.invoke(input, {
             runId,
+            runMetadata,
             ...(schedule.securityContext !== undefined && {
               securityContext: schedule.securityContext,
             }),

@@ -41,13 +41,20 @@ import {
   PostgresMemoryStore,
   PostgresPendingApprovalStore,
   PostgresRoleRegistry,
+  PgSchedulerStorage,
   PostgresWorkerRegistry,
   PostgresWorkflowStorage,
   PostgresWorkflowVersionRegistry,
 } from "@promin/postgres";
 import { createWorkflowRunner } from "@promin/workflow";
 import type { DrizzleDb } from "@spilne/perfect-postgres";
-import { LocalWorkflows, ZoryaAgents, ZoryaFragments, ZoryaServer } from "../src/index.ts";
+import {
+  LocalWorkflows,
+  ZoryaAgents,
+  ZoryaFragments,
+  ZoryaScheduler,
+  ZoryaServer,
+} from "../src/index.ts";
 
 const env = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
 const url = process.env.DATABASE_URL;
@@ -98,6 +105,7 @@ const llm: LLMProvider = {
       };
     }
     const task = typeof last?.content === "string" ? last.content : "";
+    if (task.startsWith("[Scheduled trigger")) console.log(`SCHEDULED ${instanceId} ${task}`);
     const write = /write:([^:\s]+):(.*)/s.exec(task);
     if (write) {
       return {
@@ -203,6 +211,19 @@ const agents = new ZoryaAgents({
       tools: { readFile: files.readFile, writeFile: files.writeFile },
     }),
 });
+const schedulePollMs = env("SCHEDULE_MS", 1_000);
+const scheduler = new ZoryaScheduler({
+  storage: new PgSchedulerStorage({ db }),
+  workflows,
+  agents,
+  instanceId,
+  pollIntervalMs: schedulePollMs,
+  leaderLockTtlMs: Math.max(schedulePollMs * 3, 500),
+  onError: (event) =>
+    console.error(
+      `SCHEDULER ${instanceId} ${event.phase} ${event.scheduleId ?? "-"} ${String(event.error)}`,
+    ),
+});
 const fragments = new ZoryaFragments({
   registry: fragmentRegistry,
   scan: {
@@ -240,6 +261,7 @@ if (!(await agentRegistry.get({ id: "worker" }))) {
 const server = new ZoryaServer({
   insecure: true,
   workflows,
+  scheduler,
   agents,
   fragments,
   remoteWorkers: {

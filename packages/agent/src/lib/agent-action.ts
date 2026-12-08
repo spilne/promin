@@ -119,6 +119,9 @@ import { runTraceExport, type AgentTraceExporter } from "./trace-export.ts";
 import type { ToolRegistry } from "./tool-registry.ts";
 import { buildToolDefs } from "./tool-registry.ts";
 
+/** Immutable workflow type stamped on every durable agent turn. */
+export const AGENT_TURN_WORKFLOW_TYPE = "agent-turn";
+
 export interface AgentInput {
   task: string;
   messages?: Message[];
@@ -623,6 +626,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   const reportEngineUsage = config.reportEngineUsage === true || config.engineBudget !== undefined;
   return workflow<AgentInput>({
     name: config.name,
+    type: AGENT_TURN_WORKFLOW_TYPE,
     ...(config.engineBudget !== undefined && { budget: config.engineBudget }),
     ...(config.runMetadata !== undefined && { metadata: { ...config.runMetadata } }),
   })

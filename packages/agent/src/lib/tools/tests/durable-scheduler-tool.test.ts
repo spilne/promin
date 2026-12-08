@@ -18,7 +18,11 @@ import {
   createDurableSchedulerTools,
   type DurableSchedulerToolDeps,
 } from "../durable-scheduler-tool.ts";
-import { dispatchAgentSchedule, isAgentSchedule } from "../dispatch-agent-schedule.ts";
+import {
+  agentScheduleRecoveryTarget,
+  dispatchAgentSchedule,
+  isAgentSchedule,
+} from "../dispatch-agent-schedule.ts";
 import { httpSchedulerClient, inProcessSchedulerClient } from "../scheduler-client.ts";
 import type {
   Agent,
@@ -27,6 +31,7 @@ import type {
   AgentRunOutput,
   ThreadOptions,
 } from "../../agent/types.ts";
+import { AGENT_RUN_METADATA } from "../../agent/local-agent.ts";
 
 const SCOPE = {
   namespaceId: "acme",
@@ -277,7 +282,7 @@ describe("createDurableSchedulerTools — schedulerList / schedulerCancel", () =
       namespace: "acme",
       cron: "* * * * *",
       metadata: {
-        agentTrigger: true,
+        agentTrigger: true as const,
         agentId: "x",
         task: "x",
         namespaceId: "acme",
@@ -350,6 +355,7 @@ describe("dispatchAgentSchedule", () => {
     thread?: string;
     source?: AgentInput["source"];
     securityContext?: RunSecurityContext;
+    runMetadata?: Readonly<Record<string, unknown>>;
   };
   function fakeAgent(captures: Capture[]): Agent {
     const noopOutput: AgentRunOutput = {
@@ -372,6 +378,7 @@ describe("dispatchAgentSchedule", () => {
           task: input.task,
           source: input.source,
           securityContext: opts?.securityContext,
+          runMetadata: opts?.runMetadata,
         });
         return noopOutput;
       },
@@ -379,12 +386,13 @@ describe("dispatchAgentSchedule", () => {
       thread: async (id: string, threadOpts?: ThreadOptions) => ({
         id,
         isNew: false,
-        send: async (input: AgentInput) => {
+        send: async (input: AgentInput, opts?: AgentInvokeOpts) => {
           captures.push({
             task: input.task,
             thread: id,
             source: input.source,
             securityContext: threadOpts?.securityContext,
+            runMetadata: opts?.runMetadata,
           });
           return noopOutput;
         },
@@ -425,7 +433,7 @@ describe("dispatchAgentSchedule", () => {
       id: "s-1",
       cron: "0 * * * *",
       metadata: {
-        agentTrigger: true,
+        agentTrigger: true as const,
         agentId: "writer",
         task: "Check Twitter",
         namespaceId: "acme",
@@ -463,7 +471,7 @@ describe("dispatchAgentSchedule", () => {
       id: "s-1",
       cron: "0 * * * *",
       metadata: {
-        agentTrigger: true,
+        agentTrigger: true as const,
         agentId: "writer",
         task: "Check Twitter",
         namespaceId: "acme",
@@ -490,6 +498,15 @@ describe("dispatchAgentSchedule", () => {
       scheduleId: "s-1",
     });
     expect(captures[0]?.securityContext).toEqual(schedule.securityContext);
+    expect(captures[0]?.runMetadata).toEqual({
+      [AGENT_RUN_METADATA.origin]: "schedule",
+      [AGENT_RUN_METADATA.agentId]: "writer",
+      [AGENT_RUN_METADATA.scheduleId]: "s-1",
+      [AGENT_RUN_METADATA.scheduleIncarnation]: "inc1",
+      [AGENT_RUN_METADATA.scheduleTick]: 0,
+      [AGENT_RUN_METADATA.scheduleAt]: tick.scheduledAt.getTime(),
+      [AGENT_RUN_METADATA.scheduleTarget]: agentScheduleRecoveryTarget(schedule),
+    });
   });
 
   it("falls back to invoke (no thread) when threadId isn't set", async () => {
@@ -503,6 +520,17 @@ describe("dispatchAgentSchedule", () => {
         role: { inline: { systemPrompt: null, tools: [] } },
       },
     });
+    const schedule = {
+      id: "s-1",
+      cron: "* * * * *",
+      metadata: {
+        agentTrigger: true as const,
+        agentId: "writer",
+        task: "scan logs",
+        namespaceId: "acme",
+        createdByAgent: "writer",
+      },
+    };
     const result = await dispatchAgentSchedule(
       {
         scheduleId: "s-1",
@@ -511,21 +539,20 @@ describe("dispatchAgentSchedule", () => {
         incarnation: "inc1",
         tickNumber: 0,
       },
-      {
-        id: "s-1",
-        cron: "* * * * *",
-        metadata: {
-          agentTrigger: true,
-          agentId: "writer",
-          task: "scan logs",
-          namespaceId: "acme",
-          createdByAgent: "writer",
-        },
-      },
+      schedule,
       { registry, resolve: () => fakeAgent(captures) },
     );
     expect(result.ok).toBe(true);
     expect(captures[0]?.thread).toBeUndefined();
+    expect(captures[0]?.runMetadata).toEqual({
+      [AGENT_RUN_METADATA.origin]: "schedule",
+      [AGENT_RUN_METADATA.agentId]: "writer",
+      [AGENT_RUN_METADATA.scheduleId]: "s-1",
+      [AGENT_RUN_METADATA.scheduleIncarnation]: "inc1",
+      [AGENT_RUN_METADATA.scheduleTick]: 0,
+      [AGENT_RUN_METADATA.scheduleAt]: 0,
+      [AGENT_RUN_METADATA.scheduleTarget]: agentScheduleRecoveryTarget(schedule),
+    });
   });
 
   it("runs final admission after resolver and thread awaits but before agent code", async () => {

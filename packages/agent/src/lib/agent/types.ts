@@ -153,6 +153,11 @@ export interface AgentInvokeOpts {
   readonly namespaceId?: string;
   /** Free-form metadata that adapters may surface back on events. */
   readonly metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Durable metadata stamped on the run itself. Infrastructure callers use
+   * this to identify how an interrupted run may be recovered safely.
+   */
+  readonly runMetadata?: Readonly<Record<string, unknown>>;
   /** Durable initiating identity for unattended one-shot runs. */
   readonly securityContext?: RunSecurityContext;
   /**

@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from "bun:test";
+import { agentScheduleRecoveryTarget, isAgentSchedule } from "@promin/agent";
 import { FakeWallClock, InMemoryWorkflowStorage, SystemWallClock } from "@promin/workflow";
 import {
   InMemorySchedulerStorage,
@@ -229,6 +230,181 @@ describe("ZoryaScheduler.fireOnce", () => {
 
     const runs = await wfStorage.listWorkflows({ limit: 10 });
     expect(runs.length).toBe(1);
+  });
+});
+
+describe("ZoryaScheduler.redeliverAgentTick", () => {
+  it("rebuilds the original tick and starts it through the normal agent path", async () => {
+    const clock = FakeWallClock.create("2026-04-28T14:05:00Z");
+    const wfStorage = new InMemoryWorkflowStorage({ clock });
+    const schedStorage = new InMemorySchedulerStorage({ clock });
+    const workflows = new QueuedWorkflows({ storage: wfStorage, acceptAny: true });
+    const dispatched: ScheduleTick[] = [];
+    const errors: SchedulerLoopErrorEvent[] = [];
+    const agents: AgentScheduleDispatcher = {
+      dispatchSchedule: async (tick) => {
+        dispatched.push(tick);
+        return { done: Promise.resolve({ ok: false, error: "turn failed" }) };
+      },
+    };
+    const scheduler = new ZoryaScheduler({
+      storage: schedStorage,
+      workflows,
+      agents,
+      clock,
+      onError: (event) => errors.push(event),
+    });
+    await seedSchedule(schedStorage, {
+      id: "agent-recover",
+      metadata: {
+        agentTrigger: true,
+        agentId: "echo-bot",
+        task: "say hello",
+        namespaceId: "tenant-a",
+        createdByAgent: "echo-bot",
+      },
+    });
+    const incarnation = (await schedStorage.loadScheduleState("agent-recover"))!.incarnation;
+    const stored = (await schedStorage.loadSchedule("agent-recover"))!;
+    expect(isAgentSchedule(stored)).toBe(true);
+    const scheduledAt = new Date("2026-04-28T14:00:00Z");
+
+    expect(
+      await scheduler.redeliverAgentTick({
+        scheduleId: "agent-recover",
+        incarnation,
+        tickNumber: 7,
+        scheduledAt,
+        target: agentScheduleRecoveryTarget(
+          stored as DurableScheduleConfig & {
+            metadata: import("@promin/agent").AgentScheduleMetadata;
+          },
+        ),
+      }),
+    ).toBe("started");
+    expect(dispatched).toEqual([
+      expect.objectContaining({
+        scheduleId: "agent-recover",
+        incarnation,
+        tickNumber: 7,
+        scheduledAt,
+        firedAt: new Date(clock.currentTimeMs()),
+      }),
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(errors).toMatchObject([{ phase: "turn", scheduleId: "agent-recover", tickNumber: 7 }]);
+  });
+
+  it("refuses a missing, repurposed, or recreated schedule", async () => {
+    const wfStorage = new InMemoryWorkflowStorage();
+    const schedStorage = new InMemorySchedulerStorage();
+    const workflows = new QueuedWorkflows({ storage: wfStorage, acceptAny: true });
+    let calls = 0;
+    const scheduler = new ZoryaScheduler({
+      storage: schedStorage,
+      workflows,
+      agents: {
+        dispatchSchedule: async () => {
+          calls++;
+          return { done: Promise.resolve({ ok: true }) };
+        },
+      },
+    });
+    const request = {
+      scheduleId: "recover-me",
+      incarnation: "old-incarnation",
+      tickNumber: 2,
+      scheduledAt: new Date(0),
+      target: "old-target",
+    };
+
+    expect(await scheduler.redeliverAgentTick(request)).toBe("gone");
+    await seedSchedule(schedStorage, {
+      id: "recover-me",
+      metadata: { workflowName: "repurposed" },
+    });
+    expect(await scheduler.redeliverAgentTick(request)).toBe("gone");
+    await seedSchedule(schedStorage, {
+      id: "recover-me",
+      metadata: {
+        agentTrigger: true,
+        agentId: "echo-bot",
+        task: "new schedule",
+        namespaceId: "tenant-a",
+        createdByAgent: "echo-bot",
+      },
+    });
+    expect(await scheduler.redeliverAgentTick(request)).toBe("gone");
+    expect(calls).toBe(0);
+  });
+
+  it("rejects a delete/recreate interleaved between its state and config reads", async () => {
+    const wfStorage = new InMemoryWorkflowStorage();
+    const schedStorage = new InMemorySchedulerStorage();
+    const workflows = new QueuedWorkflows({ storage: wfStorage, acceptAny: true });
+    const schedule: DurableScheduleConfig = {
+      id: "recreated-during-read",
+      intervalMs: 60_000,
+      metadata: {
+        agentTrigger: true,
+        agentId: "echo-bot",
+        task: "same target",
+        namespaceId: "tenant-a",
+        createdByAgent: "echo-bot",
+      },
+    };
+    await seedSchedule(schedStorage, schedule);
+    const oldIncarnation = (await schedStorage.loadScheduleState(schedule.id))!.incarnation;
+    const stored = (await schedStorage.loadSchedule(schedule.id))!;
+    expect(isAgentSchedule(stored)).toBe(true);
+    const target = agentScheduleRecoveryTarget(
+      stored as DurableScheduleConfig & {
+        metadata: import("@promin/agent").AgentScheduleMetadata;
+      },
+    );
+    let recreated = false;
+    const racingStorage = new Proxy(schedStorage, {
+      get(inner, prop, receiver) {
+        if (prop === "loadSchedule") {
+          return async (id: string) => {
+            if (!recreated) {
+              recreated = true;
+              await inner.deleteSchedule(id);
+              await inner.upsertSchedule(schedule);
+            }
+            return inner.loadSchedule(id);
+          };
+        }
+        const value = Reflect.get(inner, prop, receiver);
+        return typeof value === "function" ? value.bind(inner) : value;
+      },
+    });
+    let calls = 0;
+    const scheduler = new ZoryaScheduler({
+      storage: racingStorage,
+      workflows,
+      agents: {
+        dispatchSchedule: async () => {
+          calls++;
+          return { done: Promise.resolve({ ok: true }) };
+        },
+      },
+    });
+
+    expect(
+      await scheduler.redeliverAgentTick({
+        scheduleId: schedule.id,
+        incarnation: oldIncarnation,
+        tickNumber: 0,
+        scheduledAt: new Date(0),
+        target,
+      }),
+    ).toBe("gone");
+    expect((await schedStorage.loadScheduleState(schedule.id))?.incarnation).not.toBe(
+      oldIncarnation,
+    );
+    expect(calls).toBe(0);
   });
 });
 

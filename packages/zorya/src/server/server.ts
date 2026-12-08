@@ -165,7 +165,7 @@ export class ZoryaServer {
   readonly namespaces?: NamespaceRegistry;
   /** Deletes ended runs past their retention age. Present with `config.retention`. */
   readonly retention?: RunRetention;
-  /** Carries on thread turns whose process stopped; unset without agents or with `turnRecovery: false`. */
+  /** Settles interrupted agent runs; unset without agents or with `turnRecovery: false`. */
   readonly agentTurnRecovery?: AgentTurnRecovery;
   /** Authentication and access policy for the operator API. */
   readonly security: ZoryaSecurity;
@@ -368,6 +368,7 @@ export class ZoryaServer {
         ...this.agents.turnRecovery,
         agents: this.agents,
         storage,
+        ...(this.scheduler !== undefined && { scheduler: this.scheduler }),
         clock,
         ...(agentTurnStreams !== undefined && {
           turnStreams: agentTurnStreams,
