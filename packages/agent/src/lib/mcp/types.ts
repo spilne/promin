@@ -180,6 +180,8 @@ export interface McpClient {
    * network error). A pool drops a closed client and connects anew.
    */
   readonly closed: boolean;
+  /** The server's `initialize` instructions, when it sent any. */
+  readonly instructions?: string;
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]>;
   callTool(params: {
     readonly name: string;

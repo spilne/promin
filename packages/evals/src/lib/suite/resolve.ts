@@ -19,6 +19,7 @@ import { llmJudge } from "../scorers/llm-judge.ts";
 import { regexMatch } from "../scorers/regex-match.ts";
 import { retrievalRecall } from "../scorers/retrieval-recall.ts";
 import { setMatch } from "../scorers/set-match.ts";
+import { toolCalls } from "../scorers/tool-calls.ts";
 import { toolTrajectory } from "../scorers/tool-trajectory.ts";
 import { storedDataset } from "../storage/stored-dataset.ts";
 import type { EvalDatasetStore, EvalRunStore } from "../storage/types.ts";
@@ -168,6 +169,11 @@ function resolveScorer(params: {
       return toolTrajectory({
         expected: spec.expected,
         ...(spec.mode !== undefined && { mode: spec.mode }),
+        ...common,
+      });
+    case "toolCalls":
+      return toolCalls({
+        ...(spec.defaults !== undefined && { defaults: spec.defaults }),
         ...common,
       });
     case "budget":

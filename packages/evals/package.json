@@ -48,9 +48,11 @@
   },
   "dependencies": {
     "@promin/agent": "workspace:*",
-    "@promin/workflow": "workspace:*"
+    "@promin/workflow": "workspace:*",
+    "zod": "catalog:"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
     "@types/bun": "catalog:"
   },
   "nx": {

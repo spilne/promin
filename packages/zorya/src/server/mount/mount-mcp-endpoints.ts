@@ -20,7 +20,9 @@ import {
   serveMcpEndpoint,
   updateMcpEndpoint,
 } from "../routes/mcp-endpoints.ts";
+import type { ZoryaEvals } from "../services/evals/index.ts";
 import type { ZoryaMcpEndpoints } from "../services/mcp-endpoints/index.ts";
+import { listMcpBenchmarks, startMcpBenchmark } from "../routes/mcp-benchmarks.ts";
 import {
   ORG_WIDE_NAMESPACE,
   requestPrincipal,
@@ -28,12 +30,19 @@ import {
   type SecurityAction,
   type ZoryaSecurity,
 } from "../security/index.ts";
-import { orgTarget, protectedAccess } from "./route-security.ts";
+import {
+  bodyNamespaceTarget,
+  orgTarget,
+  protectedAccess,
+  queryNamespaceTarget,
+} from "./route-security.ts";
 
 export function mountMcpEndpoints(params: {
   readonly router: Router;
   readonly security: ZoryaSecurity;
   readonly endpoints: ZoryaMcpEndpoints;
+  /** With evals, `/api/mcp-endpoints/:id/benchmarks` runs suites against endpoints. */
+  readonly evals?: ZoryaEvals | undefined;
   readonly namespaces: NamespaceRegistry | undefined;
   /** The agents service's scope authorizer, applied to every MCP call. */
   readonly authorizeScope: ScopeAuthorizer | undefined;
@@ -79,6 +88,36 @@ export function mountMcpEndpoints(params: {
   managementRoute("GET", "/api/mcp-endpoints/:id/versions", "read", listMcpEndpointVersions(deps));
   managementRoute("POST", "/api/mcp-endpoints/:id/promote", "promote", promoteMcpEndpoint(deps));
   managementRoute("GET", "/api/mcp-endpoints/:id/tools", "read", listMcpEndpointTools(deps));
+
+  if (params.evals) {
+    const benchmarkDeps = {
+      evals: params.evals,
+      ...(params.namespaces !== undefined && { namespaces: params.namespaces }),
+      ...(params.authorizeScope !== undefined && { authorizeScope: params.authorizeScope }),
+    };
+    // Starting a benchmark runs an evaluation in the body's namespace, like
+    // POST /api/evals/runs; reading lists eval runs in the query's.
+    router.route({
+      method: "POST",
+      path: "/api/mcp-endpoints/:id/benchmarks",
+      access: protectedAccess({
+        resource: "eval",
+        action: "run",
+        target: bodyNamespaceTarget({ kind: "eval" }),
+      }),
+      handler: startMcpBenchmark(benchmarkDeps),
+    });
+    router.route({
+      method: "GET",
+      path: "/api/mcp-endpoints/:id/benchmarks",
+      access: protectedAccess({
+        resource: "eval",
+        action: "read",
+        target: queryNamespaceTarget({ kind: "eval" }),
+      }),
+      handler: listMcpBenchmarks(benchmarkDeps),
+    });
+  }
 
   const serveDeps = {
     endpoints,

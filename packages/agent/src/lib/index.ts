@@ -789,6 +789,7 @@ export {
   readToolSource,
   resolveMcpEndpointTools,
 } from "./mcp-endpoint/resolve-mcp-endpoint-tools.ts";
+export { connectMcpEndpointInProcess } from "./mcp-endpoint/connect-mcp-endpoint.ts";
 export {
   DEFAULT_MCP_ENDPOINT_TOOL_TIMEOUT_MS,
   handleMcpEndpointRequest,
@@ -796,7 +797,7 @@ export {
 } from "./mcp-endpoint/mcp-endpoint-handler.ts";
 
 export { tool, createScopedTool, createElevatedTool, filterToolsByCapability } from "./tool.ts";
-export { agentToolJsonSchema } from "./tool-json-schema.ts";
+export { agentToolJsonSchema, normalizeToolJsonSchema } from "./tool-json-schema.ts";
 export type {
   AgentTool,
   ApprovalDecision,

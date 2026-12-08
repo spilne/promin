@@ -12,6 +12,7 @@
 // scorers a run needs.
 // ---------------------------------------------------------------------------
 
+import type { ToolCallExpectation } from "../scorers/tool-calls.ts";
 import type { Versioned, VersionedRegistry } from "@promin/agent";
 import type { TrajectoryMode } from "../scorers/tool-trajectory.ts";
 import type { SetMatchMetric } from "../scorers/set-match.ts";
@@ -63,7 +64,12 @@ export type ScorerSpec =
       readonly kind: "retrievalRecall";
       readonly toolNames?: ReadonlyArray<string>;
     })
-  | (ScorerSpecBase & { readonly kind: "setMatch"; readonly metric?: SetMatchMetric });
+  | (ScorerSpecBase & { readonly kind: "setMatch"; readonly metric?: SetMatchMetric })
+  | (ScorerSpecBase & {
+      readonly kind: "toolCalls";
+      /** Applied under every case's `metadata.toolCalls`. */
+      readonly defaults?: ToolCallExpectation;
+    });
 
 /** The scorer kinds a suite may name. */
 export const SCORER_SPEC_KINDS: ReadonlyArray<ScorerSpec["kind"]> = [
@@ -75,12 +81,15 @@ export const SCORER_SPEC_KINDS: ReadonlyArray<ScorerSpec["kind"]> = [
   "budget",
   "retrievalRecall",
   "setMatch",
+  "toolCalls",
 ];
 
 export interface EvalSuiteMetadata {
   readonly tags: ReadonlyArray<string>;
   /** Agents the suite is written for (the dashboard offers it on their pages). */
   readonly agentIds: ReadonlyArray<string>;
+  /** MCP endpoints the suite benchmarks (the dashboard offers it on their pages). */
+  readonly mcpEndpointIds?: ReadonlyArray<string>;
 }
 
 /** A suite as stored: the body of one version. */
@@ -118,6 +127,7 @@ export interface EvalSuiteInput {
   readonly metadata?: {
     readonly tags?: ReadonlyArray<string>;
     readonly agentIds?: ReadonlyArray<string>;
+    readonly mcpEndpointIds?: ReadonlyArray<string>;
   };
 }
 
@@ -125,6 +135,7 @@ export interface EvalSuiteInput {
 export interface EvalSuiteFilter {
   readonly tag?: string;
   readonly agentId?: string;
+  readonly mcpEndpointId?: string;
 }
 
 /** One stored suite version. */

@@ -500,15 +500,25 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   epoch than one it has seen. The default gate warns when the memory store
   is durable, and a clustered server refuses it (and every in-memory agent
   store; see [Clustering](#clustering)).
-- **Interrupted turns.** A turn whose process stopped mid-turn (a crash, a
-  kill, a restart) is found by `AgentTurnRecovery` and carried on from what
-  it had recorded, under the same run, by whichever instance leads the
-  sweep: the answer lands in the thread without the client sending
-  anything again. Recovery waits for the dead process's run lock
+- **Interrupted turns and scheduled ticks.** A thread turn whose process
+  stopped mid-turn (a crash, a kill, a restart) is found by
+  `AgentTurnRecovery` and carried on from what it had recorded, under the
+  same run, by whichever instance leads the sweep: the answer lands in the
+  thread without the client sending anything again. A scheduled agent tick,
+  with or without a thread, is redelivered through `ZoryaScheduler` under its
+  original deterministic run id, so authorization, turn error reporting and
+  later ticks keep their normal path; if that exact schedule incarnation was
+  deleted or its agent, task, scope, thread, or principal assignment changed,
+  its interrupted run is cancelled. Recovery waits for the dead process's run lock
   (`WorkflowRunnerConfig.lock.durationMs`, 2 minutes) and thread lease to
   run out, so lower both where a few minutes is too long. On by default;
-  tune or turn off with `ZoryaAgents({ turnRecovery })`. One-shot
-  `invoke` / `stream` runs are not recovered.
+  tune or turn off with `ZoryaAgents({ turnRecovery })`. A gateway one-shot
+  `invoke` / `stream` has no connected caller and its per-call tool boundary
+  is not durable, so recovery ends it as failed with error tag
+  `AgentRunInterruptedError` instead of resuming it with broader tools. Its
+  unrecorded spend is not added to the usage ledger. Sub-agent, DAG-node and
+  other unstamped runs remain the responsibility of their parent or workflow
+  recovery and are not touched here.
 - **Streams.** Every event of a turn stream carries `id: <turnId>:<seq>`;
   `turnId` is the turn's workflow id (also in the `thread` frame and the
   `x-turn-id` header). An idle stream sends a heartbeat comment every 15 s.
@@ -523,14 +533,23 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   It works through any replica: one that is not running the turn cancels
   its run in the shared storage, and the replica running it stops within
   `streaming.cancelWatchMs` (2 s).
-  Streams are kept in the serving process: for 5 minutes after the turn
-  ends, up to 4 MiB of frames per turn and 64 MiB across kept turns (the
-  oldest finished turns go first; an older event id answers
-  `replay_unavailable`, a client that falls behind the buffer
-  `slow_consumer`), and responses are written only as fast as the client
-  reads. Tune with `ZoryaAgents({ streaming })`. A
-  reattach that reaches another replica, or comes after a restart, answers
-  404 `turn_stream_not_found`; read the thread's messages instead.
+  On a clustered server the frames are also persisted in the workflow
+  stream store, so reattach, same-`turnKey` retry and approval resume work
+  through any replica and after a restart. A recovered model call emits a
+  `reset` frame telling the client which partial deltas to discard before
+  its replacement text. Persistence batches at most every 250 ms (up to
+  four inserts/s per active streaming turn) and stops retaining deltas past
+  4 MiB while still retaining terminal frames. The first delta of each
+  model step is checkpointed immediately so an acknowledged partial can
+  always be reset after a crash. Tune it with
+  `ZoryaAgents({ streaming: { persist: { flushMs, flushBytes, maxBytes } } })`.
+  Set `persist: false` for the old process-local behaviour; then route the
+  stream endpoints by thread id if cross-replica reattach is required.
+  The local fast path still keeps frames for 5 minutes after the turn ends,
+  up to 4 MiB per turn and 64 MiB across kept turns (the oldest finished
+  turns go first; an unavailable cursor answers `replay_unavailable`, a
+  local client behind the buffer `slow_consumer`). A single instance may
+  set `persist: true` to make reattach survive its own restart.
 - **Input caps.** A `task` longer than 100,000 characters answers 413
   `task_too_large`; a thread title longer than 200 characters 400
   `title_too_long`.
@@ -676,7 +695,12 @@ and the same registry to `resolveLocalAgent({ retrievers })` in `resolve`.
 
 ```ts
 const retrievers = new InMemoryRetrieverRegistry([
-  { id: "docs", retriever: docsRetriever, description: "Product docs", tags: ["public"] },
+  {
+    id: "docs",
+    retriever: docsRetriever,
+    description: "Product docs",
+    tags: ["public"],
+  },
 ]);
 const agents = new ZoryaAgents({
   registry,
@@ -771,7 +795,14 @@ const knowledgeBases = new ZoryaKnowledgeBases({
   store: SqliteKnowledgeBaseStore.make({ db }), // or PostgresKnowledgeBaseStore
   embeddings, // optional: cosine ranking instead of keyword overlap
   sourceAdapters: [createUrlKnowledgeSourceAdapter()],
-  seed: [{ namespaceId: "acme", id: "handbook", description: "Org handbook", documents }],
+  seed: [
+    {
+      namespaceId: "acme",
+      id: "handbook",
+      description: "Org handbook",
+      documents,
+    },
+  ],
 });
 const retrievers = knowledgeBases.registry;
 const agents = new ZoryaAgents({
@@ -786,7 +817,9 @@ const agents = new ZoryaAgents({
       tools,
       approvals,
       retrievers,
-      ...(scope?.namespaceId !== undefined && { namespaceId: scope.namespaceId }),
+      ...(scope?.namespaceId !== undefined && {
+        namespaceId: scope.namespaceId,
+      }),
     }),
 });
 const server = new ZoryaServer({ workflows, agents, knowledgeBases, apiKeys });
@@ -1141,6 +1174,8 @@ const worker = new ZoryaWorker({
   workflows: [hello],
   workerId: process.env.WORKER_ID, // stable per process; default: random
   concurrency: 10, // most runs driven at once
+  lock: { maxHoldMs: 30 * 60_000 }, // detach a run that never reaches a safe point
+  defaultStepTimeoutMs: 15 * 60_000, // optional; unset means no runner default
 });
 worker.start();
 await worker.ready(); // registered and advertised
@@ -1180,6 +1215,21 @@ What the worker does:
 Step bodies are at-least-once: a run resumed after a crash re-runs the step
 that was in flight. Make them idempotent.
 
+`worker.stop({ timeoutMs })` uses one deadline for the whole drain. It stops
+claiming, marks the registry row draining and withdraws advertisements before
+waiting. At the deadline it aborts each remaining run, releases its lock under
+the current fence, and releases its start with zero delay. A handler that
+ignores abort can continue executing in the old process, but cannot commit
+workflow state after a peer acquires a new fence. External effects already in
+flight remain ambiguous, so keep them idempotent and normally set the process
+termination grace period above the worker timeout plus a few seconds.
+
+`lock.maxHoldMs` provides the same escape hatch for a handler that never
+settles while the worker remains alive: the worker frees the slot and another
+start can run. Set it above the longest legitimate run. The optional
+`defaultStepTimeoutMs` bounds each step attempt instead; it is unset by default
+for backward compatibility, and `null` explicitly disables a host default.
+
 `ZoryaWorker.builder()` builds the same `ZoryaWorkerConfig` fluently, one
 setter per field; `.workflow()` and `.workflows(...)` add to the hosted
 definitions across calls, and `build()` throws without a `client()` or a
@@ -1192,6 +1242,8 @@ const worker = ZoryaWorker.builder()
   .workflow(paymentWorkflow)
   .capabilities(["payments"])
   .concurrency(4)
+  .lock({ maxHoldMs: 30 * 60_000 })
+  .defaultStepTimeoutMs(15 * 60_000)
   .sampleInput(sampleInputFor)
   .build();
 ```

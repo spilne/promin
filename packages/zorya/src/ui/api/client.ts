@@ -75,6 +75,10 @@ import type {
 } from "../../server/routes/agent-catalog.ts";
 import type { MemoryInspectResponse } from "../../server/routes/memory.ts";
 import type {
+  McpBenchmarkRunsResponse,
+  McpBenchmarkStartedResponse,
+} from "../../server/routes/mcp-benchmarks.ts";
+import type {
   McpEndpointCatalogResponse,
   McpEndpointsListResponse,
   McpEndpointToolBinding,
@@ -1147,6 +1151,31 @@ export const api = {
       ...(body.expectedVersion !== undefined && { expectedVersion: body.expectedVersion }),
     });
   },
+  /** Run an eval suite against an endpoint version once per model. */
+  startMcpBenchmark(
+    id: string,
+    body: {
+      suiteId: string;
+      version?: string;
+      models: Array<{ provider: string; id: string }>;
+      namespaceId: string;
+    },
+  ): Promise<McpBenchmarkStartedResponse> {
+    return req<McpBenchmarkStartedResponse>(
+      `/api/mcp-endpoints/${encodeURIComponent(id)}/benchmarks`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+  },
+  listMcpBenchmarks(id: string, namespaceId: string): Promise<McpBenchmarkRunsResponse> {
+    const q = new URLSearchParams({ namespaceId }).toString();
+    return req<McpBenchmarkRunsResponse>(
+      `/api/mcp-endpoints/${encodeURIComponent(id)}/benchmarks?${q}`,
+    );
+  },
   deleteMcpEndpoint(id: string): Promise<void> {
     return req<void>(`/api/mcp-endpoints/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
@@ -1279,9 +1308,14 @@ export const api = {
       body: JSON.stringify(body),
     });
   },
-  listEvalSuites(params: { agentId?: string } = {}): Promise<EvalSuitesListResponse> {
-    const q = params.agentId ? `?agentId=${encodeURIComponent(params.agentId)}` : "";
-    return req<EvalSuitesListResponse>(`/api/evals/suites${q}`);
+  listEvalSuites(
+    params: { agentId?: string; mcpEndpointId?: string } = {},
+  ): Promise<EvalSuitesListResponse> {
+    const q = new URLSearchParams();
+    if (params.agentId) q.set("agentId", params.agentId);
+    if (params.mcpEndpointId) q.set("mcpEndpointId", params.mcpEndpointId);
+    const qs = q.toString();
+    return req<EvalSuitesListResponse>(`/api/evals/suites${qs ? `?${qs}` : ""}`);
   },
   listEvalSuiteVersions(params: { id: string }): Promise<{ versions: RegisteredEvalSuite[] }> {
     return req<{ versions: RegisteredEvalSuite[] }>(

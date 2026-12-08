@@ -268,8 +268,65 @@ export const MEMORY_RECALL_QUALITY: EvalSuiteSeed = {
   metadata: { tags: ["demo", "memory"], agentIds: [] },
 };
 
-/** Suites demo.ts registers with the Evals page (they run against agent versions). */
+/**
+ * Benchmark of the `ops` MCP endpoint (examples/mcp/ops.ts): does a model
+ * pick the right tool with the right arguments, keep to plain answers when
+ * no tool fits, and leave the server alone when only arithmetic is asked?
+ * Run it from the endpoint's Benchmark panel against several models.
+ */
+export const OPS_ENDPOINT_BENCHMARK: EvalSuiteSeed = {
+  id: "ops-endpoint-benchmark",
+  description: "Tool choice and arguments on the ops MCP endpoint",
+  dataset: {
+    kind: "inline",
+    id: "ops-endpoint-cases",
+    cases: [
+      {
+        id: "multiply",
+        input: "What is 6 times 7?",
+        metadata: {
+          toolCalls: {
+            calls: [{ tool: "calc", args: { a: 6, b: 7, op: "multiply" } }],
+            forbidden: ["listWorkflows"],
+          },
+        },
+      },
+      {
+        id: "time-in-tokyo",
+        input: "What time is it in Tokyo right now?",
+        metadata: {
+          toolCalls: { calls: [{ tool: "currentTime", args: { timezone: "Asia/Tokyo" } }] },
+        },
+      },
+      {
+        id: "workflows",
+        input: "Which workflows are registered on this server?",
+        metadata: { toolCalls: { calls: [{ tool: "listWorkflows" }], first: "listWorkflows" } },
+      },
+      {
+        id: "health",
+        input: "Is the server up? Check it.",
+        metadata: { toolCalls: { calls: [{ tool: "ping" }] } },
+      },
+      {
+        id: "no-tool",
+        input: "Say hello in French.",
+        metadata: { toolCalls: { none: true } },
+      },
+    ],
+  },
+  scorers: [
+    { kind: "toolCalls" },
+    { kind: "budget", id: "latency", maxLatencyMs: 30_000, required: false },
+  ],
+  samplesPerCase: 3,
+  passThreshold: 2 / 3,
+  metadata: { tags: ["demo", "mcp"], agentIds: [], mcpEndpointIds: ["ops"] },
+};
+
+/** Suites demo.ts registers with the Evals page. */
 export const DEMO_EVAL_SUITES: ReadonlyArray<EvalSuiteSeed> = [
   KNOWLEDGE_BOT_RETRIEVAL,
   WEATHER_BOT_TRAJECTORY,
+  OPS_ENDPOINT_BENCHMARK,
 ];

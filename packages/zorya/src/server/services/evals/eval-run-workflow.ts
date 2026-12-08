@@ -27,14 +27,34 @@ import type { EvalCase, EvalCaseResult, EvalRunTotals } from "@promin/evals";
 /** Name the eval-run workflow is defined under. */
 export const EVAL_RUN_WORKFLOW_NAME = "eval-run";
 
-/** What a run is started with: a suite version and an agent version, by reference. */
-export interface EvalRunWorkflowInput {
+/**
+ * What a run is started with: a suite version and the subject it measures,
+ * by reference — an agent version, or a model against an MCP endpoint
+ * version (a benchmark).
+ */
+export type EvalRunWorkflowInput = AgentEvalRunInput | McpEndpointEvalRunInput;
+
+interface EvalRunInputBase {
   readonly suiteId: string;
   readonly suiteVersion: string;
+  /** Tenant scope every case runs in. */
+  readonly scope: { readonly namespaceId: string; readonly resourceId: string };
+}
+
+export interface AgentEvalRunInput extends EvalRunInputBase {
+  readonly kind?: "agent";
   readonly agentId: string;
   readonly agentVersion: string;
-  /** Tenant scope every case's agent invocation runs in. */
-  readonly scope: { readonly namespaceId: string; readonly resourceId: string };
+}
+
+export interface McpEndpointEvalRunInput extends EvalRunInputBase {
+  readonly kind: "mcpEndpoint";
+  readonly endpointId: string;
+  readonly endpointVersion: string;
+  /** The model under test, from the agents' model catalog. */
+  readonly model: { readonly provider: string; readonly id: string };
+  /** Groups the runs one benchmark started (one per model). */
+  readonly batchId: string;
 }
 
 export interface EvalRunWorkflowOutput {

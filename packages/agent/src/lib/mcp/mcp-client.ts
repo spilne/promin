@@ -192,6 +192,10 @@ class SdkMcpClient implements McpClient {
     return this.dead;
   }
 
+  get instructions(): string | undefined {
+    return this.client.getInstructions();
+  }
+
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]> {
     // Cached for the connection's life; a `tools/list_changed`
     // notification drops the cache.

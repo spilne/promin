@@ -7,6 +7,7 @@
 // store (`RegistryInputError`, a 400 over HTTP).
 // ---------------------------------------------------------------------------
 
+import type { ToolCallExpectation } from "../scorers/tool-calls.ts";
 import { RegistryInputError, type RegistryKind } from "@promin/agent";
 import { resolveEvalOptions } from "../runner.ts";
 import {
@@ -64,17 +65,26 @@ export const EVAL_SUITE_KIND: RegistryKind<EvalSuite, EvalSuiteFilter, EvalSuite
       metadata: {
         tags: stringList({ raw: input.metadata?.tags, fail, at: "metadata.tags" }),
         agentIds: stringList({ raw: input.metadata?.agentIds, fail, at: "metadata.agentIds" }),
+        ...(input.metadata?.mcpEndpointIds !== undefined && {
+          mcpEndpointIds: stringList({
+            raw: input.metadata.mcpEndpointIds,
+            fail,
+            at: "metadata.mcpEndpointIds",
+          }),
+        }),
       },
     };
   },
   facets: ({ body }) => [
     ...body.metadata.tags.map((t) => `tag:${t}`),
     ...body.metadata.agentIds.map((a) => `agent:${a}`),
+    ...(body.metadata.mcpEndpointIds ?? []).map((m) => `mcp:${m}`),
   ],
   query: (filter) => ({
     include: [
       ...(filter.tag !== undefined ? [`tag:${filter.tag}`] : []),
       ...(filter.agentId !== undefined ? [`agent:${filter.agentId}`] : []),
+      ...(filter.mcpEndpointId !== undefined ? [`mcp:${filter.mcpEndpointId}`] : []),
     ],
     exclude: [],
   }),
@@ -217,6 +227,18 @@ function prepareScorer(params: { raw: unknown; fail: Fail; at: string }): Scorer
         kind,
         ...base,
         ...(raw.metric !== undefined && { metric: raw.metric as "precision" | "recall" | "f1" }),
+      };
+    case "toolCalls":
+      if (
+        raw.defaults !== undefined &&
+        (typeof raw.defaults !== "object" || raw.defaults === null)
+      ) {
+        fail("toolCalls defaults must be an object");
+      }
+      return {
+        kind,
+        ...base,
+        ...(raw.defaults !== undefined && { defaults: raw.defaults as ToolCallExpectation }),
       };
   }
 }

@@ -3,7 +3,7 @@
 // eval runs against agent recipe versions, run comparison and promotion
 // gates.
 //
-//   GET    /api/evals/suites                 — active version per suite (?agentId, ?tag)
+//   GET    /api/evals/suites                 — active version per suite (?agentId, ?mcpEndpointId, ?tag)
 //   POST   /api/evals/suites                 — register a new suite (409 when it exists)
 //   GET    /api/evals/suites/:id             — fetch (active, or ?version=)
 //   PATCH  /api/evals/suites/:id             — new version / kill switch; `If-Match` required
@@ -122,11 +122,13 @@ export function listSuites(deps: EvalsRouteDeps) {
     const cursor = url.searchParams.get("cursor") ?? undefined;
     const tag = url.searchParams.get("tag") ?? undefined;
     const agentId = url.searchParams.get("agentId") ?? undefined;
+    const mcpEndpointId = url.searchParams.get("mcpEndpointId") ?? undefined;
     const page = await deps.evals.suites.list({
-      ...((tag !== undefined || agentId !== undefined) && {
+      ...((tag !== undefined || agentId !== undefined || mcpEndpointId !== undefined) && {
         filter: {
           ...(tag !== undefined && { tag }),
           ...(agentId !== undefined && { agentId }),
+          ...(mcpEndpointId !== undefined && { mcpEndpointId }),
         },
       }),
       ...(limit !== undefined && { limit }),

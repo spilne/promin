@@ -12,6 +12,7 @@
 import {
   FILE_SOURCE,
   listAllVersioned,
+  connectMcpEndpointInProcess,
   McpEndpointPrivateTools,
   mergeToolSources,
   registerMcpEndpointDefinitions,
@@ -19,7 +20,9 @@ import {
   startMcpEndpointScanLoop,
   type AgentTool,
   type ApplyDiscoveredResult,
+  type McpClient,
   type McpEndpointDefinition,
+  type ToolScope,
   type McpEndpointRegistry,
   type McpEndpointToolSource,
   type RegisteredMcpEndpoint,
@@ -137,6 +140,26 @@ export class ZoryaMcpEndpoints {
       registry: this.registry,
       privateTools: this.privateTools,
       definitions: isDefinitionList(definitions) ? definitions : [definitions],
+    });
+  }
+
+  /**
+   * A client for `endpoint` (a pinned version) that speaks MCP in process,
+   * calling its tools in `scope` — what a benchmark connects to.
+   */
+  connectInProcess(params: {
+    readonly endpoint: RegisteredMcpEndpoint;
+    readonly scope: ToolScope;
+  }): Promise<McpClient> {
+    const { endpoint } = params;
+    return connectMcpEndpointInProcess({
+      endpoint,
+      tools: this.resolveTools(endpoint),
+      scope: params.scope,
+      ...(this.defaultTimeoutMs !== undefined && { defaultTimeoutMs: this.defaultTimeoutMs }),
+      ...(this.toolAuditLogger !== undefined && { toolAuditLogger: this.toolAuditLogger }),
+      ...(this.clock !== undefined && { clock: this.clock }),
+      onToolError: ({ tool, error }) => this.onToolError({ endpoint: endpoint.id, tool, error }),
     });
   }
 

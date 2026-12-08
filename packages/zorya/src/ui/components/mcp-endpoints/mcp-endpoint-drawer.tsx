@@ -19,6 +19,7 @@ import { formatNamespaces, parseList, parseNamespaces } from "../../lib/mcp-endp
 import { useFetch } from "../../hooks/use-fetch.ts";
 import { useNamespace } from "../../hooks/use-namespace.ts";
 import { VersionsPanel } from "../ui/versions-panel.tsx";
+import { BenchmarkPanel } from "./mcp-endpoint-benchmark.tsx";
 
 interface Props {
   endpoint: RegisteredMcpEndpoint;
@@ -358,6 +359,8 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
           )}
 
           {!isCreate && <ConnectPanel id={endpoint.id} />}
+
+          {!isCreate && <BenchmarkPanel endpointId={endpoint.id} />}
 
           {!isCreate && (
             <VersionsPanel

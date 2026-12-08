@@ -90,8 +90,10 @@
       "dependencies": {
         "@promin/agent": "workspace:*",
         "@promin/workflow": "workspace:*",
+        "zod": "catalog:",
       },
       "devDependencies": {
+        "@modelcontextprotocol/sdk": "^1.0.0",
         "@types/bun": "catalog:",
       },
     },
@@ -173,6 +175,9 @@
     "packages/zorya": {
       "name": "@promin/zorya",
       "version": "0.1.0",
+      "bin": {
+        "zorya-break-glass": "./dist/security-break-glass-cli.js",
+      },
       "dependencies": {
         "@promin/agent": "workspace:*",
         "@promin/evals": "workspace:*",

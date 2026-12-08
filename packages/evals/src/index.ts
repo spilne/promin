@@ -68,6 +68,26 @@ export {
   type RetrievalRecallConfig,
 } from "./lib/scorers/retrieval-recall.ts";
 export { budget, type BudgetConfig } from "./lib/scorers/budget.ts";
+export {
+  argsMatch,
+  checkToolCalls,
+  observedToolCalls,
+  toolCalls,
+  TOOL_CALL_ARG_PLACEHOLDERS,
+  type ExpectedToolCall,
+  type ObservedToolCall,
+  type ToolCallArgsMode,
+  type ToolCallExpectation,
+  type ToolCallOrder,
+  type ToolCallsConfig,
+} from "./lib/scorers/tool-calls.ts";
+export {
+  clientTools,
+  DEFAULT_MCP_BENCHMARK_MAX_STEPS,
+  mcpEndpointTarget,
+  type McpEndpointTargetConfig,
+  type McpEndpointTargetModel,
+} from "./lib/targets/mcp-endpoint-target.ts";
 
 // Targets.
 export { toEvalOutput, type ToEvalOutputParams } from "./lib/targets/to-eval-output.ts";

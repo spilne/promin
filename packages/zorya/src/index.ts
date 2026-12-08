@@ -125,6 +125,10 @@ export {
 } from "./server/services/mcp-endpoints/index.ts";
 export { MCP_RESOURCE_HEADER } from "./server/routes/mcp-endpoints.ts";
 export type {
+  McpBenchmarkRunsResponse,
+  McpBenchmarkStartedResponse,
+} from "./server/routes/mcp-benchmarks.ts";
+export type {
   McpEndpointCatalogResponse,
   McpEndpointCatalogTool,
   McpEndpointsListResponse,
@@ -151,6 +155,13 @@ export {
   type EvalSuiteSeed,
   type StartEvalRunRefusal,
   type ZoryaEvalsConfig,
+  MAX_BENCHMARK_MODELS,
+  mcpBenchmarkTargetId,
+  type AgentEvalRunInput,
+  type BenchmarkModel,
+  type McpBenchmarkStarted,
+  type McpEndpointEvalRunInput,
+  type StartMcpBenchmarkRefusal,
 } from "./server/services/evals/index.ts";
 export {
   McpServerConfigSchema,

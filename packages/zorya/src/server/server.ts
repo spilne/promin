@@ -653,9 +653,11 @@ export class ZoryaServer {
       });
     }
     if (this.mcpEndpoints) {
+      if (this.evals) this.evals.attachMcpEndpoints(this.mcpEndpoints);
       mountMcpEndpoints({
         router,
         endpoints: this.mcpEndpoints,
+        evals: this.evals,
         security: this.security,
         namespaces,
         authorizeScope: this.agents?.authorizeScope,
