@@ -348,6 +348,34 @@ postgresDescribe("migrate() upgrades an existing database", {}, (pg) => {
       }),
     ).toMatchObject({ workflowId: "wf-bob" });
   });
+
+  it("upgrades legacy scheduler ticks into an incarnation-safe, deduplicated log", async () => {
+    await migrate(pg.db, { migrationsFolder: chainFolder(10) });
+    await pg.sql`INSERT INTO wf_schedules (id, interval_ms, incarnation)
+      VALUES ('legacy-schedule', 60000, 'inc-legacy')`;
+    await pg.sql`INSERT INTO wf_schedule_ticks
+      (schedule_id, scheduled_at, fired_at, tick_number)
+      VALUES
+        ('legacy-schedule', ${new Date(1_000).toISOString()}::timestamptz,
+          ${new Date(1_001).toISOString()}::timestamptz, 0),
+        ('legacy-schedule', ${new Date(1_000).toISOString()}::timestamptz,
+          ${new Date(1_001).toISOString()}::timestamptz, 0)`;
+
+    await migrate(pg.db);
+    await migrate(pg.db);
+
+    const storage = new PgSchedulerStorage({ db: pg.db });
+    expect(await storage.countTicks({ scheduleId: "legacy-schedule" })).toBe(1);
+    expect(await storage.listTicks({ scheduleId: "legacy-schedule" })).toEqual([
+      {
+        scheduleId: "legacy-schedule",
+        incarnation: "inc-legacy",
+        tickNumber: 0,
+        scheduledAt: new Date(1_000),
+        firedAt: new Date(1_001),
+      },
+    ]);
+  });
 });
 
 const TIMER_SCAN_INDEXES = [

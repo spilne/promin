@@ -478,6 +478,23 @@ postgresDescribe("local agents across replicas", { migrate }, (pg) => {
       const scheduledAt = next.metadata?.agentScheduleAt;
       expect(typeof scheduledAt).toBe("number");
       expect(Date.parse(next.createdAt) - (scheduledAt as number)).toBeLessThan(3_000);
+
+      type History = {
+        history: Array<{ tickNumber: number; workflowId: string; status: string; kind: string }>;
+        total: number;
+      };
+      const historyResponse = await fetch(
+        `${survivor.url}/api/schedules/${scheduleId}/history?limit=500`,
+      );
+      expect(historyResponse.status).toBe(200);
+      const history = (await historyResponse.json()) as History;
+      const recoveredTicks = history.history.filter((row) => runIds.includes(row.workflowId));
+      expect(recoveredTicks).toHaveLength(2);
+      expect(recoveredTicks.map((row) => row.workflowId).sort()).toEqual([...runIds].sort());
+      expect(recoveredTicks.map((row) => row.tickNumber).sort()).toEqual([0, 1]);
+      expect(recoveredTicks.every((row) => row.status === "completed")).toBe(true);
+      expect(recoveredTicks.every((row) => row.kind === "agent")).toBe(true);
+      expect(history.total).toBeGreaterThanOrEqual(2);
       expect(
         (await fetch(`${survivor.url}/api/schedules/${scheduleId}`, { method: "DELETE" })).status,
       ).toBe(204);

@@ -8,7 +8,7 @@
 // lease fence checked inside `commitPoll`'s transaction.
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq, inArray, isNotNull, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte, sql, type SQL } from "drizzle-orm";
 import {
   newScheduleIncarnation,
   type CommitPollResult,
@@ -16,6 +16,7 @@ import {
   type LeaderLease,
   type ScheduleCommit,
   type ScheduleState,
+  type ScheduleTick,
   type SchedulerStorage,
 } from "@promin/workflow/scheduler";
 import { durableSchedules, durableScheduleTicks, leaderLeases } from "./scheduler-schema.ts";
@@ -151,12 +152,11 @@ export class PgSchedulerStorage implements SchedulerStorage {
   }): Promise<CommitPollResult> {
     const { updates, lease } = params;
     if (updates.length === 0 && !lease) return { conflicts: [] };
-    if (!lease) return { conflicts: await this.applyCommits({ db: this.db, updates }) };
-    // Fence and writes in one transaction: the share lock on the lease row
-    // holds off a takeover until the writes are committed.
+    // The state update and tick-log inserts are one transaction. With a
+    // lease, the share lock also holds off a takeover until both commit.
     const conflicts = await this.db.transaction(async (tx) => {
       const db = tx as unknown as DrizzleDb;
-      await assertPgLeaseCurrent({ db, lease });
+      if (lease) await assertPgLeaseCurrent({ db, lease });
       return updates.length === 0 ? [] : await this.applyCommits({ db, updates });
     });
     return { conflicts };
@@ -205,6 +205,31 @@ export class PgSchedulerStorage implements SchedulerStorage {
     `,
     );
     const applied = new Set(rows.map((r) => String(r.id)));
+    const ticks = updates.flatMap((update) =>
+      applied.has(update.id)
+        ? (update.ticks ?? []).map((tick) => ({
+            scheduleId: tick.scheduleId,
+            incarnation: tick.incarnation,
+            tickNumber: tick.tickNumber,
+            scheduledAt: tick.scheduledAt,
+            firedAt: tick.firedAt,
+            scheduleName: tick.scheduleName ?? null,
+            metadata: tick.metadata ?? null,
+          }))
+        : [],
+    );
+    if (ticks.length > 0) {
+      await params.db
+        .insert(durableScheduleTicks)
+        .values(ticks)
+        .onConflictDoNothing({
+          target: [
+            durableScheduleTicks.scheduleId,
+            durableScheduleTicks.incarnation,
+            durableScheduleTicks.tickNumber,
+          ],
+        });
+    }
     return updates
       .filter(
         (u) =>
@@ -212,6 +237,37 @@ export class PgSchedulerStorage implements SchedulerStorage {
           !applied.has(u.id),
       )
       .map((u) => u.id);
+  }
+
+  async listTicks(params: {
+    scheduleId: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<readonly ScheduleTick[]> {
+    const rows = await this.db
+      .select()
+      .from(durableScheduleTicks)
+      .where(eq(durableScheduleTicks.scheduleId, params.scheduleId))
+      .orderBy(desc(durableScheduleTicks.firedAt), desc(durableScheduleTicks.tickNumber))
+      .limit(params.limit ?? 100)
+      .offset(params.offset ?? 0);
+    return rows.map((row) => ({
+      scheduleId: row.scheduleId,
+      incarnation: row.incarnation,
+      tickNumber: Number(row.tickNumber),
+      scheduledAt: row.scheduledAt,
+      firedAt: row.firedAt,
+      ...(row.scheduleName !== null && { scheduleName: row.scheduleName }),
+      ...(row.metadata !== null && { metadata: row.metadata as Record<string, unknown> }),
+    }));
+  }
+
+  async countTicks(params: { scheduleId: string }): Promise<number> {
+    const [row] = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(durableScheduleTicks)
+      .where(eq(durableScheduleTicks.scheduleId, params.scheduleId));
+    return Number(row?.count ?? 0);
   }
 
   // -------------------------------------------------------------------------

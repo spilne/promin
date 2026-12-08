@@ -10,6 +10,7 @@ import {
   jsonb,
   timestamp,
   index,
+  uniqueIndex,
   bigint,
 } from "drizzle-orm/pg-core";
 
@@ -65,10 +66,17 @@ export const durableScheduleTicks = pgTable(
     scheduleId: text("schedule_id")
       .notNull()
       .references(() => durableSchedules.id, { onDelete: "cascade" }),
+    incarnation: text("incarnation").notNull(),
+    scheduleName: text("schedule_name"),
     scheduledAt: timestamp("scheduled_at", { withTimezone: true }).notNull(),
     firedAt: timestamp("fired_at", { withTimezone: true }).notNull().defaultNow(),
     catchUp: boolean("catch_up").notNull().default(false),
     tickNumber: bigint("tick_number", { mode: "number" }).notNull().default(0),
+    metadata: jsonb("metadata"),
   },
-  (t) => [index("wf_schedule_ticks_schedule_idx").on(t.scheduleId)],
+  (t) => [
+    uniqueIndex("wf_schedule_ticks_identity_idx").on(t.scheduleId, t.incarnation, t.tickNumber),
+    index("wf_schedule_ticks_schedule_idx").on(t.scheduleId),
+    index("wf_schedule_ticks_recent_idx").on(t.scheduleId, t.firedAt.desc()),
+  ],
 );
