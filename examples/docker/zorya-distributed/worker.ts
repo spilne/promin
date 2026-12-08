@@ -1,5 +1,5 @@
 import { ZoryaClient, ZoryaWorker } from "@promin/zorya-client";
-import { distributedJob } from "./workflows.ts";
+import { distributedJob, profileDataset } from "./workflows.ts";
 
 const url = process.env.ZORYA_URL ?? "http://central:4100";
 const workerId = required("WORKER_ID");
@@ -8,6 +8,7 @@ const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 4);
 const worker = ZoryaWorker.builder()
   .client(new ZoryaClient({ url, apiKey: required("ZORYA_WORKER_API_KEY") }))
   .workflow(distributedJob)
+  .workflow(profileDataset)
   .workerId(workerId)
   .concurrency(concurrency)
   .heartbeatIntervalMs(1_000)

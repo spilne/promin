@@ -69,9 +69,27 @@ curl -s http://localhost:4100/api/workflows/distributed-job/runs \
   -d '{"input":{"id":1,"delayMs":250}}'
 ```
 
+## Try the data-quality app
+
+Open <http://localhost:4300> after starting the stack. Select **Orders** or
+**Inventory**, then click **Profile dataset** or use the assistant to ask
+“What’s wrong with this dataset?” Both calls start the same `profile-dataset`
+workflow on the existing worker pool and show the resulting row count, duplicate
+count, and missing values by column.
+
+The browser calls the example app service. The service keeps the Zorya key
+server-side and sends a validated sample dataset ID to the shared command or to
+a registered agent served by the research-agent replicas. The agent uses that
+same command as a tool. It streams its reply through Zorya while the page reads
+the workflow status and report. Its scripted model handles profiling questions
+locally without a model provider or API key.
+
+This app uses fixed sample data and the stack’s local development credentials.
+Set `DATA_QUALITY_PORT` to use a different localhost port.
+
 ## Smoke and performance check
 
-The test waits for all services and all four agent registrations, invokes both
+The test verifies that the data-quality button and streamed chat produce the same report. It also waits for all services and all four agent registrations, invokes both
 remote agents concurrently, and asserts that both replicas of each service
 answered. It also runs one thread through the service, removes one registration
 per service and verifies its live sibling keeps serving, submits 64 workflow

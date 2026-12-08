@@ -1,10 +1,10 @@
+import { deepStrictEqual } from "node:assert";
+
 interface WorkerDto {
   readonly workerId: string;
   readonly status: string;
   readonly completedCount?: number;
 }
-
-export {};
 
 interface RunDto {
   readonly status: string;
@@ -152,6 +152,8 @@ await waitFor("work distributed to all workers", async () => {
   );
 });
 
+await checkDataQualityApp();
+
 agentLatencies.sort((a, b) => a - b);
 const p50 = percentile(agentLatencies, 0.5);
 const p95 = percentile(agentLatencies, 0.95);
@@ -166,6 +168,76 @@ console.log(
 console.log(`  agent latency:    p50=${p50.toFixed(1)}ms p95=${p95.toFixed(1)}ms`);
 console.log(`  workflow runs:    ${workflowRuns} in ${workflowElapsedMs.toFixed(1)}ms`);
 console.log(`  run throughput:   ${throughput.toFixed(1)} completed runs/s`);
+
+async function checkDataQualityApp(): Promise<void> {
+  const appUrl = process.env.DATA_QUALITY_URL ?? "http://data-quality:4300";
+  await waitFor("data-quality app", async () => (await fetch(appUrl)).ok);
+  const page = await (await fetch(appUrl)).text();
+  assert(page.includes("Profile dataset"), "data-quality app did not serve its profile page");
+  assert(!page.includes(apiKey), "the coordinator key reached the browser");
+  await waitFor("registered data-quality agent", async () => {
+    const { agents } = await api<{ agents: Array<{ id: string }> }>("/api/agents");
+    return agents.some(({ id }) => id === "data-quality-agent");
+  });
+
+  function post(path: string, input: object) {
+    return fetch(new URL(path, appUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  }
+
+  async function readProfile(workflowId: string): Promise<unknown> {
+    let report: unknown;
+    await waitFor(workflowId, async () => {
+      const response = await fetch(new URL(`/api/profiles/${workflowId}`, appUrl));
+      if (!response.ok) return false;
+      const run = (await response.json()) as RunDto;
+      if (run.status !== "completed") return false;
+      report = run.result;
+      return true;
+    });
+    return report;
+  }
+
+  const direct = await post("/api/profiles", { datasetId: "orders" });
+  assert(
+    direct.status === 202,
+    `profile button returned HTTP ${direct.status}: ${await direct.clone().text()}`,
+  );
+  const { workflowId } = (await direct.json()) as { workflowId: string };
+  const directReport = await readProfile(workflowId);
+  deepStrictEqual(directReport, {
+    datasetId: "orders",
+    rowCount: 6,
+    duplicateRows: 1,
+    columns: [
+      { name: "orderId", type: "string", missing: 0 },
+      { name: "region", type: "string", missing: 2 },
+      { name: "total", type: "numeric", missing: 1 },
+    ],
+  });
+
+  const chat = await post("/api/chat", {
+    datasetId: "orders",
+    question: "What’s wrong with this dataset?",
+  });
+  assert(
+    chat.ok && chat.headers.get("content-type")?.includes("text/event-stream"),
+    `chat returned HTTP ${chat.status}`,
+  );
+  const chatRunId = chat.headers.get("x-profile-run-id");
+  assert(chatRunId && chatRunId !== workflowId, "chat did not start a distinct profile run");
+  const reply = await chat.text();
+  assert(reply.includes('data: {"delta":'), "chat did not stream text deltas");
+  assert(
+    reply.includes("event: finish") && reply.includes("Profile queued."),
+    `chat did not finish: ${reply}`,
+  );
+  deepStrictEqual(await readProfile(chatRunId), directReport);
+  console.log("  data-quality app: profile button and streamed chat returned the same report");
+}
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await rawApi(path, init);

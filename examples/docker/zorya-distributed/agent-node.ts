@@ -24,6 +24,13 @@ import { createWorkflowRunner } from "@promin/workflow";
 import type { DrizzleDb } from "@spilne/perfect-postgres";
 import { LocalWorkflows, ZoryaAgents, ZoryaServer } from "@promin/zorya";
 
+import {
+  createCoordinatorFetch,
+  createDataQualityAgent,
+  createProfileTool,
+  dataQualityAgentId,
+} from "./data-quality.ts";
+
 interface Registration {
   readonly deploymentId: string;
   readonly heartbeatPath: string;
@@ -61,18 +68,25 @@ const agentRegistry = new PostgresAgentRegistry({ db });
 const memory = new PostgresMemoryStore({ db });
 const approvals = new PostgresPendingApprovalStore({ db });
 
-if (!(await agentRegistry.get({ id: agentId }))) {
+const hostsDataQuality = agentId === "research-agent";
+const registeredAgentIds = hostsDataQuality ? [agentId, dataQualityAgentId] : [agentId];
+
+for (const id of registeredAgentIds) {
+  if (await agentRegistry.get({ id })) continue;
+  const isDataQuality = id === dataQualityAgentId;
   await agentRegistry
     .register({
-      id: agentId,
+      id,
       version: "v1",
       backend: {
         type: "local",
         model: { provider: "mock", id: "echo-v1" },
         role: {
           inline: {
-            systemPrompt: `You are ${agentId}, a deterministic Docker example agent.`,
-            tools: [],
+            systemPrompt: isDataQuality
+              ? "Profile the sample dataset selected in the data-quality app."
+              : `You are ${id}, a deterministic Docker example agent.`,
+            tools: isDataQuality ? ["profileDataset"] : [],
           },
         },
       },
@@ -83,7 +97,7 @@ if (!(await agentRegistry.get({ id: agentId }))) {
       },
     })
     .catch(async (error: unknown) => {
-      if (!(await agentRegistry.get({ id: agentId }))) throw error;
+      if (!(await agentRegistry.get({ id }))) throw error;
     });
 }
 
@@ -96,6 +110,8 @@ const llm: LLMProvider = {
     };
   },
 };
+const dataQualityModel = createDataQualityAgent();
+const profileTool = createProfileTool(createCoordinatorFetch(coordinatorUrl, coordinatorApiKey));
 const agents = new ZoryaAgents({
   registry: agentRegistry,
   memory,
@@ -113,8 +129,8 @@ const agents = new ZoryaAgents({
       runner,
       memory,
       approvals,
-      llm: () => llm,
-      tools: {},
+      llm: () => (recipe.id === dataQualityAgentId ? dataQualityModel : llm),
+      tools: recipe.id === dataQualityAgentId ? { profileDataset: profileTool } : {},
     }),
 });
 const server = new ZoryaServer({
@@ -155,7 +171,7 @@ async function register(): Promise<Registration> {
     method: "POST",
     body: JSON.stringify({
       endpoint: publicUrl,
-      agents: [agentId],
+      agents: registeredAgentIds,
       auth: { kind: "bearer", token: agentApiKey },
       ttlMs: 15_000,
     }),

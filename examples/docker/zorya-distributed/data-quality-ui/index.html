@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Data quality · Zorya</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="masthead"><span class="brand">Zorya</span><span>Compose example</span></header>
+    <main>
+      <h1>Data quality</h1>
+      <div class="workspace">
+        <section aria-labelledby="report-title" class="report">
+          <div class="overview">
+            <div>
+              <label for="dataset">Sample dataset</label>
+              <select id="dataset" disabled></select>
+              <p id="description"></p>
+            </div>
+            <button id="profile" disabled>Profile dataset</button>
+          </div>
+          <div class="results">
+            <h2 id="report-title">Profile report</h2>
+            <p id="status" role="status">Loading sample datasets…</p>
+            <div id="report" hidden>
+              <dl class="metrics">
+                <div>
+                  <dt>Rows</dt>
+                  <dd id="row-count"></dd>
+                </div>
+                <div>
+                  <dt>Duplicate rows</dt>
+                  <dd id="duplicate-count"></dd>
+                </div>
+                <div>
+                  <dt>Missing values</dt>
+                  <dd id="missing-count"></dd>
+                </div>
+              </dl>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Column</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Missing</th>
+                  </tr>
+                </thead>
+                <tbody id="columns"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+        <aside aria-labelledby="chat-title">
+          <h2 id="chat-title">Dataset assistant</h2>
+          <p id="chat-intro">
+            Ask the demo agent to check the selected dataset for missing values and duplicate rows.
+          </p>
+          <div id="messages" role="log" aria-live="polite" aria-label="Conversation"></div>
+          <form id="chat">
+            <label for="question">Your question</label>
+            <textarea id="question" rows="2" maxlength="500" required>
+What’s wrong with this dataset?</textarea
+            >
+            <button id="send" disabled>Send</button>
+          </form>
+        </aside>
+      </div>
+    </main>
+  </body>
+</html>

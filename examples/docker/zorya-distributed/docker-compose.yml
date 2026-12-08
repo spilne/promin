@@ -171,6 +171,20 @@ services:
     environment:
       AGENT_UPSTREAM: agent-two-node
 
+  data-quality:
+    <<: *app
+    command: ["bun", "--conditions=@promin/source", "run", "data-quality-server.ts"]
+    depends_on:
+      central:
+        condition: service_healthy
+      agent-one:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${DATA_QUALITY_PORT:-4300}:4300"
+    environment:
+      ZORYA_URL: http://central:4100
+      ZORYA_API_KEY: ${ZORYA_API_KEY:-dev-operator-key-change-me}
+
   smoke:
     <<: *app
     profiles: ["test"]
@@ -191,9 +205,12 @@ services:
         condition: service_started
       worker-four:
         condition: service_started
+      data-quality:
+        condition: service_started
     environment:
       ZORYA_URL: http://central:4100
       ZORYA_API_KEY: ${ZORYA_API_KEY:-dev-operator-key-change-me}
+      DATA_QUALITY_URL: http://data-quality:4300
       SMOKE_WORKFLOW_RUNS: ${SMOKE_WORKFLOW_RUNS:-64}
       SMOKE_AGENT_INVOCATIONS: ${SMOKE_AGENT_INVOCATIONS:-40}
 
