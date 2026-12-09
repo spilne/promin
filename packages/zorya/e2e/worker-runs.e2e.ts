@@ -44,9 +44,15 @@ const WORKER_ENV = {
   STOP_TIMEOUT_MS: "1000",
 };
 
-const procs: Proc[] = [];
+// Workers stop before hosts, as in a real shutdown: a worker drains and
+// deregisters through its host, and these tests share one database, so a
+// worker whose host went first would stay registered as active and show as
+// online to the next test's hosts.
+const workers: Proc[] = [];
+const hosts: Proc[] = [];
 afterEach(async () => {
-  await Promise.all(procs.splice(0).map((p) => p.stop()));
+  await Promise.all(workers.splice(0).map((p) => p.stop()));
+  await Promise.all(hosts.splice(0).map((p) => p.stop()));
 }, 30_000);
 
 postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
@@ -70,7 +76,7 @@ postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
         ...(params.cluster && { CLUSTER: "1" }),
       },
     });
-    procs.push(proc);
+    hosts.push(proc);
     await proc.waitForLine(/^READY /);
     return { proc, url: `http://127.0.0.1:${params.port}` };
   }
@@ -89,7 +95,7 @@ postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
         ...(params.version !== undefined && { VERSION: params.version }),
       },
     });
-    procs.push(proc);
+    workers.push(proc);
     await proc.waitForLine(/^READY /);
     return proc;
   }
