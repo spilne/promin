@@ -275,6 +275,8 @@ export class ZoryaWorker {
   private started = false;
   private stopping = false;
   private advertised = false;
+  /** The presence refresh in flight, if any (see `stop`). */
+  private presenceRefresh: Promise<void> | undefined;
   private readyWaiters: Array<() => void> = [];
   private readonly startedAt: string;
   // Activity shown on the Workers page.
@@ -468,13 +470,25 @@ export class ZoryaWorker {
     // Withdraw before waiting for user code: no new trigger or wake-up
     // should target a worker that has begun draining. These calls start now
     // but share the same overall deadline as every other shutdown phase.
-    const drainTask = this.client.workerRegistry.drain(this.workerId).catch((error: unknown) => {
-      this.report({ phase: "stop", error });
-    });
+    //
+    // A presence refresh already sent re-registers the worker as active and
+    // re-advertises it when it lands, so with one in flight the writes that
+    // end the worker's life go after it; otherwise it would undo them. No
+    // new refresh starts once stopping, so there is at most this one.
+    const refreshing = this.presenceRefresh?.catch(() => {});
+    const afterRefresh = (write: () => Promise<void>): Promise<void> =>
+      refreshing ? refreshing.then(write) : write();
+    const drainTask = afterRefresh(() => this.client.workerRegistry.drain(this.workerId)).catch(
+      (error: unknown) => {
+        this.report({ phase: "stop", error });
+      },
+    );
     const presenceStopTask = this.presence.stop();
-    const unadvertiseTask = this.client.unadvertise(this.workerId).catch((error: unknown) => {
-      this.report({ phase: "stop", error });
-    });
+    const unadvertiseTask = afterRefresh(() => this.client.unadvertise(this.workerId)).catch(
+      (error: unknown) => {
+        this.report({ phase: "stop", error });
+      },
+    );
     this.advertised = false;
     const claimStopTask = this.claims?.stop() ?? Promise.resolve();
     const controlStopTask = this.control?.stop() ?? Promise.resolve();
@@ -500,11 +514,14 @@ export class ZoryaWorker {
       }
     }
 
-    const deregisterTask = this.client.workerRegistry
-      .deregister(this.workerId)
-      .catch((error: unknown) => {
+    // After a deferred drain lands too: a drain that arrived later would
+    // turn the retired row back into a draining one.
+    const deregister = () => this.client.workerRegistry.deregister(this.workerId);
+    const deregisterTask = (refreshing ? drainTask.then(deregister) : deregister()).catch(
+      (error: unknown) => {
         this.report({ phase: "stop", error });
-      });
+      },
+    );
     await this.waitUntil({
       promises: [
         drainTask,
@@ -543,12 +560,28 @@ export class ZoryaWorker {
   // -------------------------------------------------------------------------
 
   private async refreshPresence(): Promise<void> {
+    const refresh = this.sendPresence();
+    this.presenceRefresh = refresh;
+    try {
+      await refresh;
+    } finally {
+      if (this.presenceRefresh === refresh) this.presenceRefresh = undefined;
+    }
+  }
+
+  /**
+   * Register and advertise. A stopping worker sends neither: each would
+   * mark it active again (see `stop`).
+   */
+  private async sendPresence(): Promise<void> {
+    if (this.stopping) return;
     await this.client.workerRegistry.register({
       workerId: this.workerId,
       capabilities: this.config.capabilities ?? [],
       concurrency: this.concurrency,
       metadata: this.buildMetadata(),
     });
+    if (this.stopping) return;
     await this.client.advertise({
       workerId: this.workerId,
       workflows: this.hosted,

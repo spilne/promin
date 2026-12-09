@@ -22,6 +22,107 @@ async function flushUntil(check: () => boolean, attempts = 100): Promise<void> {
 }
 
 describe("ZoryaWorker.stop", () => {
+  it("sends drain, unadvertise and deregister before it returns when no refresh is in flight", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const registry = new InMemoryWorkerRegistry({ clock });
+    const sent: string[] = [];
+    const recording = Object.create(registry) as InMemoryWorkerRegistry;
+    recording.drain = async (id) => {
+      sent.push("drain");
+      return registry.drain(id);
+    };
+    recording.deregister = async (id) => {
+      sent.push("deregister");
+      return registry.deregister(id);
+    };
+    const client = {
+      url: "http://zorya.test",
+      storage,
+      workerRegistry: recording,
+      advertise: async () => {},
+      unadvertise: async () => {
+        sent.push("unadvertise");
+      },
+      claimWorkflowStarts: async () => [],
+    } as unknown as ZoryaClient;
+    const worker = new ZoryaWorker({
+      client,
+      workflows: [job],
+      workerId: "worker-1",
+      clock,
+      controlSocket: false,
+      pollWorkflowStarts: { intervalMs: 60_000, jitter: 0 },
+    });
+
+    worker.start();
+    await worker.ready();
+    await flush();
+    // An expired deadline: stop returns at once, and nothing it owes may be
+    // left to go out after that.
+    await worker.stop({ timeoutMs: 0 });
+
+    expect([...sent].sort()).toEqual(["deregister", "drain", "unadvertise"]);
+  });
+
+  it("stays deregistered and unadvertised when a presence refresh is in flight as it stops", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const registry = new InMemoryWorkerRegistry({ clock });
+    // The first registration answers at once; the next one (a presence
+    // refresh) is held until the test lets it land, after stop began.
+    let registrations = 0;
+    let landRefresh!: () => void;
+    const refreshHeld = new Promise<void>((resolve) => {
+      landRefresh = resolve;
+    });
+    const gated = Object.create(registry) as InMemoryWorkerRegistry;
+    gated.register = async (params) => {
+      registrations++;
+      if (registrations > 1) await refreshHeld;
+      return registry.register(params);
+    };
+    let advertised = false;
+    const client = {
+      url: "http://zorya.test",
+      storage,
+      workerRegistry: gated,
+      advertise: async () => {
+        advertised = true;
+      },
+      unadvertise: async () => {
+        advertised = false;
+      },
+      claimWorkflowStarts: async () => [],
+    } as unknown as ZoryaClient;
+    const worker = new ZoryaWorker({
+      client,
+      workflows: [job],
+      workerId: "worker-1",
+      clock,
+      controlSocket: false,
+      heartbeatIntervalMs: 1_000,
+      pollWorkflowStarts: { intervalMs: 60_000, jitter: 0 },
+    });
+
+    worker.start();
+    await worker.ready();
+    for (let i = 0; i < 1_000 && registrations < 2; i++) {
+      clock.advance(1_000);
+      await flush();
+    }
+    expect(registrations).toBe(2);
+
+    const stopped = worker.stop({ timeoutMs: 5_000 });
+    await flush();
+    landRefresh();
+    await stopped;
+
+    const [info] = await registry.list();
+    expect(info?.status).toBe("retired");
+    expect(advertised).toBe(false);
+  });
+
   it("releases a claim whose response arrives after draining starts without running it", async () => {
     const clock = FakeWallClock.create(0);
     const storage = new InMemoryWorkflowStorage({ clock });
