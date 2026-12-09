@@ -57,6 +57,8 @@ console.log(await second.text);
 
 <!-- @end -->
 
+To start an application, scaffold one and run it with the dashboard: `bun create promin my-app && cd my-app && bun install && bun run dev` (no API key needed; see [`@promin/cli`](./packages/cli/)).
+
 The workflow storage and memory store above are in memory. Use the SQLite or Postgres stores to keep turns and threads across restarts.
 
 Next:
@@ -116,6 +118,8 @@ const topRegions = await DataFrame.fromArray(sales)
 | **[@promin/zorya](./packages/zorya/)**                     | Self-hosted agent and workflow server with dashboard                                              |
 | **[@promin/zorya-client](./packages/zorya-client/)**       | Typed client for the Zorya API, remote workflow workers                                           |
 | **[@promin/ai-sdk](./packages/ai-sdk/)** | Any AI SDK model provider as an agent LLM or embedding provider |
+| **[@promin/cli](./packages/cli/)** | `promin dev` and `promin start`: host a project's agents, workflows and evals with the dashboard |
+| **[create-promin](./packages/create-promin/)** | Project scaffolder: `bun create promin my-app` |
 | **[@promin/workflow](./packages/workflow/)**               | Durable workflows, distributed workers, state machines, scheduler, SQL models                     |
 | **[@promin/postgres](./packages/postgres/)**               | Postgres workflow storage, step queue (SKIP LOCKED), durable scheduler, leader leases, registries |
 | **[@promin/sqlite](./packages/sqlite/)**                   | SQLite workflow storage, step queue, scheduler, leader leases                                     |

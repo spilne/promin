@@ -51,6 +51,29 @@ bun add @promin/duckdb           # DuckDB executor for analytical queries
 
 Promin is built on [perfect](https://github.com/spilne/perfect). For resilient async actions, streams with backpressure and concurrency primitives, use `@spilne/perfect-core` directly.
 
+## Start a project with the CLI
+
+To build agents and workflows as an application, scaffold a project and run
+it with the `promin` CLI (needs [Bun](https://bun.sh)):
+
+```bash
+bun create promin my-app        # or: npm create promin@latest my-app
+cd my-app && bun install
+bun run dev                     # promin dev
+```
+
+The project has an agent with a tool, a durable workflow, an eval suite and
+a `promin.config.ts`. `promin dev` serves them with the Zorya dashboard on
+SQLite under `.promin/`, prints the URL and what it discovered, and restarts
+on every save, so new and edited files show up at once. Without an API key
+the agent runs on an offline scripted model; set `ANTHROPIC_API_KEY` or
+`OPENAI_API_KEY` to switch it to a real one.
+
+`promin start` runs the same project as one production process, on Postgres
+when `DATABASE_URL` is set; the scaffolded `Dockerfile` and `compose.yaml`
+run it next to Postgres. See the [`@promin/cli` README](https://github.com/spilne/promin/tree/main/packages/cli)
+for the layout and config reference.
+
 ## Build an agent
 
 A `LocalAgent` pairs an agent definition (model, system prompt, tools) with a workflow runner and a memory store. `agent.thread(id)` opens a conversation, and each `send` is one durable turn over the thread's history.

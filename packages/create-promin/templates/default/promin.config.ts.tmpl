@@ -1,0 +1,28 @@
+import { defineConfig } from "@promin/cli";
+import { scriptedWeatherLlm } from "./src/llms/scripted-weather.ts";
+
+// Everything here is optional; these are the defaults made explicit where
+// they help. Secrets never go in this file: provider keys, DATABASE_URL and
+// the operator keys come from the environment (see .env.example).
+export default defineConfig({
+  name: "{{projectName}}",
+  port: Number(process.env.PORT ?? 4100),
+  dirs: {
+    agents: "src/agents",
+    tools: "src/tools",
+    skills: "src/skills",
+    workflows: "src/workflows",
+    evals: "src/evals",
+  },
+  // ANTHROPIC_API_KEY, OPENAI_API_KEY and OLLAMA_URL each enable their
+  // provider's models. This offline model answers when none is set, so
+  // `promin dev` works without network access or an API key.
+  models: [
+    {
+      provider: "scripted",
+      id: "weather-v1",
+      displayName: "Scripted weather (offline)",
+      llm: scriptedWeatherLlm(),
+    },
+  ],
+});

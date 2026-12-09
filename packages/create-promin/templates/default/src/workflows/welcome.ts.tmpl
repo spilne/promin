@@ -1,0 +1,12 @@
+import { workflow } from "@promin/workflow";
+
+// Every workflow exported under src/workflows is registered under its
+// `name`. Each step's result is stored, so a run interrupted by a restart
+// resumes after its last completed step. Trigger it from the dashboard's
+// Workflows page, or:
+//   curl -X POST localhost:4100/api/workflows/welcome/runs \
+//     -H 'content-type: application/json' -d '{"input":{"name":"Ada"}}'
+export const welcome = workflow<{ name: string }>({ name: "welcome" })
+  .step("greet", async ({ input }) => ({ greeting: `Hello, ${input.name}!` }))
+  .step("shout", async ({ prev }) => ({ ...prev, loud: prev.greeting.toUpperCase() }))
+  .build();

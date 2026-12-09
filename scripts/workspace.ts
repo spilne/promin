@@ -16,6 +16,7 @@ export interface Manifest {
   repository?: { type?: string; url: string; directory?: string };
   main?: string;
   types?: string;
+  bin?: Record<string, string>;
   exports?: Record<string, string | Record<string, string>>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;

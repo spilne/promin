@@ -1,0 +1,21 @@
+{
+  "name": "{{packageName}}",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "promin dev",
+    "start": "promin start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@promin/agent": "^{{prominVersion}}",
+    "@promin/cli": "^{{prominVersion}}",
+    "@promin/workflow": "^{{prominVersion}}",
+    "zod": "{{zodVersion}}"
+  },
+  "devDependencies": {
+    "@types/bun": "{{typesBunVersion}}",
+    "typescript": "{{typescriptVersion}}"
+  }
+}

@@ -49,6 +49,12 @@
     },
     {
       "path": "./packages/ai-sdk"
+    },
+    {
+      "path": "./packages/cli"
+    },
+    {
+      "path": "./packages/create-promin"
     }
   ]
 }

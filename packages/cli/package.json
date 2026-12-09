@@ -1,0 +1,75 @@
+{
+  "name": "@promin/cli",
+  "version": "0.1.1",
+  "description": "The promin CLI: `promin dev` and `promin start` host a project's agents, tools, skills, workflows and eval suites on Zorya.",
+  "keywords": [
+    "agents",
+    "cli",
+    "dev-server",
+    "workflow",
+    "zorya"
+  ],
+  "homepage": "https://github.com/spilne/promin/tree/main/packages/cli",
+  "bugs": {
+    "url": "https://github.com/spilne/promin/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/spilne/promin.git",
+    "directory": "packages/cli"
+  },
+  "bin": {
+    "promin": "./dist/bin/promin.js"
+  },
+  "files": [
+    "dist",
+    "package.json"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@promin/source": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "@promin/source": "./src/host.ts",
+      "import": "./dist/host.js",
+      "default": "./dist/host.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@promin/agent": "workspace:*",
+    "@promin/evals": "workspace:*",
+    "@promin/postgres": "workspace:*",
+    "@promin/sqlite": "workspace:*",
+    "@promin/workflow": "workspace:*",
+    "@promin/zorya": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "postgres": "^3.4.5",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:"
+  },
+  "nx": {
+    "targets": {
+      "typecheck": {},
+      "test": {},
+      "lint": {},
+      "format": {},
+      "format-check": {},
+      "ci": {}
+    }
+  }
+}

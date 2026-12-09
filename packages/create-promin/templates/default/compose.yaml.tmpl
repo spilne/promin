@@ -1,0 +1,40 @@
+# {{projectName}} in production shape: `promin start` against Postgres.
+#
+#   export ZORYA_API_KEY="$(openssl rand -hex 32)"
+#   export PROMIN_SECRETS_PASSPHRASE="$(openssl rand -hex 32)"
+#   docker compose up --build
+#
+# Then open http://localhost:4100 and sign in with ZORYA_API_KEY.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: promin
+      POSTGRES_PASSWORD: promin
+      POSTGRES_DB: promin
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U promin -d promin"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "4100:4100"
+    environment:
+      DATABASE_URL: postgres://promin:promin@postgres:5432/promin
+      ZORYA_API_KEY: ${ZORYA_API_KEY:?set ZORYA_API_KEY}
+      ZORYA_WORKER_API_KEY: ${ZORYA_WORKER_API_KEY:-}
+      PROMIN_SECRETS_PASSPHRASE: ${PROMIN_SECRETS_PASSPHRASE:?set PROMIN_SECRETS_PASSPHRASE}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    stop_grace_period: 30s
+
+volumes:
+  postgres-data:

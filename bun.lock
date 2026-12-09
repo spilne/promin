@@ -66,6 +66,27 @@
         "ai": "^7.1.2",
       },
     },
+    "packages/cli": {
+      "name": "@promin/cli",
+      "version": "0.1.1",
+      "bin": {
+        "promin": "./dist/bin/promin.js",
+      },
+      "dependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/evals": "workspace:*",
+        "@promin/postgres": "workspace:*",
+        "@promin/sqlite": "workspace:*",
+        "@promin/workflow": "workspace:*",
+        "@promin/zorya": "workspace:*",
+        "drizzle-orm": "0.45.2",
+        "postgres": "^3.4.5",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@types/bun": "catalog:",
+      },
+    },
     "packages/container": {
       "name": "@promin/container",
       "version": "0.1.1",
@@ -75,6 +96,17 @@
         "@spilne/perfect-core": "catalog:",
       },
       "devDependencies": {
+        "@types/bun": "catalog:",
+      },
+    },
+    "packages/create-promin": {
+      "name": "create-promin",
+      "version": "0.1.1",
+      "bin": {
+        "create-promin": "./dist/bin/create-promin.js",
+      },
+      "devDependencies": {
+        "@promin/cli": "workspace:*",
         "@types/bun": "catalog:",
       },
     },
@@ -754,6 +786,8 @@
 
     "@promin/ai-sdk": ["@promin/ai-sdk@workspace:packages/ai-sdk"],
 
+    "@promin/cli": ["@promin/cli@workspace:packages/cli"],
+
     "@promin/container": ["@promin/container@workspace:packages/container"],
 
     "@promin/data": ["@promin/data@workspace:packages/data"],
@@ -1183,6 +1217,8 @@
     "crc-32": ["crc-32@1.2.2", "", { "bin": { "crc32": "bin/crc32.njs" } }, "sha512-ROmzCKrTnOwybPcJApAA6WBWij23HVfGVNKqqrZpuyZOHqK2CwHSvpGuyt/UNNvaIjEd8X5IFGp4Mh+Ie1IHJQ=="],
 
     "crc32-stream": ["crc32-stream@6.0.0", "", { "dependencies": { "crc-32": "^1.2.0", "readable-stream": "^4.0.0" } }, "sha512-piICUB6ei4IlTv1+653yq5+KoqfBYmj9bw6LqXoOneTMDXk5nM1qt12mFW1caG3LlJXEKW1Bp0WggEmIfQB34g=="],
+
+    "create-promin": ["create-promin@workspace:packages/create-promin"],
 
     "croner": ["croner@10.0.1", "", {}, "sha512-ixNtAJndqh173VQ4KodSdJEI6nuioBWI0V1ITNKhZZsO0pEMoDxz539T4FTTbSZ/xIOSuDnzxLVRqBVSvPNE2g=="],
 

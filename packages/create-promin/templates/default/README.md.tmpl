@@ -1,0 +1,58 @@
+# {{projectName}}
+
+A [promin](https://github.com/spilne/promin) project: a weather assistant
+agent with a tool, a durable workflow and an eval suite, served by Zorya with
+its dashboard. Needs [Bun](https://bun.sh).
+
+## Develop
+
+```bash
+bun install
+bun run dev        # promin dev
+```
+
+`promin dev` prints the URL (default http://127.0.0.1:4100) and what it
+discovered. Data lives in `.promin/dev.db`. Every save under `src/` (or to
+`promin.config.ts`) restarts the host, so new and edited agents, tools,
+skills, workflows and eval suites show up within a second or two.
+
+Ask the assistant something:
+
+```bash
+curl -s localhost:4100/api/agents/assistant/invoke \
+  -H 'content-type: application/json' \
+  -d '{"task":"What is the weather in Lisbon?","namespaceId":"default","resourceId":"me"}'
+```
+
+Or chat with it on the dashboard's Agents page, and start the `welcome`
+workflow from the Workflows page.
+
+Without an API key the assistant runs on the offline scripted model in
+`src/llms/scripted-weather.ts`. Set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`
+(in `.env`, see `.env.example`) and it switches to that provider.
+
+## Layout
+
+| Path                  | What lives there                                        |
+| --------------------- | ------------------------------------------------------- |
+| `src/agents/`         | Agent recipes (`RegisterAgentInput` exports)            |
+| `src/tools/`          | One tool per file, as the default export                |
+| `src/skills/`         | Skill manifests (`*.skill.ts` or `SKILL.md`), optional  |
+| `src/workflows/`      | Durable workflows (`workflow(...).build()` exports)     |
+| `src/evals/`          | Eval suites (`EvalSuiteSeed` exports)                   |
+| `src/lib/`, `src/llms/` | Shared code and the offline scripted model            |
+| `promin.config.ts`    | Port, directories, models (`defineConfig`)              |
+
+## Production
+
+`promin start` runs the same project as one production process: Postgres when
+`DATABASE_URL` is set (SQLite under `.promin/` otherwise), and the dashboard
+and API behind `ZORYA_API_KEY`.
+
+```bash
+export ZORYA_API_KEY="$(openssl rand -hex 32)"
+export PROMIN_SECRETS_PASSPHRASE="$(openssl rand -hex 32)"
+docker compose up --build
+```
+
+`Dockerfile` builds the host image; `compose.yaml` runs it next to Postgres.

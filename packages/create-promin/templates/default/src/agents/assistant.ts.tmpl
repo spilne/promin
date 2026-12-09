@@ -1,0 +1,51 @@
+import type { RegisterAgentInput } from "@promin/agent";
+
+/**
+ * The model the assistant runs on. PROMIN_MODEL_PROVIDER picks one
+ * explicitly; otherwise a configured API key picks its provider, and with
+ * no key the scripted offline model (src/llms/scripted-weather.ts) answers.
+ */
+function assistantModel(): { provider: string; id: string } {
+  const provider =
+    process.env.PROMIN_MODEL_PROVIDER ??
+    (process.env.ANTHROPIC_API_KEY
+      ? "anthropic"
+      : process.env.OPENAI_API_KEY
+        ? "openai"
+        : "scripted");
+  switch (provider) {
+    case "anthropic":
+      return { provider, id: "claude-sonnet-4-6" };
+    case "openai":
+      return { provider, id: "gpt-4.1-mini" };
+    case "ollama":
+      return { provider, id: "qwen2.5:3b" };
+    default:
+      return { provider: "scripted", id: "weather-v1" };
+  }
+}
+
+// Every `RegisterAgentInput` exported under src/agents is registered under
+// its `id`. Edit this file while `promin dev` runs and the dashboard shows
+// the new version.
+export const assistant: RegisterAgentInput = {
+  id: "assistant",
+  backend: {
+    type: "local",
+    model: assistantModel(),
+    role: {
+      inline: {
+        systemPrompt:
+          "You are a concise weather assistant. When asked about the weather, call " +
+          "`lookupWeather` with the city and answer from its result in one sentence.",
+        // Tool names; the implementations live in src/tools.
+        tools: ["lookupWeather"],
+      },
+    },
+  },
+  metadata: {
+    description: "Answers weather questions with the lookupWeather tool.",
+    capabilities: ["chat", "tools"],
+    tags: ["starter"],
+  },
+};

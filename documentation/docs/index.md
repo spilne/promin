@@ -15,6 +15,8 @@ New here? Start with [Getting started](/docs/getting-started/), then [Concepts](
 | [`@promin/evals`](/docs/agent/evals)                            | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates |
 | [`@promin/zorya`](/docs/agent/zorya)                            | Self-hosted agent and workflow server with dashboard                                |
 | [`@promin/zorya-client`](/docs/agent/zorya)                     | Typed client for the Zorya API, remote workflow workers                             |
+| [`@promin/cli`](/docs/getting-started/#start-a-project-with-the-cli) | `promin dev` / `promin start`: host a project's agents, workflows and evals on Zorya |
+| [`create-promin`](/docs/getting-started/#start-a-project-with-the-cli) | Project scaffolder: `bun create promin my-app` |
 | [`@promin/workflow`](/docs/workflow/workflows)                  | Durable workflows, state machines, distributed workers, scheduler                   |
 | [`@promin/postgres`](/docs/integrations/postgres)               | Postgres stores: workflow storage, step queue, scheduler, leases, registries        |
 | [`@promin/sqlite`](/docs/integrations/sqlite)                   | SQLite workflow storage, step queue, scheduler, registries                          |

@@ -4,9 +4,10 @@ import { join, resolve } from "node:path";
 import { packPackages, type PackedPackage } from "./pack-packages.ts";
 import { ROOT, run } from "./workspace.ts";
 
-/** Packages that must also load under Node (the rest need Bun built-ins). */
-const nodeCompatible = (name: string): boolean =>
-  !["@promin/zorya", "@promin/sqlite"].includes(name);
+/** Packages and subpaths that need Bun built-ins; everything else must also load under Node. */
+const BUN_ONLY = new Set(["@promin/zorya", "@promin/sqlite", "@promin/cli/host"]);
+
+const nodeCompatible = (name: string): boolean => !BUN_ONLY.has(name);
 
 /**
  * Install `entry` with only its hard `@promin/*` dependencies (copies, so
@@ -79,8 +80,10 @@ const packed = await packPackages();
 try {
   const modules = join(packed.directory, "node_modules");
   await mkdir(join(modules, "@promin"), { recursive: true });
+  const packedNames = new Set(packed.packages.map((p) => p.manifest.name));
   for (const name of await readdir(join(ROOT, "node_modules"))) {
-    if (name === "@promin" || name === ".bin") continue;
+    // Workspace packages are linked to their packed copies below.
+    if (name === "@promin" || name === ".bin" || packedNames.has(name)) continue;
     await symlink(join(ROOT, "node_modules", name), join(modules, name), "dir");
   }
   const imports: string[] = [];
@@ -92,6 +95,7 @@ try {
       if (!target) throw new Error(`${manifest.name}: main/types missing`);
       await access(join(unpacked, target));
     }
+    for (const target of Object.values(manifest.bin ?? {})) await access(join(unpacked, target));
     for (const [subpath, value] of Object.entries(manifest.exports ?? {})) {
       if (subpath === "./package.json") continue;
       const targets = typeof value === "string" ? { default: value } : value;
@@ -103,7 +107,7 @@ try {
       }
       const specifier = manifest.name + (subpath === "." ? "" : subpath.slice(1));
       imports.push(`await import(${JSON.stringify(specifier)});`);
-      if (nodeCompatible(manifest.name) && subpath !== "./testing") {
+      if (nodeCompatible(manifest.name) && nodeCompatible(specifier) && subpath !== "./testing") {
         nodeImports.push(`await import(${JSON.stringify(specifier)});`);
       }
     }
@@ -119,6 +123,21 @@ try {
     for (const file of ["index.html", "app.js", "app.css"]) {
       await access(join(zorya.unpacked, "dist/public", file));
     }
+  const create = packed.packages.find((p) => p.manifest.name === "create-promin");
+  if (create) {
+    // `npm create promin` runs the scaffolder on Node, from the tarball alone.
+    await run(
+      ["node", join(create.unpacked, "dist/bin/create-promin.js"), "scaffolded", "--yes"],
+      packed.directory,
+    );
+    for (const file of [
+      "package.json",
+      "promin.config.ts",
+      ".gitignore",
+      "src/agents/assistant.ts",
+    ])
+      await access(join(packed.directory, "scaffolded", file));
+  }
   const runtimeCheck = [
     'const { workflow, createWorkflowRunner, InMemoryWorkflowStorage } = await import("@promin/workflow");',
     'const { succeed } = await import("@spilne/perfect-core");',

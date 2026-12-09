@@ -1,0 +1,27 @@
+import type { EvalSuiteSeed } from "@promin/cli";
+import { forecast } from "../lib/weather.ts";
+
+// Every eval suite exported under src/evals is registered with the
+// dashboard's Evals page, where you run it against an agent version.
+export const assistantWeather: EvalSuiteSeed = {
+  id: "assistant-weather",
+  description: "The assistant looks the weather up and answers with the forecast.",
+  dataset: {
+    kind: "inline",
+    id: "weather-questions",
+    cases: ["Lisbon", "Kyiv", "Tokyo"].map((city) => ({
+      id: city.toLowerCase(),
+      input: `What's the weather in ${city} today?`,
+      expected: forecast(city),
+    })),
+  },
+  scorers: [
+    // The agent must call `lookupWeather` to get its answer.
+    { kind: "toolTrajectory", expected: ["lookupWeather"] },
+    // The scripted model answers with the forecast word for word; a real
+    // model phrases it its own way, so a mismatch is reported, not failed.
+    { kind: "exactMatch", required: false },
+  ],
+  caseTimeoutMs: 30_000,
+  metadata: { tags: ["starter"], agentIds: ["assistant"] },
+};

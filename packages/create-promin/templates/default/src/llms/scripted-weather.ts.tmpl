@@ -1,0 +1,28 @@
+import type { LLMProvider } from "@promin/agent";
+
+/** The city a question names: its last capitalized word(s), else Lisbon. */
+function cityOf(question: string): string {
+  const words = question.match(/\b[A-Z][a-z]+(?:\s[A-Z][a-z]+)?\b/g) ?? [];
+  return words.filter((w) => !["What", "How", "Is", "The", "Tell"].includes(w)).at(-1) ?? "Lisbon";
+}
+
+/**
+ * A deterministic stand-in for a model, so the project runs offline: it
+ * calls `lookupWeather` with the city in the question, then answers with
+ * the tool result. Registered in promin.config.ts; set ANTHROPIC_API_KEY or
+ * OPENAI_API_KEY and the assistant uses a real model instead.
+ */
+export function scriptedWeatherLlm(): LLMProvider {
+  return {
+    async chat({ messages }) {
+      const last = messages.at(-1);
+      if (last?.role === "tool") return { content: last.content, finishReason: "stop" };
+      const question = messages.findLast((m) => m.role === "user")?.content ?? "";
+      return {
+        content: null,
+        finishReason: "tool_calls",
+        toolCalls: [{ id: "call-1", name: "lookupWeather", input: { city: cityOf(question) } }],
+      };
+    },
+  };
+}
