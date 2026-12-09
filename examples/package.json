@@ -4,14 +4,17 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@promin/agent": "workspace:*",
     "@promin/container": "workspace:*",
     "@promin/data": "workspace:*",
     "@promin/duckdb": "workspace:*",
+    "@promin/evals": "workspace:*",
     "@promin/postgres": "workspace:*",
     "@promin/redis": "workspace:*",
     "@promin/workflow": "workspace:*",
     "@spilne/perfect-core": "catalog:",
-    "@spilne/perfect-postgres": "catalog:"
+    "@spilne/perfect-postgres": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@types/bun": "catalog:"

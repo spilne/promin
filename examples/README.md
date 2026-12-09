@@ -4,6 +4,13 @@ Ordered from fundamentals to advanced. Each file is a real-world scenario — no
 
 Resilient async actions (retry, timeout, circuit breaker, race, cache), stream composition and concurrency primitives come from [perfect](https://github.com/spilne/perfect) (`@spilne/perfect-core`) — see its examples for those patterns.
 
+## Agents
+
+| File             | Scenario                                                                    |
+| ---------------- | --------------------------------------------------------------------------- |
+| agent-quickstart | A tool-using agent and a two-message thread (`bun run demo:agent`, OpenAI)  |
+| agent-eval       | Score an agent on a dataset with `exactMatch` and `toolTrajectory`, offline |
+
 ## 02-workflow — Durable execution
 
 | File                    | Scenario                                            |

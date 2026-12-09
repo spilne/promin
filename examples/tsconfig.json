@@ -19,6 +19,9 @@
       "path": "../packages/zorya"
     },
     {
+      "path": "../packages/evals"
+    },
+    {
       "path": "../packages/agent"
     },
     {

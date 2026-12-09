@@ -101,14 +101,20 @@ async function* pages(dir: string): AsyncGenerator<string> {
 async function main(): Promise<void> {
   const check = process.argv.includes("--check");
   const coverage = await readFile(resolve(DOCS, "index.md"), "utf8");
+  const readme = await readFile(resolve(ROOT, "README.md"), "utf8");
   const packages = await workspacePackages();
   for (const { manifest, directory } of packages) {
     if (!coverage.includes(`\`${manifest.name}\``))
       throw new Error(`${manifest.name} missing from documentation package map`);
+    if (!readme.includes(`[${manifest.name}](`))
+      throw new Error(`${manifest.name} missing from the README package table`);
     await readFile(resolve(directory, "README.md"), "utf8");
   }
   let changed = 0;
-  for await (const file of pages(DOCS)) {
+  // The root README embeds compiled examples too, so its snippets stay current.
+  const files = [resolve(ROOT, "README.md")];
+  for await (const file of pages(DOCS)) files.push(file);
+  for (const file of files) {
     const original = await readFile(file, "utf8");
     if (original.includes("<include>"))
       throw new Error(`${file}: replace legacy <include> with @embed`);

@@ -1,5 +1,6 @@
 ---
 title: Data Quality
+description: "Profile datasets, check expectations, diff two datasets and enforce data contracts."
 ---
 
 <!-- @embed packages/data/src/lib/DATA-QUALITY.md -->

@@ -7,7 +7,43 @@ export const sidebar = [
   },
   {
     text: "Getting Started",
-    link: "/docs/getting-started/",
+    collapsed: false,
+    items: [
+      {
+        text: "Quickstart",
+        link: "/docs/getting-started/",
+      },
+      {
+        text: "Concepts",
+        link: "/docs/getting-started/concepts",
+      },
+    ],
+  },
+  {
+    text: "Agents",
+    collapsed: false,
+    items: [
+      {
+        text: "Build your first agent",
+        link: "/docs/agent/quickstart",
+      },
+      {
+        text: "Agent API",
+        link: "/docs/agent/overview",
+      },
+      {
+        text: "Agent graphs",
+        link: "/docs/agent/dags",
+      },
+      {
+        text: "Agent evaluations",
+        link: "/docs/agent/evals",
+      },
+      {
+        text: "Zorya platform",
+        link: "/docs/agent/zorya",
+      },
+    ],
   },
   {
     text: "Workflow",
@@ -46,7 +82,7 @@ export const sidebar = [
         collapsed: true,
         items: [
           {
-            text: "Order processing workflow \\u2014 validate, charge, ship",
+            text: "Order processing workflow — validate, charge, ship",
             link: "/docs/workflow/examples/01-order-processing",
           },
           {
@@ -66,7 +102,7 @@ export const sidebar = [
             link: "/docs/workflow/examples/05-batch-processing",
           },
           {
-            text: "State machine \u2014 event-driven with typed per-state context",
+            text: "State machine — event-driven with typed per-state context",
             link: "/docs/workflow/examples/06-state-machine",
           },
           {
@@ -78,36 +114,10 @@ export const sidebar = [
             link: "/docs/workflow/examples/02-multi-queue-workers",
           },
           {
-            text: "Priority queue \u2014 ordering, routing and concurrency keys",
+            text: "Priority queue — ordering, routing and concurrency keys",
             link: "/docs/workflow/examples/03-priority-fairness",
           },
         ],
-      },
-    ],
-  },
-  {
-    text: "Agents",
-    collapsed: false,
-    items: [
-      {
-        text: "Build your first agent",
-        link: "/docs/agent/quickstart",
-      },
-      {
-        text: "Agent API",
-        link: "/docs/agent/overview",
-      },
-      {
-        text: "Agent graphs",
-        link: "/docs/agent/dags",
-      },
-      {
-        text: "Agent evaluations",
-        link: "/docs/agent/evals",
-      },
-      {
-        text: "Zorya platform",
-        link: "/docs/agent/zorya",
       },
     ],
   },
@@ -128,7 +138,7 @@ export const sidebar = [
         collapsed: true,
         items: [
           {
-            text: "Analyze sales data \\u2014 filter, group, aggregate, sort",
+            text: "Analyze sales data — filter, group, aggregate, sort",
             link: "/docs/data/examples/01-analytics-query",
           },
           {
@@ -136,19 +146,19 @@ export const sidebar = [
             link: "/docs/data/examples/02-data-quality",
           },
           {
-            text: "dbt-style SQL pipeline \\u2014 staging views \\u2192 fact tables with quality tests",
+            text: "dbt-style SQL pipeline — staging views → fact tables with quality tests",
             link: "/docs/data/examples/03-sql-models",
           },
           {
-            text: "Streaming ETL \u2014 process large files in constant memory",
+            text: "Streaming ETL — process large files in constant memory",
             link: "/docs/data/examples/04-streaming-etl",
           },
           {
-            text: "Advanced analytics \u2014 percentiles, resampling, forward fill",
+            text: "Advanced analytics — percentiles, resampling, forward fill",
             link: "/docs/data/examples/05-advanced-analytics",
           },
           {
-            text: "SQL queries \u2014 run raw SQL against DataFrames",
+            text: "SQL queries — run raw SQL against DataFrames",
             link: "/docs/data/examples/06-sql-queries",
           },
         ],

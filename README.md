@@ -1,72 +1,79 @@
 # Promin
 
-TypeScript toolkit for resilient async operations, durable workflows, stream processing, and analytics. Built on [perfect](https://github.com/spilne/perfect), Bun, and Postgres.
+A self-hosted TypeScript stack for durable AI agents and workflows. Agents, workflows, evals, workers and the Zorya control plane run on your own infrastructure (Postgres, SQLite or Redis), and all of it is MIT licensed. Built on [perfect](https://github.com/spilne/perfect) and Bun.
+
+Each agent turn in promin is a durable workflow run. Model calls, tool calls and approval decisions are journaled, so a turn that crashes, gets redeployed or waits days for a human continues where it stopped. Model and tool calls that already finished replay from the journal; they do not run (or bill) a second time.
 
 ## Why Promin?
 
-Production services need retry, timeout, circuit breakers, backpressure, crash recovery, and observability. Most TypeScript tools solve one of these — Promin composes them all:
+- **Journaled agent turns.** On recovery, finished model and tool calls replay from the journal. A tool call interrupted mid-flight runs again only when the tool is marked `idempotent` (it receives a stable `toolCallId` to use as an idempotency key). Otherwise the model is told the outcome is unknown.
+- **Human-in-the-loop approvals.** A `requireApproval` tool suspends the turn durably until someone approves or rejects it. The decision is recorded once, along with who made it, and the turn continues on any process.
+- **Fenced leases.** Per-thread turn gates, worker step claims and scheduler leaders all hold leases fenced by epochs or claim tokens, so a stalled process cannot overwrite the work of the one that replaced it.
+- **At-least-once scheduling.** Cron, RRULE and interval schedules start workflows and agent tasks. A tick that was missed is delivered again under its deterministic run id.
+- **Built-in workers.** The same workflow definition runs in process or on distributed workers that claim steps from a Postgres, Redis or SQLite step queue. Zorya adds remote workflow workers and remote agent nodes.
+- **Evals with promotion gates.** Datasets, scorers (exact, regex, JSON, tool trajectory, retrieval recall, budget, LLM judge), stored run history, live scoring of production traffic, and gates that keep an agent version from becoming active until its eval suite passes.
+- **Zorya control plane.** One self-hosted Bun server for agent recipes, threads, approvals, workflows, schedules, workers and evals, with a dashboard and an HTTP API.
+- **Tools, memory, MCP and retrieval.** Zod-typed tools, MCP servers, layered memory (facts, working memory, episodes), retrievers, sub-agents and agent graphs, with adapters for Anthropic, OpenAI, Gemini, Ollama and llama.cpp.
 
-- **Durable workflows** — DAG-based steps that survive crashes. Compensation (sagas), signals, sleep. Not just a job queue.
-- **DataFrame** — lazy analytics with expression builder. Array executor for small data, DuckDB for large. Not just `Array.filter().map()`.
+## Quick start: an agent
 
-All of these compose on [perfect](https://github.com/spilne/perfect) (`@spilne/perfect-core`) — the effect runtime that provides retry, timeout, circuit breakers, streams with backpressure, and concurrency primitives. A workflow step can be a perfect `Eff` with retry. A DataFrame query can run inside a durable step. One type system, one runtime.
+A `LocalAgent` with one typed tool and a conversation thread. Each `send` is one durable turn, and the thread's history is stored in the memory store. Run it with `OPENAI_API_KEY=... bun run demo:agent`.
 
-## Packages
+<!-- @embed examples/agent-quickstart.ts -->
 
-| Package                                                    | Description                                                                                       |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| **[@promin/workflow](./packages/workflow/)**               | Durable workflows, distributed workers, state machines, scheduler, SQL models                     |
-| **[@promin/agent](./packages/agent/)**                     | Durable agent turns, tools, memory, approvals, MCP and retrieval                                  |
-| **[@promin/evals](./packages/evals/)**                     | Agent datasets, scorers, live scoring and promotion gates                                         |
-| **[@promin/zorya](./packages/zorya/)**                     | Self-hosted agent and workflow API with dashboard                                                 |
-| **[@promin/data](./packages/data/)**                       | DataFrame, data quality, profiling, diff, contracts                                               |
-| **[@promin/duckdb](./packages/duckdb/)**                   | DuckDB executor for DataFrame — SQL compilation, file sources                                     |
-| **[@promin/postgres](./packages/postgres/)**               | Postgres workflow storage, step queue (SKIP LOCKED), durable scheduler, leader leases, registries |
-| **[@promin/redis](./packages/redis/)**                     | Redis workflow storage, step queue, scheduler, state machines (Cluster-safe)                      |
-| **[@promin/sqlite](./packages/sqlite/)**                   | SQLite workflow storage, step queue, scheduler, leader leases                                     |
-| **[@promin/workflow-remote](./packages/workflow-remote/)** | Workflow storage and worker RPC over HTTP                                                         |
-| **[@promin/container](./packages/container/)**             | Container step executor (Docker, K8s, local process)                                              |
+```ts
+import { InMemoryMemoryStore, LocalAgent, openai, tool } from "@promin/agent";
+import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";
+import { z } from "zod";
 
-The effect runtime, streams and concurrency primitives come from [perfect](https://github.com/spilne/perfect) (`@spilne/perfect-core`); HTTP client, Kafka transport, and stateful stream topology live there too: `@spilne/perfect-http`, `@spilne/perfect-kafka`, `@spilne/perfect-topology`.
+const apiKey = process.env.OPENAI_API_KEY;
+if (!apiKey) throw new Error("Set OPENAI_API_KEY before running bun run demo:agent");
 
-## Quick Start
+const currentTime = tool({
+  name: "currentTime",
+  description: "Get the current UTC time.",
+  parameters: z.object({}),
+  execute: async () => new Date().toISOString(),
+});
 
-For a conversational agent with a tool and stored thread history, follow the [agent quickstart](./documentation/docs/agent/quickstart.md). It runs with `bun run demo:agent` and an OpenAI API key.
+const agent = new LocalAgent({
+  agent: {
+    name: "quickstart-agent",
+    llm: openai(process.env.OPENAI_MODEL ?? "gpt-4o", { apiKey }),
+    systemPrompt: "Answer clearly. Use the currentTime tool when asked for the time.",
+    tools: { currentTime },
+  },
+  runner: createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }),
+  memory: new InMemoryMemoryStore(),
+  namespaceId: "quickstart",
+});
 
-```bash
-bun install
+const thread = await agent.thread("first-conversation", { resourceId: "demo-user" });
+const first = await thread.send({ task: "What time is it in UTC?" });
+console.log(await first.text);
+const second = await thread.send({ task: "What did I ask you in my first message?" });
+console.log(await second.text);
 ```
 
+<!-- @end -->
+
+The workflow storage and memory store above are in memory. Use the SQLite or Postgres stores to keep turns and threads across restarts.
+
+Next:
+
+- **Evaluate it.** [`examples/agent-eval.ts`](./examples/agent-eval.ts) scores an agent on a dataset with `exactMatch` and `toolTrajectory`, offline and with no API key.
+- **Run the control plane.** `bun run build:ui && ZORYA_INSECURE=1 bun run demo:server`, then open `http://localhost:4100` to browse agents, threads, traces, approvals, workflows and evals.
+- **Follow the guide.** [Getting started](https://spilne.github.io/promin/docs/getting-started/) walks through agent, evals, Zorya and workflows, and [Concepts](https://spilne.github.io/promin/docs/getting-started/concepts) maps promin's terms to common agent-framework vocabulary.
+
+## Durable workflows
+
+Agents run on `@promin/workflow`, and you can use it on its own: typed DAG steps, journaled steps, durable sleep and signals, child workflows, sagas, state machines, distributed workers and schedules.
+
 ```typescript
-import { TaggedError, tryPromise } from "@spilne/perfect-core";
-import { col, DataFrame } from "@promin/data";
 import { createWorkflowRunner, InMemoryWorkflowStorage, workflow } from "@promin/workflow";
 
-class FetchError extends TaggedError("FetchError")<{ message: string }>() {}
-class TimeoutError extends TaggedError("TimeoutError")<{ message: string }>() {}
-
-// perfect — typed async effects with retry and timeout
-const data = await tryPromise(
-  () => fetch("https://api.example.com/data").then((r) => r.json()),
-  (e) => new FetchError({ message: String(e) }),
-)
-  .retry({ times: 3, backoff: "exponential" })
-  .timeoutFail(5_000, () => new TimeoutError({ message: "slow" }))
-  .orDie()
-  .run();
-
-// DataFrame — analytics with pluggable executors
-declare const sales: { region: string; revenue: number }[];
-const topRegions = await DataFrame.fromArray(sales)
-  .filter(col("revenue").gt(1000))
-  .groupBy("region")
-  .agg({ revenue: "sum" })
-  .sort("revenue", "desc")
-  .limit(10)
-  .collect();
-
-// Durable workflow — survives crashes, waits for signals
 declare function submitCheck(input: { userId: string }): Promise<{ checkId: string }>;
+
 const kyc = workflow<{ userId: string }>({ name: "kyc" })
   .step("submit-check", ({ input }) => submitCheck(input))
   .waitForSignal<{ passed: boolean }>("result", {
@@ -77,22 +84,54 @@ const kyc = workflow<{ userId: string }>({ name: "kyc" })
   .build();
 
 const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });
-const handle = await runner.start({
-  workflow: kyc,
-  workflowId: "kyc-123",
-  input: { userId: "u1" },
-});
+const handle = await runner.start({ workflow: kyc, workflowId: "kyc-123", input: { userId: "u1" } });
+// Later, from a webhook. The run waits durably until then.
 await handle.signal({ signalName: "check-done", payload: { passed: true } });
-const status = await runner.getStatus({ workflowId: "kyc-123" });
-console.log(data, topRegions, status?.state);
+console.log(await handle.result()); // "approved"
 ```
+
+## Data
+
+`@promin/data` is a lazy DataFrame with an expression builder, profiling, diff and data-quality checks. `@promin/duckdb` runs the same plans on DuckDB. A query can run inside a durable step.
+
+```typescript
+import { col, DataFrame } from "@promin/data";
+
+declare const sales: { region: string; revenue: number }[];
+const topRegions = await DataFrame.fromArray(sales)
+  .filter(col("revenue").gt(1000))
+  .groupBy("region")
+  .agg({ revenue: "sum" })
+  .sort("revenue", "desc")
+  .limit(10)
+  .collect();
+```
+
+## Packages
+
+| Package                                                    | Description                                                                                       |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| **[@promin/agent](./packages/agent/)**                     | Durable agent turns, tools, memory, approvals, MCP, retrieval, sub-agents and tracing             |
+| **[@promin/evals](./packages/evals/)**                     | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates               |
+| **[@promin/zorya](./packages/zorya/)**                     | Self-hosted agent and workflow server with dashboard                                              |
+| **[@promin/zorya-client](./packages/zorya-client/)**       | Typed client for the Zorya API, remote workflow workers                                           |
+| **[@promin/workflow](./packages/workflow/)**               | Durable workflows, distributed workers, state machines, scheduler, SQL models                     |
+| **[@promin/postgres](./packages/postgres/)**               | Postgres workflow storage, step queue (SKIP LOCKED), durable scheduler, leader leases, registries |
+| **[@promin/sqlite](./packages/sqlite/)**                   | SQLite workflow storage, step queue, scheduler, leader leases                                     |
+| **[@promin/redis](./packages/redis/)**                     | Redis workflow storage, step queue, scheduler, state machines (Cluster-safe)                      |
+| **[@promin/workflow-remote](./packages/workflow-remote/)** | Workflow storage and worker RPC over HTTP                                                         |
+| **[@promin/container](./packages/container/)**             | Container step executor (Docker, K8s, local process)                                              |
+| **[@promin/data](./packages/data/)**                       | DataFrame, data quality, profiling, diff, contracts                                               |
+| **[@promin/duckdb](./packages/duckdb/)**                   | DuckDB executor for DataFrame: SQL compilation, file sources                                      |
+
+The effect runtime, streams and concurrency primitives come from [perfect](https://github.com/spilne/perfect) (`@spilne/perfect-core`). Its HTTP client, Kafka transport and stateful stream topology are `@spilne/perfect-http`, `@spilne/perfect-kafka` and `@spilne/perfect-topology`.
 
 ## Development
 
 ```bash
 bun install          # install dependencies
 bun run test         # every package's tests
-bun run bench        # cross-language benchmarks (vs Pandas/Polars)
+bun run bench        # cross-language DataFrame benchmarks
 bun run bench:all    # all benchmark suites
 ```
 
@@ -103,9 +142,13 @@ bun run bench:all    # all benchmark suites
 | `bun run test`                                | Every package's tests, one nx task per package in parallel (Docker for PG/Redis) |
 | `bun nx run @promin/<pkg>:test`               | One package's tests                                                              |
 | `bun run test:src <path>`                     | `bun test` on files or folders, resolving workspace packages to their sources    |
+| `bun run demo:agent`                          | The agent quickstart (needs `OPENAI_API_KEY`)                                    |
+| `bun run demo`                                | Zorya demo server and a remote worker                                            |
+| `bun run evals:ci`                            | The demo agents' eval suites against checked-in thresholds                       |
 | `bun run build:ui`                            | Build the zorya dashboard into `packages/zorya/dist/public`                      |
 | `docker build -f packages/zorya/Dockerfile .` | Zorya demo server image (dashboard included)                                     |
-| `bun run bench`                               | Cross-language benchmarks (Promin vs Pandas vs Polars)                           |
+| `bun run docs`                                | Build the documentation site, `llms.txt` and `llms-full.txt`                     |
+| `bun run bench`                               | Cross-language DataFrame benchmarks                                              |
 | `bun run bench:all`                           | All benchmarks (dataframe, workflow, cross-language)                             |
 | `bun nx run-many -t typecheck`                | Typecheck all packages                                                           |
 | `bun nx run-many -t lint`                     | Lint all packages                                                                |
@@ -124,35 +167,33 @@ condition, so tests and the UI build need no prior `build`.
   /distributed           — distributed runner + workers over a step queue
   /scheduler             — cron / RRULE / interval schedules, fenced leader leases
 
-@promin/data (no native deps)
-  DataFrame<T>           — lazy analytics with pluggable executors
+@promin/agent
+  LocalAgent, agentAction — durable agent turns on the workflow runner
+  tool(), MCP, memory     — typed tools, MCP servers, layered memory, retrieval
 
-@promin/duckdb (optional, adds DuckDB)
-  DuckDBExecutor         — compiles DataFrame plans to SQL
-  AutoExecutor           — smart routing: Array for small, DuckDB for large
+@promin/evals
+  runEval, EvalGate       — datasets, scorers, run history, promotion gates
+
+@promin/zorya, @promin/zorya-client
+  ZoryaServer            — agent gateway, workflow runs, schedules, workers, evals, dashboard
 
 @promin/postgres, @promin/redis, @promin/sqlite, @promin/workflow-remote
-  Workflow storage, step queue and scheduler backends (and HTTP transport)
+  Workflow storage, step queue, scheduler and agent store backends (and HTTP transport)
+
+@promin/data, @promin/duckdb
+  DataFrame<T>           — lazy analytics with pluggable executors (Array, DuckDB)
 ```
-
-## Technology Stack
-
-| Purpose        | Library                          |
-| -------------- | -------------------------------- |
-| Runtime        | Bun                              |
-| Language       | TypeScript                       |
-| FP/Concurrency | perfect (`@spilne/perfect-core`) |
-| Validation     | Zod                              |
-| Monorepo       | Nx                               |
-| Linting        | oxlint                           |
-| Formatting     | oxfmt                            |
-| Testing        | bun:test                         |
-| Benchmarking   | mitata                           |
 
 ## Documentation
 
-- **[Docs](https://spilne.github.io/promin/)** — full documentation (build with `bun run docs`)
-- **[Releasing](./RELEASING.md)** — prepare shared versions, validate package artifacts, publish and deploy docs
-- **[Examples](./examples/)** — real-world scenarios, ordered simple → advanced
-- **[Glossary](./documentation/docs/reference/glossary.md)** — Promin concepts mapped to Temporal, Airflow, Spark, Pandas/Polars
-- **[perfect](https://github.com/spilne/perfect)** — the effect runtime promin is built on, with its own guide and examples
+- **[Docs](https://spilne.github.io/promin/)**: full documentation (build with `bun run docs`)
+- **[llms.txt](https://spilne.github.io/promin/llms.txt)** and **[llms-full.txt](https://spilne.github.io/promin/llms-full.txt)**: the docs for coding agents; every page also has a `.md` copy next to its HTML
+- **[Concepts](./documentation/docs/getting-started/concepts.md)**: promin's terms mapped to agent-framework vocabulary
+- **[Glossary](./documentation/docs/reference/glossary.md)**: promin's workflow and data terms mapped to familiar orchestration and analytics tools
+- **[Examples](./examples/)**: real-world scenarios, ordered simple to advanced
+- **[Releasing](./RELEASING.md)**: prepare shared versions, validate package artifacts, publish and deploy docs
+- **[perfect](https://github.com/spilne/perfect)**: the effect runtime promin is built on, with its own guide and examples
+
+## License
+
+[MIT](./LICENSE)

@@ -25,4 +25,8 @@ ZORYA_INSECURE=1 bun run demo:server
 
 Open `http://localhost:4100` to explore agent recipes, threads, traces, approvals and evals in [Zorya](/docs/agent/zorya). `ZORYA_INSECURE=1` is for local development.
 
-Next, read the [agent API](/docs/agent/overview) and [eval guide](/docs/agent/evals).
+## Evaluate it
+
+[`examples/agent-eval.ts`](https://github.com/spilne/promin/blob/main/examples/agent-eval.ts) runs an agent against a small dataset and scores it with `exactMatch` and `toolTrajectory`. It uses a scripted model, so it needs no API key. [Getting started](/docs/getting-started/#evaluate-it) walks through it.
+
+Next, read the [agent API](/docs/agent/overview), the [eval guide](/docs/agent/evals) and [Concepts](/docs/getting-started/concepts).

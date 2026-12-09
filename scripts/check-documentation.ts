@@ -1,6 +1,7 @@
 import { stat, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import type { DefaultTheme } from "vitepress";
+import { markdownFile, markdownUrl, SITE_URL } from "../documentation/.vitepress/llms.ts";
 import { sidebar } from "../documentation/.vitepress/sidebar.ts";
 import { ROOT } from "./workspace.ts";
 
@@ -41,6 +42,24 @@ for await (const path of new Bun.Glob("docs/**/*.md").scan({ cwd: source })) {
 }
 for (const link of links) await outputFile(link);
 
+// Machine-readable docs: llms.txt indexes every sidebar page, llms-full.txt
+// holds each of them, and every page has a Markdown copy next to its HTML.
+const llms = await readFile(join(output, "llms.txt"), "utf8");
+const llmsFull = await readFile(join(output, "llms-full.txt"), "utf8");
+for (const link of links) {
+  const url = markdownUrl(link);
+  if (!llms.includes(`](${url}): `)) throw new Error(`llms.txt omits ${link}`);
+  if (!llmsFull.includes(`Source: ${url}\n`)) throw new Error(`llms-full.txt omits ${link}`);
+  const copy = await readFile(join(output, markdownFile(link)), "utf8");
+  if (!copy.startsWith("# ")) throw new Error(`${markdownFile(link)} does not start with a title`);
+}
+let llmsLinks = 0;
+for (const match of llms.matchAll(/\]\((https:\/\/[^)\s]+)\)/g)) {
+  if (!match[1]!.startsWith(`${SITE_URL}/`)) continue;
+  await outputFile(new URL(match[1]!).pathname.slice(base.length - 1));
+  llmsLinks++;
+}
+
 const htmlCache = new Map<string, string>();
 async function html(file: string): Promise<string> {
   let value = htmlCache.get(file);
@@ -78,5 +97,5 @@ if ([...new Bun.Glob("assets/**/*localSearchIndex*").scanSync({ cwd: output })].
   throw new Error("VitePress local search index is missing");
 }
 console.log(
-  `Verified ${pageCount} documentation pages, ${checked} local links/assets, sidebar coverage and local search`,
+  `Verified ${pageCount} documentation pages, ${checked} local links/assets, sidebar coverage, local search and llms.txt (${llmsLinks} links)`,
 );
