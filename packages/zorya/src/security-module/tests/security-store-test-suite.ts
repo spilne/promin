@@ -527,6 +527,10 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
     });
 
     it("increments and rolls denial windows atomically", async () => {
+      // A real-time store (Postgres) runs on the database clock: the window
+      // must outlive the concurrent increments on a slow worker, or it rolls
+      // over partway through and the counts restart.
+      const windowMs = 1_000;
       const fixture = await factory.createClocked();
       const { store } = fixture;
       const now = fixture.currentTimeMs();
@@ -535,7 +539,7 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
           store.incrementDenialBucket({
             key: "actor:action",
             now,
-            windowMs: 100,
+            windowMs,
             emitLimit: 3,
           }),
         ),
@@ -550,12 +554,12 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
         count: 10,
         suppressed: 7,
       });
-      expect(firstWindow.windowEndsAt - firstWindow.windowStartedAt).toBe(100);
-      await fixture.advance(110);
+      expect(firstWindow.windowEndsAt - firstWindow.windowStartedAt).toBe(windowMs);
+      await fixture.advance(windowMs + 100);
       const rolled = await store.incrementDenialBucket({
         key: "actor:action",
-        now: now + 110,
-        windowMs: 100,
+        now: now + windowMs + 100,
+        windowMs,
         emitLimit: 3,
       });
       expect(rolled.bucket).toMatchObject({ key: "actor:action", count: 1, suppressed: 0 });
