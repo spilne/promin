@@ -98,6 +98,12 @@ import { mountRuns } from "./mount/mount-runs.ts";
 import { mountSchedules } from "./mount/mount-schedules.ts";
 import { mountStatic } from "./mount/mount-static.ts";
 import { mountWorkflowBuilder } from "./mount/mount-workflow-builder.ts";
+import { mountObservability } from "./mount/mount-observability.ts";
+import {
+  createZoryaObservability,
+  isZoryaObservability,
+  type ZoryaObservability,
+} from "./observability/zorya-observability.ts";
 import { ZoryaServerBuilder } from "./server-builder.ts";
 import {
   mountExtensionRoutes,
@@ -194,6 +200,9 @@ export class ZoryaServer {
   private readonly runWatchers: RunWatcherPool;
   private readonly router: Router;
   private readonly logger: Logger;
+  /** Tracing, metrics and `/metrics` (`ZoryaServerConfig.observability`), when configured. */
+  readonly observability?: ZoryaObservability;
+  private ownsObservability = false;
   private remoteDeploymentSweeper?: RemoteDeploymentSweeper;
   private webhookRecovery?: WebhookDeliveryRecovery;
   private bunServer?: ListeningServer;
@@ -262,7 +271,24 @@ export class ZoryaServer {
       );
     }
 
-    this.logger = config.logger ?? console;
+    if (config.observability) {
+      if (isZoryaObservability(config.observability)) {
+        this.observability = config.observability;
+      } else {
+        this.observability = createZoryaObservability({ clock, ...config.observability });
+        this.ownsObservability = true;
+      }
+    }
+    const baseLogger = config.logger ?? console;
+    this.logger = this.observability?.correlateLogger(baseLogger) ?? baseLogger;
+    if (this.agents && this.observability) {
+      this.agents.configureObservability({
+        ...(this.observability.agentTraceExporter && {
+          traceExporter: this.observability.agentTraceExporter,
+        }),
+        ...(this.observability.agentMetrics && { metrics: this.observability.agentMetrics }),
+      });
+    }
     if (config.security && config.apiKeys !== undefined) {
       throw new ZoryaInsecureConfigError(
         "ZoryaServer: the security module replaces apiKeys; configure only one operator authentication path.",
@@ -705,6 +731,7 @@ export class ZoryaServer {
       });
     }
     if (this.workflowBuilder) mountWorkflowBuilder({ router, builder: this.workflowBuilder });
+    if (this.observability) mountObservability({ router, observability: this.observability });
     mountExtensionRoutes(router, config.extensionRoutes ?? []);
     if (config.uiDir) mountStatic({ router, uiDir: config.uiDir });
     router.assertSecurityCoverage();
@@ -720,6 +747,12 @@ export class ZoryaServer {
    * through this; embedders and tests call it directly.
    */
   async handle(req: Request): Promise<Response> {
+    const observability = this.observability;
+    if (!observability) return this.handleRequest(req);
+    return observability.traceRequest({ request: req, handle: () => this.handleRequest(req) });
+  }
+
+  private async handleRequest(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     if (this.stopping && !isProbePath(path)) return jsonError(503, "shutting_down");
 
@@ -816,6 +849,7 @@ export class ZoryaServer {
 
     await this.inFlight.waitForIdle(this.shutdownTimeoutMs);
     await this.lifecycle.stop();
+    if (this.ownsObservability) this.observability?.shutdown();
 
     try {
       await srv?.stop(true);

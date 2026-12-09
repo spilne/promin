@@ -6,6 +6,7 @@
 //   - /api/*                    operator keys (`apiKeys`), except the public
 //                               routes below
 //   - GET /api/health, /api/ready  public (liveness / readiness probes)
+//   - GET /metrics              operator keys (Prometheus exposition, when enabled)
 //   - /api/signal-tokens/:id/describe, /complete
 //                               public; the route checks the token bearer
 //   - /ws/worker, /rpc/worker, /api/advertisements, /api/worker-protocol/*
@@ -114,8 +115,12 @@ export function isProbePath(path: string): boolean {
   return path === "/api/health" || path === "/api/ready";
 }
 
-/** A non-public operator API path, excluding endpoints on the worker plane. */
+/**
+ * A non-public operator API path, excluding endpoints on the worker plane.
+ * `/metrics` (the Prometheus exposition) is on the operator plane too.
+ */
 export function isOperatorApiPath(params: { method: string; path: string }): boolean {
+  if (params.path === "/metrics") return true;
   return params.path.startsWith("/api/") && !isPublicRoute(params) && !isWorkerPath(params.path);
 }
 

@@ -74,6 +74,8 @@ export type TurnSpan =
       readonly startedAt: number;
       readonly durationMs: number;
       readonly usage?: TurnTraceUsage;
+      /** The provider's finish reason (`stop`, `tool_calls`, `length`, `error`). */
+      readonly finishReason?: string;
     }
   | {
       /**

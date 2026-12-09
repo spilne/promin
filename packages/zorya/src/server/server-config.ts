@@ -24,6 +24,10 @@ import type { ZoryaWorkflows } from "./services/workflows/index.ts";
 import type { RunRetentionConfig } from "./services/workflows/run-retention.ts";
 import type { ZoryaSecurity } from "./security/index.ts";
 import type {
+  ZoryaObservability,
+  ZoryaObservabilityOptions,
+} from "./observability/zorya-observability.ts";
+import type {
   ZoryaChannel,
   ZoryaLlmPolicy,
   ZoryaRetrieverExtension,
@@ -188,6 +192,13 @@ export interface ZoryaServerConfig extends AuthConfig {
   sampleInput?: (workflowName: string) => unknown;
   /** Custom logger. Default: console. */
   logger?: Logger;
+  /**
+   * OpenTelemetry tracing and metrics, and the Prometheus `/metrics`
+   * endpoint (see `createZoryaObservability`). Pass options, or a built
+   * `ZoryaObservability` when its `workflowTracer` must reach a runner
+   * built before the server. Default: off.
+   */
+  observability?: ZoryaObservability | ZoryaObservabilityOptions;
   /** Static-asset directory (compiled UI). */
   uiDir?: string;
   /** SSE poll interval in ms. Default 1000. */

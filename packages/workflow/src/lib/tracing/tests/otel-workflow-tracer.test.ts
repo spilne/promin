@@ -101,12 +101,12 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
     expect(root!.status).toEqual({ code: api.SpanStatusCode.ERROR, message: "TestError" });
     const ship = steps.find((s) => s.name === "workflow.step ship")!;
     expect(ship.status.code).toBe(api.SpanStatusCode.ERROR);
-    expect(ship.attributes["workflow.step.error.tag"]).toBe("TestError");
+    expect(ship.attributes["promin.workflow.step.error.tag"]).toBe("TestError");
     expect(steps.find((s) => s.name === "workflow.step charge")!.status.code).toBe(
       api.SpanStatusCode.UNSET,
     );
-    expect(root!.attributes["workflow.outcome"]).toBe("failed");
-    expect(compensation!.attributes["workflow.compensation.compensated"]).toBe(1);
+    expect(root!.attributes["promin.workflow.outcome"]).toBe("failed");
+    expect(compensation!.attributes["promin.workflow.compensation.compensated"]).toBe(1);
   });
 
   it("negative control: a successful run has no error status and no compensation span", async () => {
@@ -121,7 +121,7 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
       api.SpanStatusCode.UNSET,
     ]);
     expect(h.spans().filter((s) => s.name.startsWith("workflow.compensation"))).toEqual([]);
-    expect(h.named("workflow.run")[0]!.attributes["workflow.outcome"]).toBe("completed");
+    expect(h.named("workflow.run")[0]!.attributes["promin.workflow.outcome"]).toBe("completed");
   });
 
   it("span timestamps are the engine's: a step that takes 250ms is a 250ms span inside the run's", async () => {
@@ -140,7 +140,7 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
     expect(ms(root!.endTime) - ms(root!.startTime)).toBe(250);
     expect(ms(step!.startTime)).toBe(T0_MS);
     expect(ms(step!.endTime)).toBe(T0_MS + 250);
-    expect(step!.attributes["workflow.duration_ms"]).toBe(250);
+    expect(step!.attributes["promin.workflow.duration_ms"]).toBe(250);
   });
 
   it("a retried step is one span per attempt, the failed one in ERROR and marked retried", async () => {
@@ -159,15 +159,17 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
       .named("workflow.step")
       .sort(
         (a, b) =>
-          Number(a.attributes["workflow.step.attempt"]) -
-          Number(b.attributes["workflow.step.attempt"]),
+          Number(a.attributes["promin.workflow.step.attempt"]) -
+          Number(b.attributes["promin.workflow.step.attempt"]),
       );
-    expect(attempts.map((s) => [s.attributes["workflow.step.attempt"], s.status.code])).toEqual([
+    expect(
+      attempts.map((s) => [s.attributes["promin.workflow.step.attempt"], s.status.code]),
+    ).toEqual([
       [1, api.SpanStatusCode.ERROR],
       [2, api.SpanStatusCode.UNSET],
     ]);
-    expect(attempts[0]!.attributes["workflow.step.will_retry"]).toBe(true);
-    expect(attempts[1]!.attributes["workflow.step.will_retry"]).toBe(false);
+    expect(attempts[0]!.attributes["promin.workflow.step.will_retry"]).toBe(true);
+    expect(attempts[1]!.attributes["promin.workflow.step.will_retry"]).toBe(false);
   });
 
   it("a child workflow's root is a child of the parent's, in the same trace", async () => {
@@ -187,7 +189,7 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
     const childRoot = h.named("workflow.run child")[0]!;
     expect(parentOf(childRoot)).toBe(idOf(parentRoot));
     expect(childRoot.spanContext().traceId).toBe(parentRoot.spanContext().traceId);
-    expect(childRoot.attributes["workflow.parent.id"]).toBeDefined();
+    expect(childRoot.attributes["promin.workflow.parent.id"]).toBeDefined();
   });
 
   it("negative control: two unrelated runs are separate traces", async () => {
@@ -217,7 +219,7 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
       traceparent: REMOTE_TRACEPARENT,
     });
     expect(h.named("workflow.run")[0]!.events.map((e) => e.name)).toContain("workflow.wait.start");
-    expect(h.named("workflow.run")[0]!.attributes["workflow.outcome"]).toBe("suspended");
+    expect(h.named("workflow.run")[0]!.attributes["promin.workflow.outcome"]).toBe("suspended");
 
     h.clock.advance(5_000);
     await h.storage.deliverSignal({ workflowId: "w1", signalName: "go", payload: "ok" });
@@ -231,7 +233,7 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
       expect(parentOf(root)).toBe(REMOTE_SPAN_ID);
     }
     const [wait] = h.named("workflow.wait");
-    expect(wait!.attributes["workflow.wait.kind"]).toBe("signal");
+    expect(wait!.attributes["promin.workflow.wait.kind"]).toBe("signal");
     expect(ms(wait!.endTime) - ms(wait!.startTime)).toBe(5_000);
     expect(parentOf(wait!)).toBe(idOf(roots[1]!));
   });
@@ -270,7 +272,7 @@ describe("OpenTelemetry workflow tracer — span tree", () => {
     const [root] = h.named("workflow.run");
     expect(root!.events.map((e) => e.name)).toContain("workflow.step.throttled");
     const [span] = h.named("workflow.step.throttle");
-    expect(span!.attributes["workflow.step.group"]).toBe("openai");
+    expect(span!.attributes["promin.workflow.step.group"]).toBe("openai");
     expect(ms(span!.endTime) - ms(span!.startTime)).toBe(4_000);
     expect(parentOf(span!)).toBe(idOf(root!));
   });
@@ -339,8 +341,8 @@ describe("OpenTelemetry workflow tracer — what reaches a span", () => {
     expect(dump).not.toContain("customer-4242");
     expect(dump).not.toContain("tenant-acme");
     const [root] = h.named("workflow.run");
-    expect(root!.attributes["workflow.id"]).toMatch(/^[0-9a-f]{16}$/);
-    expect(root!.attributes["workflow.namespace"]).toMatch(/^[0-9a-f]{16}$/);
+    expect(root!.attributes["promin.workflow.id"]).toMatch(/^[0-9a-f]{16}$/);
+    expect(root!.attributes["promin.workflow.namespace"]).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it("negative control: includeIdentifiers exports the raw ids, and still no content", async () => {
@@ -353,8 +355,8 @@ describe("OpenTelemetry workflow tracer — what reaches a span", () => {
     });
 
     const [root] = h.named("workflow.run");
-    expect(root!.attributes["workflow.id"]).toBe("customer-4242");
-    expect(root!.attributes["workflow.namespace"]).toBe("tenant-acme");
+    expect(root!.attributes["promin.workflow.id"]).toBe("customer-4242");
+    expect(root!.attributes["promin.workflow.namespace"]).toBe("tenant-acme");
     expect(JSON.stringify(h.spans().map((s) => s.attributes))).not.toContain("SECRET");
   });
 
@@ -362,7 +364,7 @@ describe("OpenTelemetry workflow tracer — what reaches a span", () => {
     const idUnder = async (salt: string | undefined) => {
       const h = harness(salt !== undefined ? { identifierSalt: salt } : {});
       await h.runner.runSafe({ workflow: leaky(), workflowId: "w1", input });
-      return h.named("workflow.run")[0]!.attributes["workflow.id"];
+      return h.named("workflow.run")[0]!.attributes["promin.workflow.id"];
     };
     const a1 = await idUnder("a");
     expect(await idUnder("a")).toBe(a1);
@@ -372,12 +374,12 @@ describe("OpenTelemetry workflow tracer — what reaches a span", () => {
 
   it("filterAttribute can drop an attribute", async () => {
     const h = harness({
-      filterAttribute: (key, value) => (key === "workflow.name" ? undefined : value),
+      filterAttribute: (key, value) => (key === "promin.workflow.name" ? undefined : value),
     });
     await h.runner.runSafe({ workflow: leaky(), workflowId: "w1", input });
 
-    expect(h.named("workflow.run")[0]!.attributes["workflow.name"]).toBeUndefined();
-    expect(h.named("workflow.run")[0]!.attributes["workflow.outcome"]).toBe("failed");
+    expect(h.named("workflow.run")[0]!.attributes["promin.workflow.name"]).toBeUndefined();
+    expect(h.named("workflow.run")[0]!.attributes["promin.workflow.outcome"]).toBe("failed");
   });
 });
 
@@ -490,7 +492,7 @@ describe("OpenTelemetry workflow tracer — traceparent across the queue", () =>
     expect(task!.spanContext().traceId).toBe(step!.spanContext().traceId);
     expect(task!.kind).toBe(api.SpanKind.CONSUMER);
     // Worker and runner ids are hashed like the rest.
-    expect(task!.attributes["workflow.worker.id"]).toMatch(/^[0-9a-f]{16}$/);
+    expect(task!.attributes["promin.workflow.worker.id"]).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it("negative control: with injectTraceparent off the worker's span starts its own trace", async () => {

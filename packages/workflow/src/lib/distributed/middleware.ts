@@ -126,10 +126,20 @@ export function loggingMiddleware(
 /**
  * Metrics middleware — records step execution metrics via a callback.
  *
+ * For OpenTelemetry (and Prometheus through an OpenTelemetry exporter or
+ * Zorya's `/metrics`), pass `createOpenTelemetryWorkflowMetrics` from
+ * `@promin/workflow/otel` as the worker's `tracer` instead: it records
+ * worker task durations without a middleware.
+ *
  * @example
  * ```ts
+ * const stepSeconds = meter.createHistogram("my.step.duration", { unit: "s" });
  * createWorker({
- *   middleware: [metricsMiddleware({ record: (m) => prometheus.observe(m) })]
+ *   middleware: [
+ *     metricsMiddleware({
+ *       record: (m) => stepSeconds.record(m.durationMs / 1000, { step: m.stepName, status: m.status }),
+ *     }),
+ *   ],
  * })
  * ```
  */

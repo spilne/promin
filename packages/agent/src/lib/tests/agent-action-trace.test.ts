@@ -97,6 +97,7 @@ describe("agentAction — turn trace", () => {
         step: 0,
         startedAt: 1_000_000,
         durationMs: 100,
+        finishReason: "tool_calls",
         usage: { inputTokens: 10, outputTokens: 5 },
       },
       {
@@ -122,6 +123,7 @@ describe("agentAction — turn trace", () => {
         step: 1,
         startedAt: 1_005_140,
         durationMs: 100,
+        finishReason: "stop",
         usage: { inputTokens: 20, outputTokens: 2 },
       },
     ]);

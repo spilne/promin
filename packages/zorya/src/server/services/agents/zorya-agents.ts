@@ -10,6 +10,8 @@
 import type {
   Agent,
   AgentBudgets,
+  AgentMetrics,
+  AgentTraceExporter,
   AgentInstanceRegistry,
   AgentRegistry,
   AgentToolCatalog,
@@ -241,6 +243,10 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
   private scanHandle?: ScanLoopHandle<ScanLoopTick>;
   private cluster?: ZoryaCluster;
   private scanLeadership?: ScanLeadership;
+  private observability?: {
+    readonly traceExporter?: AgentTraceExporter;
+    readonly metrics?: AgentMetrics;
+  };
 
   constructor(config: ZoryaAgentsConfig) {
     this.registry = config.registry;
@@ -250,6 +256,10 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
     this.resolve = async (recipe, scope) => {
       let agent = await resolve(recipe, scope);
       if (agent instanceof LocalAgent && budgets) agent = agent.withBudgets(budgets);
+      const observability = this.observability;
+      if (agent instanceof LocalAgent && observability) {
+        agent = agent.withObservability(observability);
+      }
       const knowledgeSecurity = this.knowledgeSecurity;
       if (agent instanceof LocalAgent && knowledgeSecurity && scope?.namespaceId) {
         const namespaceId = scope.namespaceId;
@@ -359,6 +369,18 @@ export class ZoryaAgents implements AgentScheduleDispatcher {
     if (this.streaming?.persist === undefined) {
       this.streaming = { ...this.streaming, persist: true };
     }
+  }
+
+  /**
+   * Installed by a ZoryaServer with `observability`: every `LocalAgent`
+   * `resolve` returns gets this trace exporter and metrics sink where its
+   * own config has none (`LocalAgent.withObservability`).
+   */
+  configureObservability(params: {
+    readonly traceExporter?: AgentTraceExporter;
+    readonly metrics?: AgentMetrics;
+  }): void {
+    this.observability = params;
   }
 
   async start(): Promise<void> {

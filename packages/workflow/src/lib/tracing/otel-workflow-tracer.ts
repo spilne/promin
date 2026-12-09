@@ -96,7 +96,7 @@ export interface OpenTelemetryWorkflowTracerOptions {
   /** A span operation threw; it never reaches the run. Default: `console.error`. */
   readonly onError?: (event: WorkflowTracerErrorEvent) => void;
   /**
-   * Export raw ids (`workflow.id`, `workflow.namespace`, ...). By default they
+   * Export raw ids (`promin.workflow.id`, `promin.workflow.namespace`, ...). By default they
    * are replaced by a stable SHA-256 prefix so spans still group without
    * naming anyone.
    */
@@ -195,10 +195,10 @@ export function createOpenTelemetryWorkflowTracer(
     namespace?: string;
     run?: number;
   }): Record<string, OtelAttributeValue | undefined> => ({
-    "workflow.id": id(e.workflowId),
-    "workflow.name": e.workflowName,
-    "workflow.namespace": e.namespace !== undefined ? id(e.namespace) : undefined,
-    "workflow.run": e.run,
+    "promin.workflow.id": id(e.workflowId),
+    "promin.workflow.name": e.workflowName,
+    "promin.workflow.namespace": e.namespace !== undefined ? id(e.namespace) : undefined,
+    "promin.workflow.run": e.run,
   });
 
   const extract = (traceparent: string | undefined): unknown => {
@@ -221,8 +221,8 @@ export function createOpenTelemetryWorkflowTracer(
   const stepKey = (stepName: string, attempt: number): string => `${stepName}\0${attempt}`;
 
   const stepAttrs = (e: WorkflowTraceStepAttemptStart): Record<string, OtelAttributeValue> => ({
-    "workflow.step.name": e.stepName,
-    "workflow.step.attempt": e.attempt,
+    "promin.workflow.step.name": e.stepName,
+    "promin.workflow.step.attempt": e.attempt,
   });
 
   const result: WorkflowTracer = {
@@ -258,11 +258,11 @@ export function createOpenTelemetryWorkflowTracer(
         parent,
         attributes: attrs({
           ...identity(e),
-          "workflow.version": e.version,
-          "workflow.parent.id":
+          "promin.workflow.version": e.version,
+          "promin.workflow.parent.id":
             e.parentWorkflowId !== undefined ? id(e.parentWorkflowId) : undefined,
-          "workflow.resumed": e.resumed,
-          "workflow.executor.id": e.executorId !== undefined ? id(e.executorId) : undefined,
+          "promin.workflow.resumed": e.resumed,
+          "promin.workflow.executor.id": e.executorId !== undefined ? id(e.executorId) : undefined,
         }),
       });
       runs.set(e.workflowId, { ...entry, steps: new Map() });
@@ -271,7 +271,7 @@ export function createOpenTelemetryWorkflowTracer(
         pendingLocks.delete(e.workflowId);
         entry.span.addEvent?.(
           "workflow.lock.acquired",
-          attrs({ "workflow.lock.fenced": lock.fenced }),
+          attrs({ "promin.workflow.lock.fenced": lock.fenced }),
           lock.at,
         );
       }
@@ -285,10 +285,10 @@ export function createOpenTelemetryWorkflowTracer(
       setAttrs(
         run.span,
         attrs({
-          "workflow.outcome": e.outcome,
-          "workflow.duration_ms": e.durationMs,
-          "workflow.failure.tag": e.failure?.tag,
-          "workflow.failure.step": e.failure?.stepName,
+          "promin.workflow.outcome": e.outcome,
+          "promin.workflow.duration_ms": e.durationMs,
+          "promin.workflow.failure.tag": e.failure?.tag,
+          "promin.workflow.failure.step": e.failure?.stepName,
         }),
       );
       if (e.outcome === "failed") fail(run.span, e.failure?.tag);
@@ -326,11 +326,11 @@ export function createOpenTelemetryWorkflowTracer(
       setAttrs(
         entry.span,
         attrs({
-          "workflow.step.outcome": e.outcome,
-          "workflow.step.will_retry": e.willRetry,
-          "workflow.step.error.tag": e.error?.tag,
-          "workflow.duration_ms": e.durationMs,
-          "workflow.executor.id": e.executorId !== undefined ? id(e.executorId) : undefined,
+          "promin.workflow.step.outcome": e.outcome,
+          "promin.workflow.step.will_retry": e.willRetry,
+          "promin.workflow.step.error.tag": e.error?.tag,
+          "promin.workflow.duration_ms": e.durationMs,
+          "promin.workflow.executor.id": e.executorId !== undefined ? id(e.executorId) : undefined,
         }),
       );
       if (e.outcome === "failed") fail(entry.span, e.error?.tag);
@@ -342,7 +342,7 @@ export function createOpenTelemetryWorkflowTracer(
         .get(e.workflowId)
         ?.span.addEvent?.(
           "workflow.wait.start",
-          attrs({ "workflow.step.name": e.stepName, "workflow.wait.kind": e.kind }),
+          attrs({ "promin.workflow.step.name": e.stepName, "promin.workflow.wait.kind": e.kind }),
           e.at,
         );
     },
@@ -356,9 +356,9 @@ export function createOpenTelemetryWorkflowTracer(
         parent: run.context,
         attributes: attrs({
           ...identity(e),
-          "workflow.step.name": e.stepName,
-          "workflow.wait.kind": e.kind,
-          "workflow.wait.waited_ms": e.waitedMs,
+          "promin.workflow.step.name": e.stepName,
+          "promin.workflow.wait.kind": e.kind,
+          "promin.workflow.wait.waited_ms": e.waitedMs,
         }),
       });
       span.end(e.endedAt);
@@ -368,9 +368,9 @@ export function createOpenTelemetryWorkflowTracer(
       runs.get(e.workflowId)?.span.addEvent?.(
         "workflow.step.throttled",
         attrs({
-          "workflow.step.name": e.stepName,
-          "workflow.step.group": e.groupName,
-          "workflow.step.throttle.reason": e.reason,
+          "promin.workflow.step.name": e.stepName,
+          "promin.workflow.step.group": e.groupName,
+          "promin.workflow.step.throttle.reason": e.reason,
         }),
         e.at,
       );
@@ -385,10 +385,10 @@ export function createOpenTelemetryWorkflowTracer(
         parent: run.context,
         attributes: attrs({
           ...identity(e),
-          "workflow.step.name": e.stepName,
-          "workflow.step.group": e.groupName,
-          "workflow.step.attempt": e.attempt,
-          "workflow.wait.waited_ms": e.waitedMs,
+          "promin.workflow.step.name": e.stepName,
+          "promin.workflow.step.group": e.groupName,
+          "promin.workflow.step.attempt": e.attempt,
+          "promin.workflow.wait.waited_ms": e.waitedMs,
         }),
       });
       span.end(e.endedAt);
@@ -407,7 +407,7 @@ export function createOpenTelemetryWorkflowTracer(
         .get(e.workflowId)
         ?.span.addEvent?.(
           "workflow.lock.lost",
-          attrs({ "workflow.lock.error.tag": e.error.tag }),
+          attrs({ "promin.workflow.lock.error.tag": e.error.tag }),
           e.at,
         );
     },
@@ -422,8 +422,8 @@ export function createOpenTelemetryWorkflowTracer(
         parent: run.context,
         attributes: attrs({
           ...identity(e),
-          "workflow.compensation.cancelled": e.cancelled,
-          "workflow.compensation.resumed": e.resumed,
+          "promin.workflow.compensation.cancelled": e.cancelled,
+          "promin.workflow.compensation.resumed": e.resumed,
         }),
       });
     },
@@ -437,11 +437,11 @@ export function createOpenTelemetryWorkflowTracer(
         parent: (run.compensation ?? run).context,
         attributes: attrs({
           ...identity(e),
-          "workflow.step.name": e.stepName,
-          "workflow.compensation.attempt": e.attempt,
-          "workflow.step.outcome": e.outcome,
-          "workflow.step.error.tag": e.error?.tag,
-          "workflow.duration_ms": e.durationMs,
+          "promin.workflow.step.name": e.stepName,
+          "promin.workflow.compensation.attempt": e.attempt,
+          "promin.workflow.step.outcome": e.outcome,
+          "promin.workflow.step.error.tag": e.error?.tag,
+          "promin.workflow.duration_ms": e.durationMs,
         }),
       });
       if (e.outcome === "failed") fail(span, e.error?.tag);
@@ -456,9 +456,9 @@ export function createOpenTelemetryWorkflowTracer(
       setAttrs(
         compensation.span,
         attrs({
-          "workflow.compensation.compensated": e.compensated,
-          "workflow.compensation.failed": e.failed,
-          "workflow.duration_ms": e.durationMs,
+          "promin.workflow.compensation.compensated": e.compensated,
+          "promin.workflow.compensation.failed": e.failed,
+          "promin.workflow.duration_ms": e.durationMs,
         }),
       );
       if (e.failed > 0) fail(compensation.span, "CompensationFailed");
@@ -471,9 +471,9 @@ export function createOpenTelemetryWorkflowTracer(
         startTime: e.at,
         parent: undefined,
         attributes: attrs({
-          "workflow.id": id(e.workflowId),
-          "workflow.name": e.workflowName,
-          "workflow.version": e.version,
+          "promin.workflow.id": id(e.workflowId),
+          "promin.workflow.name": e.workflowName,
+          "promin.workflow.version": e.version,
         }),
       });
       span.end(e.at);
@@ -485,12 +485,12 @@ export function createOpenTelemetryWorkflowTracer(
         startTime: e.startedAt,
         parent: undefined,
         attributes: attrs({
-          "workflow.retention.dry_run": e.dryRun,
-          "workflow.retention.deleted_runs": e.deletedRuns,
-          "workflow.retention.deleted_step_tasks": e.deletedStepTasks,
-          "workflow.retention.kept_runs": e.keptRuns,
-          "workflow.retention.complete": e.complete,
-          "workflow.duration_ms": e.durationMs,
+          "promin.workflow.retention.dry_run": e.dryRun,
+          "promin.workflow.retention.deleted_runs": e.deletedRuns,
+          "promin.workflow.retention.deleted_step_tasks": e.deletedStepTasks,
+          "promin.workflow.retention.kept_runs": e.keptRuns,
+          "promin.workflow.retention.complete": e.complete,
+          "promin.workflow.duration_ms": e.durationMs,
         }),
       });
       span.end(e.endedAt);
@@ -523,9 +523,9 @@ export function createOpenTelemetryWorkflowTracer(
       setAttrs(
         entry.span,
         attrs({
-          "workflow.step.outcome": e.outcome,
-          "workflow.step.error.tag": e.error?.tag,
-          "workflow.duration_ms": e.durationMs,
+          "promin.workflow.step.outcome": e.outcome,
+          "promin.workflow.step.error.tag": e.error?.tag,
+          "promin.workflow.duration_ms": e.durationMs,
         }),
       );
       if (e.outcome === "failed") fail(entry.span, e.error?.tag);
@@ -535,12 +535,12 @@ export function createOpenTelemetryWorkflowTracer(
 
   function workerAttrs(e: WorkflowTraceWorkerTask): Attributes {
     return attrs({
-      "workflow.id": id(e.workflowId),
-      "workflow.run": e.run,
-      "workflow.step.name": e.stepName,
-      "workflow.step.attempt": e.attempt,
-      "workflow.worker.id": id(e.workerId),
-      "workflow.task.id": id(e.taskId),
+      "promin.workflow.id": id(e.workflowId),
+      "promin.workflow.run": e.run,
+      "promin.workflow.step.name": e.stepName,
+      "promin.workflow.step.attempt": e.attempt,
+      "promin.workflow.worker.id": id(e.workerId),
+      "promin.workflow.task.id": id(e.taskId),
     });
   }
 

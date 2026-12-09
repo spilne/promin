@@ -33,6 +33,7 @@ For running it in production, see [DEPLOYMENT.md](https://github.com/spilne/prom
 - [Architecture](#architecture)
 - [Auth planes and keys](#auth-planes-and-keys)
 - [Configuration reference](#configuration-reference)
+- [Observability](#observability)
 - [HTTP API overview](#http-api-overview)
 - [Writing and running a worker](#writing-and-running-a-worker)
 - [Source layout](#source-layout)
@@ -378,7 +379,8 @@ const server = ZoryaServer.builder()
 | `shutdownTimeoutMs`   | 10000                   | How long `stop()` waits for in-flight requests.                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `startRetry`          | 500 ms doubling to 30 s | Backoff for a service whose `start()` failed.                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `clock`               | `SystemWallClock`       | Time source for the server's own timers. Tests pass a `FakeWallClock`.                                                                                                                                                                                                                                                                                                                                                                                       |
-| `logger`              | `console`               | `{ log, warn, error }`.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `logger`              | `console`               | `{ log, warn, error }`. `createJsonLogger()` writes JSON lines with trace, span and request ids.                                                                                                                                                                                                                                                                                                                                                             |
+| `observability`       | off                     | OpenTelemetry tracing and metrics for requests, agents and workflows, and Prometheus `/metrics`: options or a built `createZoryaObservability(...)`. See [Observability](#observability).                                                                                                                                                                                                                                                                    |
 
 `server.listen(options: ListenOptions)`:
 
@@ -404,7 +406,7 @@ maintenance cadence, `cluster`, `clock`, `onError`). See
 
 ### SQLite stack
 
-`createSqliteZoryaStack({ path, secretsPassphrase?, clock? })` from
+`createSqliteZoryaStack({ path, secretsPassphrase?, clock?, tracer? })` from
 `@promin/zorya/sqlite` (needs `@promin/sqlite`) opens one Bun SQLite
 database (WAL, foreign keys on; `":memory:"` for an ephemeral one) and
 returns every store a single-process Zorya uses on it: workflow `storage`
@@ -435,6 +437,71 @@ moves agent state to Postgres with `ZORYA_PG_URL`).
 | `ZORYA_MCP_SERVERS_FILE`                                                                             | unset                                               | JSON file with the MCP server allowlist (`parseMcpServersConfig`). Unset: recipes can attach no allowlisted server. |
 | `ZORYA_MCP_RECIPE_HTTP`                                                                              | unset                                               | `1` lets recipes name their own http MCP endpoints (no credentials, always approval).                               |
 | `ANTHROPIC_API_KEY`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_CONSOLIDATOR_MODEL`, `ZORYA_CONSOLIDATOR` | unset                                               | LLM backends for the demo agents. Without them the agents fall back to Ollama or an echo model.                     |
+
+## Observability
+
+One setting turns on OpenTelemetry tracing and metrics for the server, its
+agents and its workflows, and optionally a Prometheus endpoint:
+
+```ts
+const server = ZoryaServer.builder()
+  .workflows(workflows)
+  .agents(agents)
+  .apiKeys([process.env.ZORYA_API_KEY!])
+  .observability({ tracing: true, metrics: { prometheus: true } })
+  .build();
+```
+
+Zorya uses only `@opentelemetry/api`: spans and metrics go to the SDK the
+host registered globally, and the SDK owns the OTLP endpoint, headers,
+sampling and resource (the standard `OTEL_*` variables such as
+`OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_ENDPOINT`). Without a registered
+SDK the API is a no-op; the Prometheus registry works without one.
+[`examples/otel-host.ts`](https://github.com/spilne/promin/blob/main/packages/zorya/examples/otel-host.ts) registers the SDK with the
+OTLP/HTTP exporters, so traces reach any OTLP backend: an OpenTelemetry
+Collector, Grafana Tempo, Jaeger, or LLM observability tools with an OTLP
+endpoint (for example Langfuse at `https://<host>/api/public/otel` with a
+Basic auth header in `OTEL_EXPORTER_OTLP_HEADERS`, or Phoenix at
+`http://<host>:6006`).
+
+What it wires:
+
+| Piece                      | What                                                                                                                                                                                                                |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Request spans              | A `SERVER` span per request, named `{method} {route}`, joined to the caller's trace through the global propagator (W3C `traceparent`), with `http.*` attributes and `promin.request.id`.                            |
+| Request ids                | A well-formed incoming `x-request-id` (else a fresh UUID) is echoed on the response, set on the span and used as the `requestId` of a 500.                                                                          |
+| Agent traces               | Every `LocalAgent` `ZoryaAgents` resolves gets a GenAI trace exporter (`invoke_agent` / `chat` / `execute_tool` spans, see the `@promin/agent` README) unless its config has its own.                               |
+| Metrics                    | `http.server.request.duration`, the agents' `gen_ai.client.token.usage`, `gen_ai.client.operation.duration`, `llm.*` and `tool.*` metrics, and workflow metrics (`promin.workflow.*`) on the global meter provider. |
+| `GET /metrics`             | With `metrics: { prometheus: true }`: the same metrics in Prometheus text format, on the operator plane (`usage:read`; scrape with `Authorization: Bearer <operator key>`).                                         |
+| Workflow spans and metrics | `workflowTracer`: pass it as the runner's `tracer` (the runner is built before the server), e.g. `createSqliteZoryaStack({ tracer })`.                                                                              |
+| Log correlation            | Log lines written inside a request carry `trace_id`, `span_id` and `request_id` (appended to `console`-style loggers; fields of `createJsonLogger()` lines). Needs an async context manager in the host SDK.        |
+
+To share `workflowTracer` with the runner, build the observability first and
+pass it to both:
+
+```ts
+import { createZoryaObservability } from "@promin/zorya";
+import { createSqliteZoryaStack } from "@promin/zorya/sqlite";
+
+const observability = createZoryaObservability({
+  tracing: true,
+  metrics: { prometheus: true },
+  stepQueue, // optional: step-queue depth and wait gauges
+});
+const stack = createSqliteZoryaStack({ path, tracer: observability.workflowTracer });
+// ... ZoryaServer.builder().observability(observability)
+```
+
+Captured by default: ids (thread and resource ids hashed unless
+`includeIdentifiers`), timings, token counts, cost, finish reasons, tool
+names, routes and status codes. Never by default: prompts, responses, tool
+arguments and results. `captureContent: true` (or
+`OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true`) records them on
+agent spans as `gen_ai.input.messages`, `gen_ai.output.messages`,
+`gen_ai.system_instructions`, `gen_ai.tool.call.arguments` and
+`gen_ai.tool.call.result`; pass `{ redact, maxLength, maxMessagesLength }`
+to mask and size-limit them. Results of tools that read the secrets vault
+are never recorded. `OTEL_SDK_DISABLED=true` turns tracing and metrics off.
 
 ## HTTP API overview
 

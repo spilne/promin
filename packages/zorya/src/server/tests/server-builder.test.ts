@@ -94,6 +94,7 @@ describe("ZoryaServer.builder()", () => {
       workers: stub<WorkersProvider>("workers"),
       sampleInput: (name) => ({ name }),
       logger: quietLogger,
+      observability: { metrics: { prometheus: true } },
       uiDir: "/srv/ui",
       sseIntervalMs: 250,
       signalTokenMaxTtlMs: 60_000,
@@ -134,6 +135,7 @@ describe("ZoryaServer.builder()", () => {
       .workers(expected.workers)
       .sampleInput(expected.sampleInput)
       .logger(expected.logger)
+      .observability(expected.observability)
       .uiDir(expected.uiDir)
       .sseIntervalMs(expected.sseIntervalMs)
       .signalTokenMaxTtlMs(expected.signalTokenMaxTtlMs)

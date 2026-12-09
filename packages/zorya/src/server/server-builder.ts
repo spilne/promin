@@ -26,6 +26,10 @@ import type { ZoryaSkills } from "./services/skills/index.ts";
 import type { ZoryaWorkflowBuilder } from "./services/workflow-builder/index.ts";
 import type { RunRetentionConfig, ZoryaWorkflows } from "./services/workflows/index.ts";
 import type { ZoryaSecurity } from "./security/index.ts";
+import type {
+  ZoryaObservability,
+  ZoryaObservabilityOptions,
+} from "./observability/zorya-observability.ts";
 import {
   validateChannel,
   type ZoryaChannel,
@@ -202,6 +206,16 @@ export class ZoryaServerBuilder {
   /** Server and service diagnostics. Default: `console`. */
   logger(logger: Logger): this {
     return this.set({ logger });
+  }
+
+  /**
+   * OpenTelemetry tracing, metrics and the Prometheus `/metrics` endpoint:
+   * `.observability({ tracing: true, metrics: { prometheus: true } })`.
+   * Pass a built `createZoryaObservability(...)` to share its
+   * `workflowTracer` with the runner.
+   */
+  observability(observability: ZoryaObservability | ZoryaObservabilityOptions): this {
+    return this.set({ observability });
   }
 
   /** Serve the compiled dashboard UI from this directory. */

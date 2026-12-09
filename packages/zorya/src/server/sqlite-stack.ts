@@ -11,6 +11,7 @@ import {
   createWorkflowRunner,
   type WallClock,
   type WorkflowRunner,
+  type WorkflowTracer,
 } from "@promin/workflow";
 import {
   type SqliteDatabase,
@@ -59,6 +60,8 @@ export interface SqliteZoryaStackConfig {
   readonly secretsPassphrase?: string;
   /** Time source for every store and the runner. Default: `SystemWallClock`. */
   readonly clock?: WallClock;
+  /** The runner's tracer, typically `createZoryaObservability(...).workflowTracer`. */
+  readonly tracer?: WorkflowTracer;
 }
 
 /** What `createSqliteZoryaStack` returns. Every store shares `db`. */
@@ -152,7 +155,11 @@ export function createSqliteZoryaStack(config: SqliteZoryaStackConfig): SqliteZo
   return {
     db,
     storage,
-    runner: createWorkflowRunner({ storage, clock }),
+    runner: createWorkflowRunner({
+      storage,
+      clock,
+      ...(config.tracer !== undefined && { tracer: config.tracer }),
+    }),
     schedulerStorage: SqliteSchedulerStorage.make({ db: sqlite, clock }),
     workflowStarts: SqliteWorkflowStartQueue.make({ db: sqlite, clock }),
     advertisements: SqliteWorkflowAdvertisementRegistry.make({ db: sqlite, clock }),

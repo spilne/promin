@@ -3,6 +3,27 @@
 export { ZoryaServer } from "./server/server.ts";
 export { ZoryaServerBuilder } from "./server/server-builder.ts";
 export {
+  PROMETHEUS_METRICS_PATH,
+  REQUEST_ID_CONTEXT_KEY,
+  TRACE_AWARE_LOGGER,
+  ZORYA_INSTRUMENTATION_SCOPE,
+  activeRequestId,
+  activeTraceIds,
+  createJsonLogger,
+  createZoryaObservability,
+  isZoryaObservability,
+  type ZoryaMetricsOptions,
+  type ZoryaObservability,
+  type ZoryaObservabilityOptions,
+} from "./server/observability/zorya-observability.ts";
+export {
+  PROMETHEUS_CONTENT_TYPE,
+  PrometheusRegistry,
+  prometheusMetricName,
+  type PrometheusRegistryOptions,
+} from "./server/observability/prometheus-registry.ts";
+export { REQUEST_ID_HEADER } from "./server/observability/request-context.ts";
+export {
   CoreChannelRuntime,
   InMemoryChannelStateStore,
   channelCorrelationId,

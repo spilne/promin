@@ -20,6 +20,7 @@ import {
   type SecurityResourceKind,
   type SecurityResourceRef,
 } from "./security/security.ts";
+import { requestIdOf, setMatchedRoute } from "./observability/request-context.ts";
 
 export type Handler = (
   req: Request,
@@ -322,6 +323,7 @@ export class Router {
         if (decoded === undefined) return badRequest("bad_path", "Malformed URL encoding");
         params[r.keys[i]!] = decoded;
       }
+      setMatchedRoute({ request: req, route: r.pattern });
       if (r.access === undefined) return await (r.handler as Handler)(req, params);
       const access = await resolveRouteAccess({
         access: r.access,
@@ -590,7 +592,8 @@ function emptyRouteParams(): Record<string, string> {
 
 /**
  * Map a thrown value to a response: `HttpError` keeps its status and code;
- * anything else is logged under a fresh request id and answered with a
+ * anything else is logged under the request id (the `x-request-id` one
+ * when observability assigned it, else a fresh one) and answered with a
  * bare JSON 500.
  */
 export function errorResponse(params: {
@@ -607,7 +610,7 @@ export function errorResponse(params: {
       ...(err.issues !== undefined && { issues: err.issues }),
     });
   }
-  const requestId = crypto.randomUUID();
+  const requestId = (req && requestIdOf(req)) ?? crypto.randomUUID();
   let where = "";
   if (req) {
     let path = req.url;

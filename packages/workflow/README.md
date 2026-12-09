@@ -195,6 +195,43 @@ the next attempt's start); a run resumed without a `traceparent` starts a new
 trace; a failed run always opens a `workflow.compensation` span, empty when no
 step had a `compensate`.
 
+Span attributes are under `promin.workflow.*` (`promin.workflow.id`,
+`promin.workflow.name`, `promin.workflow.step.name`, `promin.workflow.outcome`, ...).
+
+### Metrics
+
+`createOpenTelemetryWorkflowMetrics({ meter })` (also in `@promin/workflow/otel`)
+is a tracer that records metrics on an OpenTelemetry meter from the same
+lifecycle events. `composeWorkflowTracers` gives one runner both:
+
+```ts
+import { composeWorkflowTracers } from "@promin/workflow";
+import {
+  createOpenTelemetryWorkflowMetrics,
+  createOpenTelemetryWorkflowTracer,
+} from "@promin/workflow/otel";
+
+const tracer = composeWorkflowTracers([
+  createOpenTelemetryWorkflowTracer({ tracer: api.trace.getTracer("my-app"), api }),
+  createOpenTelemetryWorkflowMetrics({
+    meter: api.metrics.getMeter("my-app"),
+    stepQueue, // optional: queue depth and wait gauges
+  }),
+]);
+```
+
+| Metric                                                                    | Kind           | Attributes                                                                     |
+| ------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------ |
+| `promin.workflow.runs.started` / `.completed` / `.failed`                 | counters       | `promin.workflow.name` (+ `error.type` on failed)                              |
+| `promin.workflow.run.duration`                                            | histogram, `s` | `promin.workflow.name`, `promin.workflow.outcome`                              |
+| `promin.workflow.step.duration`                                           | histogram, `s` | `promin.workflow.name`, `promin.workflow.step.name`, `promin.workflow.outcome` |
+| `promin.workflow.step.retries`                                            | counter        | `promin.workflow.name`, `promin.workflow.step.name`                            |
+| `promin.workflow.worker.task.duration`                                    | histogram, `s` | `promin.workflow.step.name`, `promin.workflow.outcome`                         |
+| `promin.workflow.queue.pending` / `.running` / `.wait` (with `stepQueue`) | gauges         | over `queueWindowMs` (default 15 minutes)                                      |
+
+A resume does not count as a started run. `includeNamespace: true` adds
+`promin.workflow.namespace` (off by default: one series per tenant).
+
 ## Entry points
 
 | Import                         | What                                                                                                                                                                                                                                                        |
@@ -205,7 +242,7 @@ step had a `compensate`.
 | `@promin/workflow/discovery`   | `WorkflowScanner`, `ScheduleScanner`, `applyDiscoveredSchedules` (needs a Node-compatible runtime)                                                                                                                                                          |
 | `@promin/workflow/sql-models`  | `compileSqlProject`: dbt-style SQL model DAGs                                                                                                                                                                                                               |
 | `@promin/workflow/storage-kit` | helpers for storage backend authors                                                                                                                                                                                                                         |
-| `@promin/workflow/otel`        | `createOpenTelemetryWorkflowTracer`: spans for runs, step attempts, waits, compensation and queue workers (structural types, no OpenTelemetry dependency)                                                                                                   |
+| `@promin/workflow/otel`        | `createOpenTelemetryWorkflowTracer` (spans for runs, step attempts, waits, compensation and queue workers) and `createOpenTelemetryWorkflowMetrics`; structural types, no OpenTelemetry dependency                                                          |
 | `@promin/workflow/testing`     | conformance suites (`storageTestSuite`, `stepQueueTestSuite`, `zombieWorkerTestSuite`, …) for `bun:test`                                                                                                                                                    |
 | `@promin/workflow/dev`         | non-determinism instrumentation for journaled bodies                                                                                                                                                                                                        |
 

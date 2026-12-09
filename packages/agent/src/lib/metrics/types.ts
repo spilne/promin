@@ -7,7 +7,7 @@
 // observability:
 //
 //   1. Server / multi-pod: scrape Prometheus. Wants real counters +
-//      histograms + labels. Buy with `PrometheusAgentMetrics` adapter.
+//      histograms + labels: `createOpenTelemetryAgentMetrics` over a meter.
 //   2. Hosted SaaS: pipe to OpenTelemetry / Datadog / Honeycomb. Wants
 //      the same shape, different sink.
 //   3. Embedded / edge: no metrics, no allocations, no overhead. Wants

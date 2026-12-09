@@ -15,9 +15,24 @@
 //   llm.calls                 counter, labeled { provider, model, finish_reason }
 //   llm.latency.ms            histogram, labeled { provider, model }
 //   llm.cost.usd              counter, labeled { provider, model }
+//
+// Plus the GenAI semantic-convention client metrics (names from
+// `observability/gen-ai-conventions.ts`):
+//   gen_ai.client.operation.duration  histogram (s), { gen_ai.operation.name,
+//                                     gen_ai.provider.name, gen_ai.request.model }
+//   gen_ai.client.token.usage         histogram ({token}), the same plus
+//                                     gen_ai.token.type (input / output)
 // ---------------------------------------------------------------------------
 
 import type { LLMResponse, LLMUsage } from "../llm-provider.ts";
+import {
+  GEN_AI_ATTRIBUTES,
+  GEN_AI_METRICS,
+  GEN_AI_OPERATIONS,
+  GEN_AI_TOKEN_TYPES,
+  genAiInputTokens,
+  genAiProviderName,
+} from "../observability/gen-ai-conventions.ts";
 import { computeCallCostUsd, type AgentMetrics, type ModelCostRegistry } from "./types.ts";
 
 export interface RecordChatArgs {
@@ -44,7 +59,27 @@ export function recordChat(args: RecordChatArgs): void {
     .inc(1, { ...labels, finish_reason: args.response.finishReason ?? "unknown" });
   args.metrics.histogram("llm.latency.ms").observe(args.durationMs, labels);
 
+  // The GenAI semantic-convention client metrics, next to promin's own.
+  const genAi = {
+    [GEN_AI_ATTRIBUTES.operationName]: GEN_AI_OPERATIONS.chat,
+    [GEN_AI_ATTRIBUTES.providerName]: genAiProviderName(args.provider),
+    [GEN_AI_ATTRIBUTES.requestModel]: args.model,
+    ...(args.response.finishReason === "error" && { [GEN_AI_ATTRIBUTES.errorType]: "error" }),
+  };
+  args.metrics
+    .histogram(GEN_AI_METRICS.operationDuration.name)
+    .observe(args.durationMs / 1000, genAi);
+
   if (args.response.usage) {
+    const tokenUsage = args.metrics.histogram(GEN_AI_METRICS.tokenUsage.name);
+    tokenUsage.observe(genAiInputTokens(args.response.usage), {
+      ...genAi,
+      [GEN_AI_ATTRIBUTES.tokenType]: GEN_AI_TOKEN_TYPES.input,
+    });
+    tokenUsage.observe(args.response.usage.outputTokens, {
+      ...genAi,
+      [GEN_AI_ATTRIBUTES.tokenType]: GEN_AI_TOKEN_TYPES.output,
+    });
     recordTokens(args.metrics, args.response.usage, labels);
 
     if (args.costs) {

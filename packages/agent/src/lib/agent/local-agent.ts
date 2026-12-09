@@ -83,6 +83,8 @@ import {
 import { childToolCallId } from "../delegation/child-wiring.ts";
 import type { DelegableAgent, PreparedTurn } from "../delegation/types.ts";
 import type { ToolRegistry } from "../tool-registry.ts";
+import type { AgentMetrics } from "../metrics/types.ts";
+import type { AgentTraceExporter } from "../trace-export.ts";
 import type { Message, ToolCall } from "../message.ts";
 import { MessageContentSchema, type MessageContent } from "../content-part.ts";
 import { contentEquals, contentText } from "../content-text.ts";
@@ -523,6 +525,29 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   /** This agent with thread and namespace budgets (see `LocalAgentConfig.budgets`). */
   withBudgets(budgets: AgentBudgets): LocalAgent<TOutput> {
     return new LocalAgent<TOutput>({ ...this.config, budgets });
+  }
+
+  /**
+   * This agent with a host-wide trace exporter and metrics sink. Each fills
+   * in only where the agent's own `agent` config has none, so an agent that
+   * wires its own telemetry keeps it.
+   */
+  withObservability(params: {
+    readonly traceExporter?: AgentTraceExporter;
+    readonly metrics?: AgentMetrics;
+  }): LocalAgent<TOutput> {
+    const agent = this.config.agent;
+    const traceExporter = agent.traceExporter ?? params.traceExporter;
+    const metrics = agent.metrics ?? params.metrics;
+    if (traceExporter === agent.traceExporter && metrics === agent.metrics) return this;
+    return new LocalAgent<TOutput>({
+      ...this.config,
+      agent: {
+        ...agent,
+        ...(traceExporter && { traceExporter }),
+        ...(metrics && { metrics }),
+      },
+    });
   }
 
   /** Attach a fresh, per-search authorization callback to every knowledge binding. */

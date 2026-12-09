@@ -509,7 +509,8 @@ export type { ParseMarkdownSkillParams } from "./skills/parse-markdown-skill.ts"
 
 // Metrics — pluggable telemetry sink (Counter / Histogram). Default
 // no-op so instrumentation has zero cost when unconfigured. Hosts wire
-// Prometheus / OTel adapters; tests use InMemoryAgentMetrics.
+// `createOpenTelemetryAgentMetrics` (any OTel meter, Prometheus through it);
+// tests use InMemoryAgentMetrics.
 export {
   NoopAgentMetrics,
   InMemoryAgentMetrics,
@@ -1139,11 +1140,46 @@ export {
 } from "./trace-export.ts";
 export type {
   AgentTraceContext,
+  AgentTraceExport,
   AgentTraceExporter,
   OpenTelemetryAgentTraceOptions,
   OpenTelemetrySpanLike,
+  OpenTelemetrySpanOptionsLike,
   OpenTelemetryTracerLike,
 } from "./trace-export.ts";
+// Observability: GenAI semantic conventions, opt-in content capture, OTel metrics.
+export {
+  GEN_AI_ATTRIBUTES,
+  GEN_AI_DURATION_BUCKETS_S,
+  GEN_AI_METRICS,
+  GEN_AI_OPERATIONS,
+  GEN_AI_SEMCONV_VERSION,
+  GEN_AI_SPAN_NAMES,
+  GEN_AI_TOKEN_TYPES,
+  GEN_AI_TOKEN_USAGE_BUCKETS,
+  GEN_AI_TOOL_TYPE_FUNCTION,
+  PROMIN_AGENT_ATTRIBUTES,
+  PROMIN_AGENT_METRICS,
+  PROMIN_AGENT_SPAN_NAMES,
+  genAiInputTokens,
+  genAiProviderName,
+  type MetricSpec,
+} from "./observability/gen-ai-conventions.ts";
+export {
+  ContentRecorder,
+  DEFAULT_CONTENT_MAX_LENGTH,
+  DEFAULT_CONTENT_MAX_MESSAGES_LENGTH,
+  SECRET_TOOL_RESULT_PLACEHOLDER,
+  type AgentContentCaptureOptions,
+  type CapturedContentKind,
+  type TurnContent,
+  type TurnLlmCallContent,
+  type TurnToolCallContent,
+} from "./observability/content-capture.ts";
+export {
+  createOpenTelemetryAgentMetrics,
+  type OpenTelemetryAgentMetricsOptions,
+} from "./observability/otel-agent-metrics.ts";
 export type {
   TurnSpan,
   TurnTrace,

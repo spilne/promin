@@ -216,6 +216,12 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    */
   readonly requiredSecrets?: ReadonlyArray<string>;
   /**
+   * True when the tool declares any `secrets` refs (required or optional),
+   * so it reads values from the secrets vault. Set by the scoped/elevated
+   * factories. Captured trace content never records such a tool's results.
+   */
+  readonly usesSecrets?: boolean;
+  /**
    * True when the tool declares a `memory` config (and so receives a
    * scope-bound `ctx.memory`). Set by the scoped/elevated factories.
    */
@@ -446,6 +452,10 @@ export function createScopedTool<TInput, TOutput>(
     ...rest,
     kind: "scoped",
     ...(requiredSecrets.length > 0 && { requiredSecrets }),
+    ...(secretsConfig !== undefined &&
+      Object.keys(secretsConfig.refs).length > 0 && {
+        usesSecrets: true,
+      }),
     ...(memoryConfig !== undefined && { usesMemory: true }),
     execute: async (input: TInput, ctx?: ToolExecuteContext): Promise<TOutput> => {
       const scoped = await scopedContextFrom(ctx, config.name, secretsConfig, memoryConfig);
@@ -484,6 +494,10 @@ export function createElevatedTool<TInput, TOutput>(
     kind: "elevated",
     ...(requires !== undefined && { requires }),
     ...(requiredSecrets.length > 0 && { requiredSecrets }),
+    ...(secretsConfig !== undefined &&
+      Object.keys(secretsConfig.refs).length > 0 && {
+        usesSecrets: true,
+      }),
     ...(memoryConfig !== undefined && { usesMemory: true }),
     execute: async (input: TInput, ctx?: ToolExecuteContext): Promise<TOutput> => {
       const scoped = await scopedContextFrom(ctx, config.name, secretsConfig, memoryConfig);

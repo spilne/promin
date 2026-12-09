@@ -294,6 +294,7 @@ export {
   type WorkflowTraceWorkerTask,
   type WorkflowTraceWorkerTaskEnd,
 } from "./lib/durable/workflow-tracer.ts";
+export { composeWorkflowTracers } from "./lib/durable/compose-workflow-tracers.ts";
 
 // Retention
 export {

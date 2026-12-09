@@ -38,6 +38,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 - [Evals](#evals)
 - [Terminal UI](#terminal-ui)
 - [Turn events](#turn-events)
+- [Observability](#observability)
 
 ---
 
@@ -1024,43 +1025,6 @@ See `packages/agent/src/examples/console-chat.ts` for a complete REPL example.
 
 ## Turn events
 
-### Export traces
-
-Every completed `agentAction` turn records a timed `TurnTrace` with think,
-tool, approval and compaction spans. Pass a `traceExporter` in the agent config
-to export it once as a journaled, best-effort activity. A crash during export
-may retry it, so deduplicate by `workflowId`. Export failures do not fail the
-turn; use `onError` to observe them.
-
-`createOpenTelemetryAgentTraceExporter` accepts a tracer from
-`@opentelemetry/api` without making that package a required dependency:
-
-```ts
-import { ROOT_CONTEXT, propagation, trace } from "@opentelemetry/api";
-import { createOpenTelemetryAgentTraceExporter } from "@promin/agent";
-
-const traceExporter = createOpenTelemetryAgentTraceExporter({
-  tracer: trace.getTracer("my-agent"),
-  // Optional: join the caller's request trace (config `traceparent` is on `context`).
-  parentContext: (context) =>
-    propagation.extract(ROOT_CONTEXT, { traceparent: context.traceparent }),
-  timeoutMs: 5000, // default; a slow export is reported to onError and the turn moves on
-  onError: (error) => console.error("Agent trace export failed", error),
-});
-// Pass traceExporter in LocalAgent's `agent` config or to agentAction.
-```
-
-Only identifiers, times, counts and tool names are exported. Prompts,
-answers, tool inputs and results are excluded. `agent.resource_id` and
-`agent.thread_id` are exported as a stable SHA-256 prefix (add `identifierSalt`
-to make it deployment-specific); set `includeIdentifiers: true` to export them
-raw. `filterAttribute` runs afterwards and can redact anything else. Failed
-tool spans get status ERROR. Set `traceparent` in the agent config to make
-`parentContext` see the caller's W3C trace context; it needs a registered
-propagator (or build the Context yourself). `agent.thread_id` groups turns of one conversation and
-`agent.workflow_id` identifies a turn for deduplication. Configure an
-OpenTelemetry span exporter in your host to send the spans to your collector.
-
 Pass a `SessionEventBus` as `bus` to `agentAction` (`LocalAgent` wires one per run and turns its events into `fullStream`):
 
 ```ts
@@ -1072,5 +1036,127 @@ const turn = agentAction({ name: "my-agent", llm, bus });
 ```
 
 Event types: `turn.start`, `turn.end`, `turn.aborted`, `turn.failed`, `llm.call`, `llm.retry`, `token.delta`, `tool.start`, `tool.progress`, `tool.end`, `compact`, `approval.requested`, `approval.decision`, `stall.detected`, `step_limit.hit`, `budget.exceeded`.
+
+---
+
+## Observability
+
+Agents emit OpenTelemetry traces and metrics through `@opentelemetry/api`
+only, as structural types: `@promin/agent` has no OpenTelemetry dependency.
+The host registers an SDK and an exporter, so spans and metrics reach any
+OTLP backend (an OpenTelemetry Collector, Grafana Tempo, Jaeger, Datadog, or
+LLM observability tools that accept OTLP, such as Langfuse or Phoenix). On
+Zorya, one `observability` setting wires all of this (see the Zorya README).
+
+### Traces (GenAI semantic conventions)
+
+Every completed turn records a timed `TurnTrace`. Pass a `traceExporter` in
+the agent config to export it once as a journaled, best-effort activity: a
+crash during export may retry it (deduplicate by `workflowId`), and export
+failures never fail the turn (`onError` observes them, `timeoutMs` bounds a
+hung exporter, default 5000 ms).
+
+`createOpenTelemetryAgentTraceExporter` names spans and attributes after the
+OpenTelemetry GenAI semantic conventions:
+
+```text
+invoke_agent {agent}          the turn       (gen_ai.operation.name = invoke_agent)
+├─ chat {model}               each LLM call  (chat, SpanKind CLIENT)
+├─ execute_tool {tool}        each tool call (execute_tool, ERROR status when it failed)
+├─ promin.approval {tool}     each approval wait
+└─ promin.compaction          a compaction without an LLM call (a summarizing one is a chat span)
+```
+
+Children carry the journaled start time and duration, so a resumed or
+replayed turn reports its original timings.
+
+| Attribute                                                                                                                                                          | On           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------ |
+| `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`                                                                                            | turn, chat   |
+| `gen_ai.agent.name`, `gen_ai.agent.id` (recipe id), `gen_ai.conversation.id` (thread)                                                                              | turn         |
+| `gen_ai.usage.input_tokens` (cached included), `gen_ai.usage.output_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`    | turn, chat   |
+| `gen_ai.response.finish_reasons`                                                                                                                                   | chat         |
+| `gen_ai.tool.name`, `gen_ai.tool.type`, `gen_ai.tool.call.id`, `error.type`                                                                                        | execute_tool |
+| `promin.workflow.id`, `promin.namespace.id`, `promin.resource.id`, `promin.cost.usd`, `promin.agent.finish_reason`, `promin.agent.steps`, `promin.budget.exceeded` | turn         |
+
+The conventions are still marked Development upstream, so every name lives
+in one module pinned to a release (`GEN_AI_SEMCONV_VERSION`, `GEN_AI_ATTRIBUTES`,
+`GEN_AI_SPAN_NAMES`, `GEN_AI_METRICS`, `PROMIN_AGENT_ATTRIBUTES`). Attributes
+without a GenAI equivalent use the `promin.*` prefix.
+
+```ts
+import { trace } from "@opentelemetry/api";
+import { createOpenTelemetryAgentTraceExporter } from "@promin/agent";
+
+const traceExporter = createOpenTelemetryAgentTraceExporter({
+  tracer: trace.getTracer("my-agent"),
+  onError: ({ error }) => console.error("Agent trace export failed", error),
+});
+// Pass traceExporter (and llmProvider / llmModel for the model attributes)
+// in LocalAgent's `agent` config or to agentAction.
+```
+
+The turn span parents on the active context. To join a caller's trace from
+elsewhere, set `traceparent` in the agent config and pass `parentContext:
+(ctx) =&gt; propagation.extract(ROOT_CONTEXT, &#123; traceparent: ctx.traceparent &#125;)`
+(needs a registered propagator).
+
+### What is captured by default, and content capture
+
+By default spans carry identifiers, timings, token counts, cost, finish
+reasons and tool names, never content. The thread id
+(`gen_ai.conversation.id`) and resource id are a stable SHA-256 prefix
+(`identifierSalt` makes it deployment-specific; `includeIdentifiers: true`
+exports them raw). `filterAttribute` can drop or rewrite any attribute.
+
+`captureContent` opts in to prompts and responses, recorded as span
+attributes in the conventions' JSON message shape (OpenTelemetry span
+attributes cannot hold structured maps, so values are JSON strings):
+
+| Attribute                                               | On           | Content                                                                   |
+| ------------------------------------------------------- | ------------ | ------------------------------------------------------------------------- |
+| `gen_ai.system_instructions`                            | chat, turn   | leading system messages, `[{ type: "text", content }]`                    |
+| `gen_ai.input.messages`                                 | chat, turn   | messages sent: `{ role, parts: [text / tool_call / tool_call_response] }` |
+| `gen_ai.output.messages`                                | chat, turn   | the reply: `{ role: "assistant", parts, finish_reason }`                  |
+| `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` | execute_tool | tool input (JSON) and result                                              |
+
+```ts
+createOpenTelemetryAgentTraceExporter({
+  tracer,
+  captureContent: {
+    redact: ({ kind, text }) => text.replace(/\b\d{16}\b/g, "[card]"), // every text, by kind
+    maxLength: 16_384, // per text part / payload; longer ones are cut and marked
+    maxMessagesLength: 131_072, // per messages attribute; oldest input messages dropped
+  },
+});
+```
+
+`redact` sees each piece with its `kind` (`system_instructions`, `input`,
+`output`, `tool_arguments`, `tool_result`) before truncation. When input
+messages are dropped to fit, `promin.content.dropped_messages` says how many.
+Results of tools that read the secrets vault (`createScopedTool` /
+`createElevatedTool` with `secrets`) are never captured: they are replaced
+with `[omitted: the tool reads vault secrets]` in the tool span and in every
+later input message, before the content reaches the exporter. Thinking
+blocks and compaction summaries are not captured.
+
+### Metrics
+
+`createOpenTelemetryAgentMetrics({ meter })` is an `AgentMetrics` over an
+OpenTelemetry meter (`metrics.getMeter("@promin/agent")`). Pass it as
+`metrics` in the agent config. It records:
+
+| Metric                                                        | Kind                 | Attributes                                                                                   |
+| ------------------------------------------------------------- | -------------------- | -------------------------------------------------------------------------------------------- |
+| `gen_ai.client.token.usage`                                   | histogram, `{token}` | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.token.type` |
+| `gen_ai.client.operation.duration`                            | histogram, `s`       | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`                      |
+| `llm.calls`, `llm.tokens.*`, `llm.cost.usd`, `llm.latency.ms` | counters, histogram  | `provider`, `model` (+ `metricLabels`)                                                       |
+| `tool.calls`, `tool.errors`, `tool.latency.ms`                | counters, histogram  | `tool`                                                                                       |
+| `approval.requests`, `approval.decisions`                     | counters             | `outcome`                                                                                    |
+
+Histograms use the conventions' recommended bucket boundaries. `llm.*`
+metrics need `llmProvider` and `llmModel` in the config; `llm.cost.usd` needs
+`costs`. Workflow metrics (runs, step durations, queue depth) come from
+`createOpenTelemetryWorkflowMetrics` in `@promin/workflow/otel`.
 
 <!-- @end -->

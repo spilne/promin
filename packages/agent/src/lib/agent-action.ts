@@ -117,7 +117,12 @@ import { parseDelegationFrame, ROOT_FRAME, type DelegationFrame } from "./delega
 import type { AgentTool, ApprovalDecision, AutoApprove, ToolScope } from "./tool.ts";
 import { shouldAutoApprove } from "./tool.ts";
 import { TURN_TRACE_META_KEY, type TurnSpan, type TurnTrace } from "./trace.ts";
-import { runTraceExport, type AgentTraceExporter } from "./trace-export.ts";
+import { runTraceExport, type AgentTraceContext, type AgentTraceExporter } from "./trace-export.ts";
+import {
+  withoutSecretResults,
+  type TurnLlmCallContent,
+  type TurnToolCallContent,
+} from "./observability/content-capture.ts";
 import type { ToolRegistry } from "./tool-registry.ts";
 import { buildToolDefs } from "./tool-registry.ts";
 import type { TurnFence } from "./lease/agent-turn-gate.ts";
@@ -559,6 +564,8 @@ interface ToolSnapshotEntry {
   readonly delegated: boolean;
   /** Cross-scope tool requiring a different elevated approver. */
   readonly elevated: boolean;
+  /** Reads vault secrets: its results never reach captured trace content. */
+  readonly secrets?: boolean;
 }
 
 type RoundMode = "normal" | "force-respond" | "force-answer";
@@ -665,6 +672,12 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         input.delegation === undefined ? ROOT_FRAME : parseDelegationFrame(input.delegation);
       // The turn's trace spans, rebuilt from journaled values on replay.
       const spans: TurnSpan[] = [];
+      // The turn's content, kept only for a trace exporter that asks for it.
+      const captureContent = config.traceExporter?.captureContent === true;
+      const llmContent: TurnLlmCallContent[] = [];
+      const toolContent: Record<string, TurnToolCallContent> = {};
+      // Calls of tools that read vault secrets: their results are never captured.
+      const secretCallIds = new Set<string>();
       // The turn's limits, journaled: a config edited while the turn is
       // suspended can't change the decisions a replay makes.
       const started = yield* ctx.activity(
@@ -802,6 +815,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   idempotent: t.idempotent === true,
                   delegated: t.delegation !== undefined,
                   elevated: t.kind === "elevated",
+                  secrets: t.usesSecrets === true,
                 }),
               ),
               compaction:
@@ -928,7 +942,20 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             startedAt: thought.startedAt,
             durationMs: thought.durationMs,
             ...(response.usage && { usage: response.usage }),
+            ...(response.finishReason && { finishReason: response.finishReason }),
           });
+          if (captureContent) {
+            llmContent.push({
+              step,
+              input: conversation,
+              output: {
+                role: "assistant",
+                content: response.content,
+                ...(response.toolCalls?.length && { toolCalls: response.toolCalls }),
+              },
+              ...(response.finishReason && { finishReason: response.finishReason }),
+            });
+          }
           spend = addUsage(spend, response.spend);
           if (reportEngineUsage) yield* ctx.reportUsage(engineUsageOf(response.spend));
           if (response.usage) {
@@ -1193,10 +1220,18 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                 runTool({ step, call, entry, ...(childBudget && { childBudget }) }),
               ),
             );
-            toRun.forEach(({ index }, k) => {
+            toRun.forEach(({ index, call, entry }, k) => {
               const ran = outputs[k]!;
               results[index] = ran.result;
               if (ran.spend) spend = addUsage(spend, ran.spend);
+              if (captureContent) {
+                if (entry.secrets) secretCallIds.add(call.id);
+                toolContent[call.id] = {
+                  arguments: call.input,
+                  result: ran.result.content,
+                  ...(ran.result.isError && { isError: true }),
+                };
+              }
             });
           }
           record(...results);
@@ -1295,20 +1330,31 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         }
         if (config.traceExporter) {
           const exporter = config.traceExporter;
-          const context = {
+          const context: AgentTraceContext = {
             agentName: config.name,
             workflowId,
-            scope: config.scope,
+            ...(config.scope && { scope: config.scope }),
             ...(config.traceparent && { traceparent: config.traceparent }),
+            ...(config.llmProvider && { provider: config.llmProvider }),
+            ...(config.llmModel && { model: config.llmModel }),
           };
+          const content = captureContent
+            ? withoutSecretResults({
+                content: { llmCalls: llmContent, toolCalls: toolContent },
+                secretCallIds,
+              })
+            : undefined;
           yield* ctx.activity(
             "turn-trace-export",
             async () => {
               try {
-                await runTraceExport({ exporter, trace, context });
+                await runTraceExport({
+                  exporter,
+                  turn: { trace, context, ...(content && { content }) },
+                });
               } catch (error) {
                 try {
-                  await exporter.onError?.(error, context);
+                  await exporter.onError?.({ error, context });
                 } catch {
                   // Telemetry never changes the answer or the durable transcript.
                 }
