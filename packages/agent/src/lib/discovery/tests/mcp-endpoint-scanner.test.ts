@@ -50,7 +50,10 @@ describe("McpEndpointScanner", () => {
     expect(billing?.id).toBe("billing");
     expect(billing?.input).toMatchObject({
       title: "Billing",
-      tools: [{ tool: "calculate" }, { tool: "lookupInvoice", private: true }],
+      tools: [
+        { kind: "tool", tool: "calculate" },
+        { kind: "tool", tool: "lookupInvoice", private: true },
+      ],
     });
     expect(Object.keys(billing?.privateTools ?? {})).toEqual(["lookupInvoice"]);
   });
@@ -67,9 +70,9 @@ describe("McpEndpointScanner", () => {
     const [support] = scan.endpoints;
     expect(support?.id).toBe("support");
     expect(support?.input.tools).toEqual([
-      { tool: "calculate" },
-      { tool: "search", name: "find", private: true },
-      { tool: "escalate", private: true },
+      { kind: "tool", tool: "calculate" },
+      { kind: "tool", tool: "search", name: "find", private: true },
+      { kind: "tool", tool: "escalate", private: true },
     ]);
     expect(Object.keys(support?.privateTools ?? {}).sort()).toEqual(["escalate", "search"]);
   });
@@ -110,7 +113,7 @@ describe("McpEndpointScanner", () => {
     expect(tick.added).toEqual(["billing"]);
     const stored = await registry.get({ id: "billing" });
     expect(stored?.source).toBe("file");
-    expect(stored?.tools).toEqual([{ tool: "lookupInvoice", private: true }]);
+    expect(stored?.tools).toEqual([{ kind: "tool", tool: "lookupInvoice", private: true }]);
     expect(Object.keys(privateTools.get("billing"))).toEqual(["lookupInvoice"]);
   });
 });

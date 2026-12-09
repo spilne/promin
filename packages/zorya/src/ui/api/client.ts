@@ -81,7 +81,7 @@ import type {
 import type {
   McpEndpointCatalogResponse,
   McpEndpointsListResponse,
-  McpEndpointToolBinding,
+  McpEndpointBinding,
   McpEndpointToolsResponse,
   McpEndpointVersionsResponse,
   RegisteredMcpEndpoint,
@@ -217,7 +217,7 @@ function versionedWrite<T>(params: {
 export interface McpEndpointEdit {
   title?: string | null;
   instructions?: string | null;
-  tools?: McpEndpointToolBinding[];
+  tools?: McpEndpointBinding[];
   capabilities?: string[];
   namespaces?: string[] | null;
   trustClientApproval?: boolean;

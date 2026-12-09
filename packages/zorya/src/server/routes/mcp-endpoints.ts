@@ -2,12 +2,18 @@
 // MCP endpoint routes — author endpoints, preview what they expose, and
 // serve them over MCP.
 //
+// An endpoint's `tools` are bindings: `{ kind: "tool", tool, private? }`,
+// `{ kind: "agent", agent, version? }` (one MCP tool: a thread turn) or
+// `{ kind: "workflow", workflow, version? }` (two: start a run, read a run),
+// each with optional `name` / `description` overrides.
+//
 // Registry (versioning per `versioned-resource.ts`, operator plane):
 //   GET    /api/mcp-endpoints               active version per endpoint (tag, paging)
 //   POST   /api/mcp-endpoints               create (409 when the id exists)
 //   GET    /api/mcp-endpoints/_sources      file-managed ids
-//   GET    /api/mcp-endpoints/_catalog      tools endpoints may expose: the shared
-//                                           ones, and each endpoint's own
+//   GET    /api/mcp-endpoints/_catalog      what endpoints may expose: shared tools,
+//                                           each endpoint's own tools, registered
+//                                           agents and workflows
 //   GET    /api/mcp-endpoints/:id           one (active, or ?version=)
 //   PATCH  /api/mcp-endpoints/:id           new version and/or kill switch; If-Match
 //   DELETE /api/mcp-endpoints/:id           all versions, or ?version=
@@ -25,17 +31,19 @@
 //                            `{ kind: "operator", resource: "mcp-endpoint" }`
 //
 // The resource a call acts for comes from the `X-Zorya-Resource` header
-// (MCP clients can set headers, not request bodies); scoped tools called
-// without one fail with a tool error.
+// (MCP clients can set headers, not request bodies); scoped tools and
+// exposed agents (whose threads the resource owns) called without one fail
+// with a tool error. Exposed agents and workflows run through the same
+// checks as the REST API (see `mcp-endpoint-hosts.ts`).
 // ---------------------------------------------------------------------------
 
 import {
   agentToolJsonSchema,
+  listAllVersioned,
   type AgentTool,
   handleMcpEndpointRequest,
   type McpEndpointMetadata,
   type McpEndpointRecipeInput,
-  type McpEndpointToolBinding,
   type RegisteredMcpEndpoint,
 } from "@promin/agent";
 import { NAMESPACE_ID_PATTERN, type NamespaceRegistry } from "@promin/workflow";
@@ -44,6 +52,11 @@ import { requireActiveNamespace } from "../namespace-guard.ts";
 import { HttpError, json, jsonError, parseIntParam, readJson } from "../router.ts";
 import type { ZoryaMcpEndpoints } from "../services/mcp-endpoints/index.ts";
 import type { ScopeAuthorizer } from "./agent-gateway-kit.ts";
+import {
+  createMcpEndpointHosts,
+  knownWorkflowNames,
+  type McpEndpointHostDeps,
+} from "./mcp-endpoint-hosts.ts";
 import {
   createOnly,
   deleteRoute,
@@ -58,8 +71,12 @@ import {
 } from "./versioned-resource.ts";
 
 export type {
+  McpEndpointAgentBinding,
+  McpEndpointBinding,
+  McpEndpointBindingKind,
   McpEndpointSkippedTool,
   McpEndpointToolBinding,
+  McpEndpointWorkflowBinding,
   RegisteredMcpEndpoint,
 } from "@promin/agent";
 
@@ -81,7 +98,10 @@ export interface McpEndpointVersionsResponse {
 /** One tool as the endpoint exposes it (no code). */
 export interface McpEndpointToolView {
   readonly name: string;
-  readonly tool: string;
+  /** Kind of the binding the tool comes from. */
+  readonly kind: "tool" | "agent" | "workflow";
+  /** The tool name, agent id or workflow name the binding names. */
+  readonly ref: string;
   readonly description: string;
   readonly private: boolean;
   readonly parameters: Record<string, unknown>;
@@ -89,7 +109,12 @@ export interface McpEndpointToolView {
 
 export interface McpEndpointToolsResponse {
   tools: McpEndpointToolView[];
-  skipped: Array<{ tool: string; private: boolean; code: string }>;
+  skipped: Array<{
+    kind: "tool" | "agent" | "workflow";
+    ref: string;
+    private: boolean;
+    code: string;
+  }>;
 }
 
 /** A tool an endpoint may expose, as the builder's picker lists it. */
@@ -103,15 +128,35 @@ export interface McpEndpointCatalogTool {
   readonly kind: "plain" | "scoped" | "elevated";
 }
 
+/** A registered agent an endpoint may expose. */
+export interface McpEndpointCatalogAgent {
+  readonly id: string;
+  /** Active version. */
+  readonly version: string;
+  readonly description: string | null;
+  readonly enabled: boolean;
+}
+
+/** A registered workflow an endpoint may expose. */
+export interface McpEndpointCatalogWorkflow {
+  readonly name: string;
+}
+
 export interface McpEndpointCatalogResponse {
   /** Shared tools, referenced by name from any endpoint. */
   shared: McpEndpointCatalogTool[];
   /** Each file-defined endpoint's own tools, by endpoint id. */
   private: Record<string, McpEndpointCatalogTool[]>;
+  /** Registered agents (empty when the server runs none). */
+  agents: McpEndpointCatalogAgent[];
+  /** Workflows the server runs (definitions and live advertisements). */
+  workflows: McpEndpointCatalogWorkflow[];
 }
 
 export interface McpEndpointGatewayDeps {
   readonly endpoints: ZoryaMcpEndpoints;
+  /** What exposed agents and workflows run on. */
+  readonly hosts: McpEndpointHostDeps;
 }
 
 function endpointNotFound(id: string): Response {
@@ -165,7 +210,24 @@ export function getMcpEndpointCatalog(deps: McpEndpointGatewayDeps) {
         .map(([name, tool]) => ({ ...view(tool), name }))
         .sort(byName);
     }
-    return json(200, { shared, private: privateTools } satisfies McpEndpointCatalogResponse);
+    const agentRegistry = deps.hosts.agents?.registry;
+    const agents = agentRegistry
+      ? (await listAllVersioned({ registry: agentRegistry, filter: { drafts: "exclude" } })).map(
+          (a) => ({
+            id: a.id,
+            version: a.version,
+            description: a.metadata.description,
+            enabled: a.enabled,
+          }),
+        )
+      : [];
+    const workflows = (await knownWorkflowNames(deps.hosts.workflows)).map((name) => ({ name }));
+    return json(200, {
+      shared,
+      private: privateTools,
+      agents,
+      workflows,
+    } satisfies McpEndpointCatalogResponse);
   };
 }
 
@@ -195,14 +257,38 @@ export function deleteMcpEndpoint(deps: McpEndpointGatewayDeps) {
   return deleteRoute({ registry: deps.endpoints.registry, notFound: endpointNotFound });
 }
 
-const BindingSchema = z
-  .object({
-    tool: z.string().min(1),
-    private: z.boolean().optional(),
-    name: z.string().min(1).optional(),
-    description: z.string().optional(),
-  })
-  .strict();
+const bindingOverrides = {
+  name: z.string().min(1).optional(),
+  description: z.string().optional(),
+};
+
+/** One binding of a create / edit body; deep checks are the registry kind's. */
+const BindingSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("tool"),
+      tool: z.string().min(1),
+      private: z.boolean().optional(),
+      ...bindingOverrides,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("agent"),
+      agent: z.string().min(1),
+      version: z.string().min(1).optional(),
+      ...bindingOverrides,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("workflow"),
+      workflow: z.string().min(1),
+      version: z.string().min(1).optional(),
+      ...bindingOverrides,
+    })
+    .strict(),
+]);
 
 /** Content fields a create or edit may carry; deep checks are the registry kind's. */
 const ContentSchema = z
@@ -257,7 +343,7 @@ function mergeContent(base: McpEndpointRecipeInput, patch: ContentPatch): McpEnd
         }
       : base.metadata;
   return {
-    tools: (patch.tools as McpEndpointToolBinding[] | undefined) ?? base.tools,
+    tools: patch.tools ?? base.tools,
     title: patch.title !== undefined ? patch.title : (base.title ?? null),
     instructions:
       patch.instructions !== undefined ? patch.instructions : (base.instructions ?? null),
@@ -343,11 +429,16 @@ export function listMcpEndpointTools(deps: McpEndpointGatewayDeps) {
       ...(version !== undefined && { version }),
     });
     if (!entry) return endpointNotFound(id);
-    const resolved = deps.endpoints.resolveTools(entry);
+    // The hosts only describe agents and workflows here; nothing runs.
+    const resolved = await deps.endpoints.resolveTools({
+      endpoint: entry,
+      hosts: createMcpEndpointHosts({ deps: deps.hosts, req, endpointId: id }),
+    });
     return json(200, {
       tools: [...resolved.tools.values()].map((t) => ({
         name: t.name,
-        tool: t.tool.name,
+        kind: t.kind,
+        ref: t.ref,
         description: t.description,
         private: t.private,
         parameters: agentToolJsonSchema(t.tool),
@@ -421,7 +512,17 @@ export function serveMcpEndpoint(deps: ServeMcpEndpointDeps & { readonly global:
     return handleMcpEndpointRequest({
       req,
       endpoint,
-      tools: service.resolveTools(endpoint),
+      tools: await service.resolveTools({
+        endpoint,
+        hosts: createMcpEndpointHosts({
+          deps: deps.hosts,
+          req,
+          endpointId: id,
+          ...(namespaceId !== undefined && {
+            tenant: { namespaceId, ...(resourceId !== undefined && { resourceId }) },
+          }),
+        }),
+      }),
       scope: {
         ...(namespaceId !== undefined && { namespaceId }),
         ...(resourceId !== undefined && { resourceId }),

@@ -6,6 +6,7 @@
 import type { NamespaceRegistry } from "@promin/workflow";
 import { HttpError, jsonError, type Handler, type Router } from "../router.ts";
 import type { ScopeAuthorizer } from "../routes/agent-gateway-kit.ts";
+import type { McpEndpointHostDeps } from "../routes/mcp-endpoint-hosts.ts";
 import {
   mcpResourceId,
   createMcpEndpoint,
@@ -46,9 +47,11 @@ export function mountMcpEndpoints(params: {
   readonly namespaces: NamespaceRegistry | undefined;
   /** The agents service's scope authorizer, applied to every MCP call. */
   readonly authorizeScope: ScopeAuthorizer | undefined;
+  /** What exposed agents and workflows run on. */
+  readonly hosts: McpEndpointHostDeps;
 }): void {
   const { router, endpoints } = params;
-  const deps = { endpoints };
+  const deps = { endpoints, hosts: params.hosts };
   const operatorOnly =
     (handler: Handler): Handler =>
     async (req, routeParams) => {
@@ -120,7 +123,7 @@ export function mountMcpEndpoints(params: {
   }
 
   const serveDeps = {
-    endpoints,
+    ...deps,
     ...(params.namespaces !== undefined && { namespaces: params.namespaces }),
     ...(params.authorizeScope !== undefined && { authorizeScope: params.authorizeScope }),
   };

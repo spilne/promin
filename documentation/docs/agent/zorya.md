@@ -362,6 +362,7 @@ const server = ZoryaServer.builder()
 | `workflowBuilder`     | none                    | `ZoryaWorkflowBuilder`: the Builder page and `/api/workflow-builder/*`. Its `LocalWorkflows` layer must be in `workflows`. See [Workflow builder](#workflow-builder).                                                                                                                                                                                                                                                                                        |
 | `secrets`             | none                    | `SecretsStorage` for `/api/secrets` and BYOK credential resolution.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `mcp`                 | none                    | `ZoryaMcpServers`: the MCP server allowlist recipes attach from, recipe http endpoints on or off, and the shared client pool. Without it recipes cannot attach MCP servers. See [Agent MCP servers](#agent-mcp-servers).                                                                                                                                                                                                                                     |
+| `mcpEndpoints`        | none                    | `ZoryaMcpEndpoints`: the MCP endpoints this server publishes (its tools, agents and workflows) at `/ns/<namespace>/mcp/<id>` and `/mcp/<id>`, plus `/api/mcp-endpoints/*`. See [MCP endpoints](#mcp-endpoints).                                                                                                                                                                                                                                              |
 | `namespaces`          | free-form namespaces    | `NamespaceRegistry` for `/api/namespaces`; new runs, schedules and agent state then need a registered, active namespace (see [Namespaces](#namespaces)).                                                                                                                                                                                                                                                                                                     |
 | `webhooks`            | none                    | `{ sources, deliveries?, recoveryIntervalMs? }`: signed webhook ingress into agents. Mounted only when `agents` is set. `deliveries` (replay dedup, durable delivery record) defaults to a store on the workflow storage, shared across instances. See [Agent threads, approvals and webhooks](#agent-threads-approvals-and-webhooks).                                                                                                                       |
 | `remoteDeployments`   | none                    | `{ registry, endpointPolicy?, sweepIntervalMs? }`: other Zorya servers register their agents here (`InMemory…`, `SqliteRemoteDeploymentRegistry`, `PostgresRemoteDeploymentRegistry`). At start, recipes of deployments the registry no longer knows are removed. Mounted only when `agents` is set.                                                                                                                                                         |
@@ -805,6 +806,65 @@ lists the allowlist for the agent editor's **MCP servers** section (name,
 description, transport, trust, tools — never the command, args, env, url,
 headers or credential name). See [DEPLOYMENT.md](https://github.com/spilne/promin/blob/main/packages/zorya/DEPLOYMENT.md#mcp-servers)
 for the allowlist file.
+
+### MCP endpoints
+
+`ZoryaMcpEndpoints` (`ZoryaServerConfig.mcpEndpoints`, builder
+`.mcpEndpoints()`) publishes this server's tools, agents and workflows to MCP
+clients. A tenant connects at `/ns/<namespace>/mcp/<id>`, an operator at
+`/mcp/<id>` (MCP Streamable HTTP, stateless, POST only). An endpoint's `tools`
+are bindings (see the `@promin/agent` README for the shapes):
+
+```ts
+const mcpEndpoints = new ZoryaMcpEndpoints({
+  registry, // InMemory…, SqliteMcpEndpointRegistry, PostgresMcpEndpointRegistry
+  tools: [toolRegistry], // shared tools endpoints name
+  endpoints: [
+    McpEndpoint.builder("ops").tool("listWorkflows").agent("triage").workflow("etl").build(),
+  ],
+  scan: { root: "./mcp" }, // file-defined endpoints
+  agentWaitMs: 300_000, // how long an agent tool waits for the turn's reply
+  maxWorkflowWaitMs: 60_000, // cap on a workflow tool's waitMs
+  workflowInputSchema: ({ workflow }) => schemas[workflow] ?? null,
+});
+const server = ZoryaServer.builder()
+  .workflows(workflows)
+  .agents(agents)
+  .mcpEndpoints(mcpEndpoints)
+  .build();
+```
+
+- **Agents**: an agent binding is one tool, `{ message, threadId? }`. Each
+  call is a thread turn run the way `POST /api/agents/:id/threads/:threadId`
+  runs it: the security policy's `thread:send`, `authorizeScope` with the
+  agent id (so a tenant endpoint lists and runs only the agents its namespace
+  may use), the kill switch, budgets and the turn lease. The thread lives in
+  the endpoint's namespace and belongs to the `X-Zorya-Resource` caller;
+  without that header, or on the global `/mcp/<id>` path, the call fails. A
+  turn that stops on an approval answers `awaiting_approval` with the
+  approval ids; decide them with `POST /api/agents/:id/threads/:threadId/approve`
+  (approvals are not decided over MCP).
+- **Workflows**: a workflow binding is two tools. `<name>` starts a run,
+  checked against `run:trigger` in the endpoint's namespace, where the run
+  lands; it is recorded with `runSource: "api"` and `runSourceId:
+"mcp:&lt;endpoint id&gt;"`, and its starter is the caller. `&lt;name&gt;_status` reads a
+  run (`run:read`), and only a run of that workflow in the caller's namespace:
+  anything else reads as not found. The start tool's `input` follows the
+  schema `workflowInputSchema` returns, else the workflow builder's input
+  schema, else any JSON object, and is validated before the run starts.
+- **Waiting**: `waitMs` (capped by `maxWorkflowWaitMs`) makes a workflow tool
+  wait for the run to end; an agent tool waits up to `agentWaitMs` and then
+  answers `running`. A wait ends when the MCP request is aborted or its time
+  is up, and only the wait: the turn or run is durable and continues. Read it
+  later with `<name>_status` or another message on the thread.
+
+`GET /api/mcp-endpoints/_catalog` lists what an endpoint may expose: shared
+tools, each endpoint's own tools, registered agents (id, version,
+description, enabled) and workflows. `GET /api/mcp-endpoints/:id/tools`
+previews the tools a version exposes (name, kind, the bound tool, agent or
+workflow) and the bindings it skips, with a code. The dashboard's **MCP
+endpoints** editor picks tools, agents and workflows from the catalog and sets
+each binding's name, description and (for agents and workflows) a version pin.
 
 ### Managed knowledge bases
 

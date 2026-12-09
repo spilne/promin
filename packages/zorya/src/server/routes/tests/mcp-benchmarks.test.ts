@@ -131,7 +131,10 @@ async function boot() {
   await endpoints.registry.register({
     id: "weather",
     instructions: "Answer weather questions with forecast.",
-    tools: [{ tool: "forecast" }, { tool: "delete_all" }],
+    tools: [
+      { kind: "tool", tool: "forecast" },
+      { kind: "tool", tool: "delete_all" },
+    ],
     namespaces: ["acme"],
   });
   const suites = new InMemoryEvalSuiteRegistry();

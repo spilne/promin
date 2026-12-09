@@ -310,6 +310,8 @@ export async function loadScopedAgent(params: {
   readonly deps: AgentGatewayDeps;
   readonly req: Request;
   readonly id: string;
+  /** Load this agent version. Default: the active one. */
+  readonly version?: string;
   readonly scope: ScopeFields;
   /** Invocation routes reject a disabled recipe with 410. */
   readonly invoking: boolean;
@@ -321,7 +323,10 @@ export async function loadScopedAgent(params: {
   readonly authoritativeSecurityContext?: RunSecurityContext;
 }): Promise<ScopedAgent | Response> {
   const { deps, req, id, scope, invoking } = params;
-  const recipe = await deps.registry.get({ id });
+  const recipe = await deps.registry.get({
+    id,
+    ...(params.version !== undefined && { version: params.version }),
+  });
   if (!recipe) return agentNotFound(id);
 
   const actor = requestPrincipal(req);

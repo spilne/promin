@@ -1,4 +1,4 @@
-import { LocalAgent, tool, type LLMProvider } from "@promin/agent";
+import { contentText, LocalAgent, tool, type LLMProvider } from "@promin/agent";
 import {
   agentTarget,
   exactMatch,
@@ -24,7 +24,8 @@ const scriptedModel: LLMProvider = {
   async chat({ messages }) {
     const last = messages.at(-1);
     if (last?.role === "tool") return { content: last.content, finishReason: "stop" };
-    const question = messages.findLast((m) => m.role === "user")?.content ?? "";
+    const user = messages.findLast((m) => m.role === "user");
+    const question = user ? contentText(user.content) : "";
     const [a = 0, b = 0] = (question.match(/-?\d+/g) ?? []).map(Number);
     return {
       content: null,

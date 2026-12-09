@@ -57,6 +57,7 @@ import type { ZoryaMcpServers } from "./services/mcp/index.ts";
 import type { ZoryaScheduler } from "./services/scheduler/index.ts";
 import type { ZoryaSkills } from "./services/skills/index.ts";
 import type { ZoryaWorkflowBuilder } from "./services/workflow-builder/index.ts";
+import type { AgentGatewayDeps } from "./routes/agents/index.ts";
 import { WorkerWakeups } from "./services/worker-wakeups.ts";
 import { WorkerWebSocketServer } from "./services/worker-ws-server.ts";
 import { RunRetention } from "./services/workflows/run-retention.ts";
@@ -572,8 +573,9 @@ export class ZoryaServer {
       storage,
       schedulerStorage: this.scheduler?.storage,
     });
+    let agentGateway: AgentGatewayDeps | undefined;
     if (this.agents) {
-      mountAgents({
+      agentGateway = mountAgents({
         router,
         agents: this.agents,
         retainedSubagents: this.retainedSubagents,
@@ -661,6 +663,18 @@ export class ZoryaServer {
         security: this.security,
         namespaces,
         authorizeScope: this.agents?.authorizeScope,
+        hosts: {
+          ...(agentGateway !== undefined && { agents: agentGateway }),
+          workflows: this.workflows,
+          storage,
+          security: this.security,
+          clock: this.mcpEndpoints.clock ?? clock,
+          logger: this.logger,
+          workflowInputSchema: workflowInputSchemas({
+            endpoints: this.mcpEndpoints,
+            builder: this.workflowBuilder,
+          }),
+        },
       });
     }
     mountSchedules({
@@ -812,6 +826,27 @@ export class ZoryaServer {
 }
 
 /** The host's sample inputs, falling back to the builder's inferred ones. */
+/**
+ * Input schemas MCP endpoints advertise for exposed workflows: the host's
+ * (`ZoryaMcpEndpointsConfig.workflowInputSchema`) first, else a builder
+ * workflow's own `inputSchema`.
+ */
+function workflowInputSchemas(params: {
+  readonly endpoints: ZoryaMcpEndpoints;
+  readonly builder: ZoryaWorkflowBuilder | undefined;
+}): (p: {
+  readonly workflow: string;
+  readonly version?: string;
+}) => Promise<Readonly<Record<string, unknown>> | null> {
+  const { endpoints, builder } = params;
+  return async (p) => {
+    const own = await endpoints.workflowInputSchema?.(p);
+    if (own) return own;
+    const built = await builder?.get(p.workflow);
+    return built?.schema.inputSchema ?? null;
+  };
+}
+
 function sampleInputWithBuilder(params: {
   readonly sampleInput: ((workflowName: string) => unknown) | undefined;
   readonly builder: ZoryaWorkflowBuilder | undefined;

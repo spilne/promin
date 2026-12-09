@@ -25,8 +25,8 @@ import {
   MCP_ENDPOINT_TOOL_NAME,
   type McpEndpointFilter,
   type McpEndpointRecipe,
+  type McpEndpointBinding,
   type McpEndpointRecipeInput,
-  type McpEndpointToolBinding,
 } from "../mcp-endpoint/types.ts";
 import type { RoleFilter, RoleRecipe, RoleRecipeInput } from "../role/types.ts";
 import type { SkillFilter, SkillRecipe, SkillRecipeInput } from "../skills/types.ts";
@@ -190,29 +190,51 @@ export const MCP_ENDPOINT_KIND: RegistryKind<
       fail("ids are 1-64 letters, digits, `_` or `-`, starting with a letter or digit");
     }
     if (!Array.isArray(input.tools)) fail("tools must be an array");
-    const tools = input.tools.map((raw): McpEndpointToolBinding => {
+    const tools = input.tools.map((raw): McpEndpointBinding => {
       const b = raw as unknown as Record<string, unknown>;
-      if (typeof b !== "object" || b === null || typeof b.tool !== "string" || !b.tool) {
-        return fail("every tools entry needs a non-empty `tool` name");
-      }
+      if (typeof b !== "object" || b === null) return fail("every tools entry must be an object");
+      const ref = (field: string): string => {
+        const v = b[field];
+        return typeof v === "string" && v.length > 0
+          ? v
+          : fail(`a ${String(b.kind)} entry needs a non-empty \`${field}\``);
+      };
       if (
         b.name !== undefined &&
         (typeof b.name !== "string" || !MCP_ENDPOINT_TOOL_NAME.test(b.name))
       ) {
-        return fail(`tool name override "${String(b.name)}" is not a valid MCP tool name`);
+        return fail(`name override "${String(b.name)}" is not a valid MCP tool name`);
       }
       if (b.description !== undefined && typeof b.description !== "string") {
-        return fail("a tool description override must be a string");
+        return fail("a description override must be a string");
       }
-      if (b.private !== undefined && typeof b.private !== "boolean") {
-        return fail("a tool's `private` flag must be a boolean");
+      if (b.version !== undefined && (typeof b.version !== "string" || !b.version)) {
+        return fail("a version pin must be a non-empty string");
       }
-      return {
-        tool: b.tool,
-        ...(b.private === true && { private: true }),
+      const overrides = {
         ...(typeof b.name === "string" && { name: b.name }),
         ...(typeof b.description === "string" && { description: b.description }),
       };
+      const version = typeof b.version === "string" ? { version: b.version } : {};
+      switch (b.kind) {
+        case "tool":
+          if (b.private !== undefined && typeof b.private !== "boolean") {
+            return fail("a tool's `private` flag must be a boolean");
+          }
+          if (b.version !== undefined) return fail("a tool entry takes no version");
+          return {
+            kind: "tool",
+            tool: ref("tool"),
+            ...(b.private === true && { private: true }),
+            ...overrides,
+          };
+        case "agent":
+          return { kind: "agent", agent: ref("agent"), ...version, ...overrides };
+        case "workflow":
+          return { kind: "workflow", workflow: ref("workflow"), ...version, ...overrides };
+        default:
+          return fail('every tools entry needs a `kind` of "tool", "agent" or "workflow"');
+      }
     });
     const namespaces = input.namespaces ?? null;
     if (

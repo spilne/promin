@@ -1,4 +1,4 @@
-import { tool, type LLMProvider } from "@promin/agent";
+import { contentText, tool, type LLMProvider } from "@promin/agent";
 import { z } from "zod";
 
 export const dataQualityAgentId = "data-quality-agent";
@@ -70,7 +70,7 @@ export function createDataQualityAgent(): LLMProvider {
 
     let task: unknown;
     try {
-      task = JSON.parse(last?.role === "user" ? last.content : "");
+      task = JSON.parse(last?.role === "user" ? contentText(last.content) : "");
     } catch {
       return {
         content: "Select a sample dataset in the data-quality app.",

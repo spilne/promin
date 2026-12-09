@@ -1155,12 +1155,17 @@ const mcpEndpoints = new ZoryaMcpEndpoints({
   tools: [{ listWorkflows: listWorkflowsTool }, toolRegistry],
   // Declared in code (the ./mcp folder holds the file-defined ones): a
   // builder endpoint mixing a shared tool with one that closes over demo
-  // state, which a file under ./mcp couldn't reach.
+  // state, which a file under ./mcp couldn't reach. `.workflow("payment")`
+  // adds two tools: `payment` starts a run (waiting up to `waitMs` for it to
+  // end) and `payment_status` reads one.
   endpoints: [
     McpEndpoint.builder("workflows")
       .title("Workflow runs")
-      .instructions("Look at what this server is running and how recent runs ended.")
+      .instructions(
+        "Look at what this server is running and how recent runs ended. Start a payment with `payment` and follow it with `payment_status`.",
+      )
       .tool("listWorkflows")
+      .workflow("payment")
       .tool(
         tool({
           name: "countRuns",

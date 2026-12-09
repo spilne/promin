@@ -25,6 +25,7 @@ import {
   type AgentThread,
   type PendingApproval,
   type PendingApprovalBoundary,
+  type MessageContent,
 } from "@promin/agent";
 import {
   SystemWallClock,
@@ -247,76 +248,119 @@ export function sendThreadMessage(deps: AgentGatewayDeps) {
     if ("error" in parsed) return refusalResponse(parsed);
     const turn = parseTurnKey({ req, body });
     if ("error" in turn) return jsonError(400, turn.error);
-    const scoped = await loadScopedAgent({
+    const outcome = await runThreadTurn({
       deps,
       req,
-      id,
+      agentId: id,
+      threadId,
       scope: parsed,
-      invoking: true,
+      task: parsed.task,
+      ...(turn.turnKey !== undefined && { turnKey: turn.turnKey }),
     });
-    if (scoped instanceof Response) return scoped;
-
-    const lease = await acquireTurnLease({
-      deps,
-      key: { namespaceId: scoped.namespaceId, threadId },
-    });
-    if (lease instanceof Response) return lease;
-    try {
-      const thread = await openOwnedThread({
-        scoped,
-        threadId,
-        create: true,
-        ...(requestSecurityContext(req) !== undefined && {
-          securityContext: requestSecurityContext(req),
-        }),
-      });
-      if (thread instanceof Response) return thread;
-      const out = await thread.send(
-        { task: parsed.task },
-        { ...turn, ...(lease.fence !== undefined && { fence: lease.fence }) },
-      );
-      const response: ThreadInvokeResponse = {
-        threadId: thread.id,
-        isNew: thread.isNew,
-        text: await out.text,
-        finishReason: await out.finishReason,
-        usage: await out.usage,
-      };
-      if (scoped.instanceId !== undefined) response.instanceId = scoped.instanceId;
-      return json(200, response);
-    } catch (err) {
-      if (err instanceof WorkflowSuspendedError || err instanceof RemoteThreadSuspendedError) {
-        // The turn suspended on a tool approval: like the stream's
-        // `suspended` frame, answer with what it waits for.
-        let approvals: PendingApprovalDto[];
-        if (err instanceof RemoteThreadSuspendedError) {
-          approvals = [...err.approvals];
-        } else {
-          const thread = await openOwnedThread({
-            scoped,
-            threadId,
-            create: false,
-          });
-          const pending = thread instanceof Response ? [] : await thread.pendingApprovals?.();
-          approvals = (pending ?? []).map(toPendingApprovalDto);
-        }
-        const suspended: ThreadSuspendedResponse = {
-          threadId,
-          suspended: true,
-          approvals,
-          ...(scoped.instanceId !== undefined && {
-            instanceId: scoped.instanceId,
-          }),
-        };
-        return json(202, suspended);
-      }
-      return (
-        approvalError(err) ?? budgetRefusal(err) ?? internalError({ code: "send_failed", err })
-      );
-    } finally {
-      await lease.release();
-    }
+    if (outcome.kind === "refused") return outcome.response;
+    return json(outcome.kind === "completed" ? 200 : 202, outcome.body);
   };
+}
+
+/** What a thread turn came to: its reply, the approvals it waits for, or a refusal. */
+export type ThreadTurnOutcome =
+  | { readonly kind: "completed"; readonly body: ThreadInvokeResponse }
+  | { readonly kind: "suspended"; readonly body: ThreadSuspendedResponse }
+  | { readonly kind: "refused"; readonly response: Response };
+
+/**
+ * One thread turn, as `POST /api/agents/:id/threads/:threadId` runs it:
+ * load and authorize the scoped agent, hold the thread's turn lease, open
+ * (or create) the caller's thread, send the task. A turn that suspends on a
+ * tool approval answers with what it waits for instead of blocking. MCP
+ * endpoints run exposed agents through this too.
+ */
+export async function runThreadTurn(params: {
+  readonly deps: AgentGatewayDeps;
+  readonly req: Request;
+  readonly agentId: string;
+  /** Run this agent version. Default: the active one. */
+  readonly version?: string;
+  readonly threadId: string;
+  readonly scope: ScopeFields;
+  readonly task: MessageContent;
+  readonly turnKey?: string;
+}): Promise<ThreadTurnOutcome> {
+  const { deps, req, threadId } = params;
+  const refused = (response: Response): ThreadTurnOutcome => ({ kind: "refused", response });
+  const scoped = await loadScopedAgent({
+    deps,
+    req,
+    id: params.agentId,
+    ...(params.version !== undefined && { version: params.version }),
+    scope: params.scope,
+    invoking: true,
+  });
+  if (scoped instanceof Response) return refused(scoped);
+
+  const lease = await acquireTurnLease({
+    deps,
+    key: { namespaceId: scoped.namespaceId, threadId },
+  });
+  if (lease instanceof Response) return refused(lease);
+  try {
+    const thread = await openOwnedThread({
+      scoped,
+      threadId,
+      create: true,
+      ...(requestSecurityContext(req) !== undefined && {
+        securityContext: requestSecurityContext(req),
+      }),
+    });
+    if (thread instanceof Response) return refused(thread);
+    const out = await thread.send(
+      { task: params.task },
+      {
+        ...(params.turnKey !== undefined && { turnKey: params.turnKey }),
+        ...(lease.fence !== undefined && { fence: lease.fence }),
+      },
+    );
+    const body: ThreadInvokeResponse = {
+      threadId: thread.id,
+      isNew: thread.isNew,
+      text: await out.text,
+      finishReason: await out.finishReason,
+      usage: await out.usage,
+    };
+    if (scoped.instanceId !== undefined) body.instanceId = scoped.instanceId;
+    return { kind: "completed", body };
+  } catch (err) {
+    if (err instanceof WorkflowSuspendedError || err instanceof RemoteThreadSuspendedError) {
+      // The turn suspended on a tool approval: like the stream's
+      // `suspended` frame, answer with what it waits for.
+      let approvals: PendingApprovalDto[];
+      if (err instanceof RemoteThreadSuspendedError) {
+        approvals = [...err.approvals];
+      } else {
+        const thread = await openOwnedThread({
+          scoped,
+          threadId,
+          create: false,
+        });
+        const pending = thread instanceof Response ? [] : await thread.pendingApprovals?.();
+        approvals = (pending ?? []).map(toPendingApprovalDto);
+      }
+      const body: ThreadSuspendedResponse = {
+        threadId,
+        suspended: true,
+        approvals,
+        ...(scoped.instanceId !== undefined && {
+          instanceId: scoped.instanceId,
+        }),
+      };
+      return { kind: "suspended", body };
+    }
+    return refused(
+      approvalError(err) ?? budgetRefusal(err) ?? internalError({ code: "send_failed", err }),
+    );
+  } finally {
+    await lease.release();
+  }
 }
 
 /**

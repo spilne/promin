@@ -152,7 +152,7 @@ export function mountAgents(params: {
   readonly turnStreams?: TurnStreamHub;
   readonly runWatchers?: RunWatcherPool;
   readonly sseIntervalMs?: number;
-}): void {
+}): AgentGatewayDeps {
   const { router, agents, skills, fragments, clock } = params;
   const namespaced = params.namespaces !== undefined ? { namespaces: params.namespaces } : {};
   const agentDeps: AgentGatewayDeps = {
@@ -745,4 +745,6 @@ export function mountAgents(params: {
     org("GET", "/api/roles/:id/versions", "agent-role", "read", listRoleVersions(roleDeps), "id");
     org("POST", "/api/roles/:id/promote", "agent-role", "update", promoteRole(roleDeps), "id");
   }
+  // MCP endpoints run exposed agents through these same deps.
+  return agentDeps;
 }

@@ -78,9 +78,17 @@ async function boot() {
   await registry.register({
     id: "math",
     title: "Math",
-    tools: [{ tool: "add", name: "sum" }, { tool: "whoami" }, { tool: "missing" }],
+    tools: [
+      { kind: "tool", tool: "add", name: "sum" },
+      { kind: "tool", tool: "whoami" },
+      { kind: "tool", tool: "missing" },
+    ],
   });
-  await registry.register({ id: "acme-only", tools: [{ tool: "add" }], namespaces: ["acme"] });
+  await registry.register({
+    id: "acme-only",
+    tools: [{ kind: "tool", tool: "add" }],
+    namespaces: ["acme"],
+  });
   const server = new ZoryaServer({
     apiKeys: [API_KEY],
     workflows,
@@ -302,7 +310,10 @@ describe("/api/mcp-endpoints", () => {
       api("POST", "/api/mcp-endpoints", {
         id: "calc",
         title: "Calc",
-        tools: [{ tool: "add" }, { tool: "nope" }],
+        tools: [
+          { kind: "tool", tool: "add" },
+          { kind: "tool", tool: "nope" },
+        ],
       }),
     );
     expect(created.status).toBe(201);
@@ -311,11 +322,13 @@ describe("/api/mcp-endpoints", () => {
     const preview = await server.handle(api("GET", "/api/mcp-endpoints/calc/tools"));
     const body = (await preview.json()) as {
       tools: Array<{ name: string; parameters: { type: string } }>;
-      skipped: Array<{ tool: string; private: boolean; code: string }>;
+      skipped: Array<{ kind: string; ref: string; private: boolean; code: string }>;
     };
     expect(body.tools.map((t) => t.name)).toEqual(["add"]);
     expect(body.tools[0]?.parameters.type).toBe("object");
-    expect(body.skipped).toEqual([{ tool: "nope", private: false, code: "not_found" }]);
+    expect(body.skipped).toEqual([
+      { kind: "tool", ref: "nope", private: false, code: "not_found" },
+    ]);
 
     const edited = await server.handle(
       api("PATCH", "/api/mcp-endpoints/calc", { instructions: "Sums only." }, { "if-match": etag }),
@@ -344,7 +357,10 @@ describe("/api/mcp-endpoints", () => {
   it("rejects bad bodies and duplicate ids", async () => {
     const { server } = await boot();
     const bad = await server.handle(
-      api("POST", "/api/mcp-endpoints", { id: "x", tools: [{ tool: "add", name: "has space" }] }),
+      api("POST", "/api/mcp-endpoints", {
+        id: "x",
+        tools: [{ kind: "tool", tool: "add", name: "has space" }],
+      }),
     );
     expect(bad.status).toBe(400);
     const dup = await server.handle(api("POST", "/api/mcp-endpoints", { id: "math", tools: [] }));

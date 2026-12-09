@@ -3,6 +3,8 @@
 // MCP *server*; `ZoryaMcpServers` is the client side). Owns the endpoint
 // registry, the process-local private tools of file-defined endpoints, the
 // shared tool sources endpoints may reference, and the `mcp/` folder scan.
+// Endpoints may also expose the server's registered agents and workflows;
+// the server runs those (see `routes/mcp-endpoint-hosts.ts`).
 //
 // The host passes it as `ZoryaServerConfig.mcpEndpoints`; the server then
 // mounts `/api/mcp-endpoints/*` (CRUD + tool preview) and serves each
@@ -14,6 +16,7 @@ import {
   listAllVersioned,
   connectMcpEndpointInProcess,
   McpEndpointPrivateTools,
+  McpInputValidators,
   mergeToolSources,
   registerMcpEndpointDefinitions,
   resolveMcpEndpointTools,
@@ -21,10 +24,12 @@ import {
   type AgentTool,
   type ApplyDiscoveredResult,
   type McpClient,
+  type McpEndpointAgentHost,
   type McpEndpointDefinition,
   type ToolScope,
   type McpEndpointRegistry,
   type McpEndpointToolSource,
+  type McpEndpointWorkflowHost,
   type RegisteredMcpEndpoint,
   type ResolvedMcpEndpointTools,
   type ScanLoopHandle,
@@ -64,9 +69,36 @@ export interface ZoryaMcpEndpointsConfig {
   scan?: ZoryaMcpEndpointsScanConfig;
   /** Per-call limit for tools that set none (ms). Default 60 000. */
   defaultTimeoutMs?: number;
+  /**
+   * How long an exposed agent's tool waits for the turn's reply (ms) before
+   * answering `running`; the turn continues either way. Default 5 minutes.
+   */
+  agentWaitMs?: number;
+  /**
+   * Cap on the `waitMs` an exposed workflow's tools accept (ms): how long a
+   * call may wait for a run to end. Default 60 000.
+   */
+  maxWorkflowWaitMs?: number;
+  /**
+   * JSON Schema of a workflow's run input, advertised to MCP clients and
+   * checked before a run starts. Consulted first; on `null` / `undefined`
+   * the workflow builder's schema applies, and without one any JSON object.
+   */
+  workflowInputSchema?: (params: {
+    readonly workflow: string;
+    readonly version?: string;
+  }) =>
+    | Readonly<Record<string, unknown>>
+    | null
+    | undefined
+    | Promise<Readonly<Record<string, unknown>> | null | undefined>;
   /** Audit sink handed to elevated tools an endpoint exposes. */
   toolAuditLogger?: ToolAuditLogger;
-  /** Timer source for call timeouts and the scan loop. Default: system clock. */
+  /**
+   * Timer source for call timeouts, the bounded waits of exposed agents and
+   * workflows, and the scan loop. Default: the system clock (the server's
+   * clock for the waits).
+   */
   clock?: WallClock;
   /** Tools that threw during a call, for server-side logs. Default: console. */
   onToolError?: (params: {
@@ -80,8 +112,13 @@ export class ZoryaMcpEndpoints {
   readonly registry: McpEndpointRegistry;
   readonly privateTools = new McpEndpointPrivateTools();
   readonly defaultTimeoutMs: number | undefined;
+  readonly agentWaitMs: number | undefined;
+  readonly maxWorkflowWaitMs: number | undefined;
+  readonly workflowInputSchema: ZoryaMcpEndpointsConfig["workflowInputSchema"];
   readonly toolAuditLogger: ToolAuditLogger | undefined;
   readonly clock: WallClock | undefined;
+  /** Compiled workflow input validators, shared by every resolution. */
+  private readonly validators = new McpInputValidators();
   private readonly sources: ReadonlyArray<McpEndpointToolSource>;
   private readonly scanConfig: ZoryaMcpEndpointsScanConfig | undefined;
   private readonly initial: ReadonlyArray<McpEndpointDefinition>;
@@ -94,6 +131,9 @@ export class ZoryaMcpEndpoints {
     this.scanConfig = config.scan;
     this.initial = config.endpoints ?? [];
     this.defaultTimeoutMs = config.defaultTimeoutMs;
+    this.agentWaitMs = config.agentWaitMs;
+    this.maxWorkflowWaitMs = config.maxWorkflowWaitMs;
+    this.workflowInputSchema = config.workflowInputSchema;
     this.toolAuditLogger = config.toolAuditLogger;
     this.clock = config.clock;
     this.onToolErrorHook = config.onToolError;
@@ -104,12 +144,29 @@ export class ZoryaMcpEndpoints {
     return mergeToolSources(this.sources);
   }
 
-  /** What `endpoint` exposes right now, and what it had to leave out. */
-  resolveTools(endpoint: RegisteredMcpEndpoint): ResolvedMcpEndpointTools {
+  /**
+   * What `endpoint` exposes right now, and what it had to leave out. Agent
+   * and workflow bindings run through `hosts` (the server binds them to the
+   * request); without one they are left out as `unsupported`.
+   */
+  resolveTools(params: {
+    readonly endpoint: RegisteredMcpEndpoint;
+    readonly hosts?: {
+      readonly agents?: McpEndpointAgentHost;
+      readonly workflows?: McpEndpointWorkflowHost;
+    };
+  }): Promise<ResolvedMcpEndpointTools> {
+    const { endpoint, hosts } = params;
     return resolveMcpEndpointTools({
       endpoint,
       shared: this.sharedTools(),
       privateTools: this.privateTools.get(endpoint.id),
+      ...(hosts?.agents !== undefined && { agents: hosts.agents }),
+      ...(hosts?.workflows !== undefined && { workflows: hosts.workflows }),
+      ...(this.agentWaitMs !== undefined && { agentWaitMs: this.agentWaitMs }),
+      ...(this.maxWorkflowWaitMs !== undefined && { maxWorkflowWaitMs: this.maxWorkflowWaitMs }),
+      validators: this.validators,
+      ...(this.clock !== undefined && { clock: this.clock }),
     });
   }
 
@@ -147,14 +204,14 @@ export class ZoryaMcpEndpoints {
    * A client for `endpoint` (a pinned version) that speaks MCP in process,
    * calling its tools in `scope` — what a benchmark connects to.
    */
-  connectInProcess(params: {
+  async connectInProcess(params: {
     readonly endpoint: RegisteredMcpEndpoint;
     readonly scope: ToolScope;
   }): Promise<McpClient> {
     const { endpoint } = params;
     return connectMcpEndpointInProcess({
       endpoint,
-      tools: this.resolveTools(endpoint),
+      tools: await this.resolveTools({ endpoint }),
       scope: params.scope,
       ...(this.defaultTimeoutMs !== undefined && { defaultTimeoutMs: this.defaultTimeoutMs }),
       ...(this.toolAuditLogger !== undefined && { toolAuditLogger: this.toolAuditLogger }),

@@ -7,6 +7,8 @@
 //     .tool("calculate")                                 // shared, by name
 //     .tool({ tool: "currentTime", name: "now" })        // shared, renamed
 //     .tool(tool({ name: "lookupInvoice", ... }))        // private to "billing"
+//     .agent({ agent: "billing-bot", name: "ask_billing" }) // a registered agent
+//     .workflow("refund")                                // refund + refund_status
 //     .namespaces(["acme"])
 //     .build();
 //
@@ -20,10 +22,12 @@
 import {
   compileMcpEndpoint,
   mcpEndpoint,
+  type McpEndpointAgentEntry,
   type McpEndpointDefinition,
   type McpEndpointToolEntry,
+  type McpEndpointWorkflowEntry,
 } from "./define-mcp-endpoint.ts";
-import { MCP_ENDPOINT_TOOL_NAME } from "./types.ts";
+import { MCP_ENDPOINT_TOOL_NAME, MCP_ENDPOINT_WORKFLOW_STATUS_SUFFIX } from "./types.ts";
 
 export class McpEndpointBuilder {
   private readonly endpointId: string | undefined;
@@ -79,6 +83,26 @@ export class McpEndpointBuilder {
     return this;
   }
 
+  /**
+   * Expose a registered agent as one MCP tool that sends a message on a
+   * thread and answers with the agent's reply: its id, or
+   * `{ agent, version?, name?, description? }`.
+   */
+  agent(entry: string | McpEndpointAgentEntry): this {
+    this.entries.push(typeof entry === "string" ? { agent: entry } : entry);
+    return this;
+  }
+
+  /**
+   * Expose a registered workflow as two MCP tools, `<name>` (start a run)
+   * and `<name>_status` (read one): its name, or
+   * `{ workflow, version?, name?, description? }`.
+   */
+  workflow(entry: string | McpEndpointWorkflowEntry): this {
+    this.entries.push(typeof entry === "string" ? { workflow: entry } : entry);
+    return this;
+  }
+
   /** Capabilities that unlock elevated tools (as on a role). */
   capabilities(capabilities: ReadonlyArray<string>): this {
     this.capabilityList = [...capabilities];
@@ -117,8 +141,15 @@ export class McpEndpointBuilder {
     // registration. A placeholder id stands in when the file names it.
     const compiled = compileMcpEndpoint({ definition, fallbackId: "endpoint" });
     for (const binding of compiled.input.tools) {
-      if (binding.name !== undefined && !MCP_ENDPOINT_TOOL_NAME.test(binding.name)) {
-        throw new Error(`"${binding.name}" is not a valid MCP tool name`);
+      if (binding.name === undefined) continue;
+      const names =
+        binding.kind === "workflow"
+          ? [binding.name, `${binding.name}${MCP_ENDPOINT_WORKFLOW_STATUS_SUFFIX}`]
+          : [binding.name];
+      for (const name of names) {
+        if (!MCP_ENDPOINT_TOOL_NAME.test(name)) {
+          throw new Error(`"${name}" is not a valid MCP tool name`);
+        }
       }
     }
     return definition;

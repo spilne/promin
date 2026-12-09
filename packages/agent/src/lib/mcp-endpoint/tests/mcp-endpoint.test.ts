@@ -77,7 +77,7 @@ async function connect(params: {
   clock?: FakeWallClock;
   requestSignal?: AbortSignal;
 }): Promise<Client> {
-  const tools = resolveMcpEndpointTools({ endpoint: params.endpoint, shared: params.shared });
+  const tools = await resolveMcpEndpointTools({ endpoint: params.endpoint, shared: params.shared });
   const transport = new StreamableHTTPClientTransport(new URL("http://zorya.test/mcp/demo"), {
     fetch: (url, init) =>
       handleMcpEndpointRequest({
@@ -101,12 +101,12 @@ describe("MCP_ENDPOINT_KIND", () => {
     const registry = new InMemoryMcpEndpointRegistry();
     const entry = await registry.register({
       id: "billing",
-      tools: [{ tool: "add", name: "sum", extra: 1 } as never],
+      tools: [{ kind: "tool", tool: "add", name: "sum", extra: 1 } as never],
     });
     expect(entry.title).toBeNull();
     expect(entry.namespaces).toBeNull();
     expect(entry.trustClientApproval).toBe(false);
-    expect(entry.tools).toEqual([{ tool: "add", name: "sum" }]);
+    expect(entry.tools).toEqual([{ kind: "tool", tool: "add", name: "sum" }]);
   });
 
   it("rejects bad ids, names and namespaces", async () => {
@@ -115,7 +115,7 @@ describe("MCP_ENDPOINT_KIND", () => {
       RegistryInputError,
     );
     await expect(
-      registry.register({ id: "ok", tools: [{ tool: "add", name: "has space" }] }),
+      registry.register({ id: "ok", tools: [{ kind: "tool", tool: "add", name: "has space" }] }),
     ).rejects.toBeInstanceOf(RegistryInputError);
     await expect(
       registry.register({ id: "ok", tools: [], namespaces: [""] }),
@@ -124,7 +124,7 @@ describe("MCP_ENDPOINT_KIND", () => {
 });
 
 describe("resolveMcpEndpointTools", () => {
-  it("drops tools it cannot serve, with a reason", () => {
+  it("drops tools it cannot serve, with a reason", async () => {
     const approval = tool({ ...add, name: "pay", requireApproval: true });
     const off = tool({ ...add, name: "off", enabled: false });
     const admin = createElevatedTool({
@@ -136,22 +136,22 @@ describe("resolveMcpEndpointTools", () => {
         return "ok";
       },
     });
-    const resolved = resolveMcpEndpointTools({
+    const resolved = await resolveMcpEndpointTools({
       endpoint: recipe({
         tools: [
-          { tool: "add" },
-          { tool: "missing" },
-          { tool: "pay" },
-          { tool: "off" },
-          { tool: "admin" },
-          { tool: "add", name: "bad name" },
-          { tool: "whoami", name: "add" },
+          { kind: "tool", tool: "add" },
+          { kind: "tool", tool: "missing" },
+          { kind: "tool", tool: "pay" },
+          { kind: "tool", tool: "off" },
+          { kind: "tool", tool: "admin" },
+          { kind: "tool", tool: "add", name: "bad name" },
+          { kind: "tool", tool: "whoami", name: "add" },
         ],
       }),
       shared: { add, pay: approval, off, admin, whoami },
     });
     expect([...resolved.tools.keys()]).toEqual(["add"]);
-    expect(resolved.skipped.map((s) => `${s.tool}:${s.code}`)).toEqual([
+    expect(resolved.skipped.map((s) => `${s.ref}:${s.code}`)).toEqual([
       "missing:not_found",
       "pay:requires_approval",
       "off:disabled",
@@ -161,7 +161,7 @@ describe("resolveMcpEndpointTools", () => {
     ]);
   });
 
-  it("serves approval and elevated tools only when the endpoint opts in", () => {
+  it("serves approval and elevated tools only when the endpoint opts in", async () => {
     const pay = tool({ ...add, name: "pay", requireApproval: true });
     const admin = createElevatedTool({
       name: "admin",
@@ -170,9 +170,12 @@ describe("resolveMcpEndpointTools", () => {
       parameters: z.object({}),
       execute: async () => "ok",
     });
-    const resolved = resolveMcpEndpointTools({
+    const resolved = await resolveMcpEndpointTools({
       endpoint: recipe({
-        tools: [{ tool: "pay" }, { tool: "admin" }],
+        tools: [
+          { kind: "tool", tool: "pay" },
+          { kind: "tool", tool: "admin" },
+        ],
         trustClientApproval: true,
         capabilities: ["billing-admin"],
       }),
@@ -181,19 +184,21 @@ describe("resolveMcpEndpointTools", () => {
     expect([...resolved.tools.keys()]).toEqual(["pay", "admin"]);
   });
 
-  it("looks private bindings up in the endpoint's own tools only", () => {
-    const resolved = resolveMcpEndpointTools({
+  it("looks private bindings up in the endpoint's own tools only", async () => {
+    const resolved = await resolveMcpEndpointTools({
       endpoint: recipe({
         tools: [
-          { tool: "add", private: true },
-          { tool: "boom", private: true },
+          { kind: "tool", tool: "add", private: true },
+          { kind: "tool", tool: "boom", private: true },
         ],
       }),
       shared: { boom },
       privateTools: { add },
     });
     expect([...resolved.tools.keys()]).toEqual(["add"]);
-    expect(resolved.skipped).toEqual([{ tool: "boom", private: true, code: "not_found" }]);
+    expect(resolved.skipped).toEqual([
+      { kind: "tool", ref: "boom", private: true, code: "not_found" },
+    ]);
   });
 
   it("merges sources first-wins and reads registries live", () => {
@@ -215,10 +220,10 @@ describe("mcpEndpoint definitions", () => {
     });
     const split = splitMcpEndpointTools(def.tools);
     expect(split.bindings).toEqual([
-      { tool: "add" },
-      { tool: "boom", private: true },
-      { tool: "whoami", private: true, name: "me" },
-      { tool: "add", name: "plus" },
+      { kind: "tool", tool: "add" },
+      { kind: "tool", tool: "boom", private: true },
+      { kind: "tool", tool: "whoami", private: true, name: "me" },
+      { kind: "tool", tool: "add", name: "plus" },
     ]);
     expect(Object.keys(split.privateTools).sort()).toEqual(["boom", "whoami"]);
   });
@@ -254,7 +259,7 @@ describe("handleMcpEndpointRequest", () => {
     const endpoint = registered({
       title: "Demo",
       instructions: "Use add for sums.",
-      tools: [{ tool: "add", description: "Sum two numbers." }],
+      tools: [{ kind: "tool", tool: "add", description: "Sum two numbers." }],
     });
     const client = await connect({ endpoint, shared: { add } });
     expect(client.getServerVersion()).toMatchObject({ name: "promin-demo", title: "Demo" });
@@ -272,7 +277,7 @@ describe("handleMcpEndpointRequest", () => {
 
   it("calls a tool and returns text plus structured content", async () => {
     const client = await connect({
-      endpoint: registered({ tools: [{ tool: "add" }] }),
+      endpoint: registered({ tools: [{ kind: "tool", tool: "add" }] }),
       shared: { add },
     });
     const result = await client.callTool({ name: "add", arguments: { a: 2, b: 3 } });
@@ -291,7 +296,7 @@ describe("handleMcpEndpointRequest", () => {
       toModelOutput: (output) => output.status,
     });
     const client = await connect({
-      endpoint: registered({ tools: [{ tool: "receipt" }] }),
+      endpoint: registered({ tools: [{ kind: "tool", tool: "receipt" }] }),
       shared: { receipt },
     });
     const result = await client.callTool({ name: "receipt", arguments: {} });
@@ -302,7 +307,7 @@ describe("handleMcpEndpointRequest", () => {
 
   it("runs scoped tools in the caller's scope", async () => {
     const client = await connect({
-      endpoint: registered({ tools: [{ tool: "whoami" }] }),
+      endpoint: registered({ tools: [{ kind: "tool", tool: "whoami" }] }),
       shared: { whoami },
       scope: { namespaceId: "acme", resourceId: "alice" },
     });
@@ -313,7 +318,12 @@ describe("handleMcpEndpointRequest", () => {
 
   it("answers bad input, throws and unknown tools with isError results", async () => {
     const client = await connect({
-      endpoint: registered({ tools: [{ tool: "add" }, { tool: "boom" }] }),
+      endpoint: registered({
+        tools: [
+          { kind: "tool", tool: "add" },
+          { kind: "tool", tool: "boom" },
+        ],
+      }),
       shared: { add, boom },
     });
     const bad = await client.callTool({ name: "add", arguments: { a: "x" } });
@@ -337,7 +347,7 @@ describe("handleMcpEndpointRequest", () => {
       },
     });
     const client = await connect({
-      endpoint: registered({ tools: [{ tool: "hang" }] }),
+      endpoint: registered({ tools: [{ kind: "tool", tool: "hang" }] }),
       shared: { hang: untilDisconnect },
       requestSignal: controller.signal,
     });
@@ -353,7 +363,7 @@ describe("handleMcpEndpointRequest", () => {
   it("aborts a call at its timeout", async () => {
     const clock = FakeWallClock.create(0);
     const client = await connect({
-      endpoint: registered({ tools: [{ tool: "hang" }] }),
+      endpoint: registered({ tools: [{ kind: "tool", tool: "hang" }] }),
       shared: { hang },
       clock,
     });

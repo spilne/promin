@@ -35,15 +35,15 @@ const endpoint = {
   trust: "trusted",
   title: "Dining",
   instructions: "Book tables for the user.",
-  tools: [{ tool: "book_table" }],
+  tools: [{ kind: "tool", tool: "book_table" }],
   capabilities: [],
   namespaces: null,
   trustClientApproval: false,
   metadata: { description: null, tags: [] },
 } as unknown as RegisteredMcpEndpoint;
 
-function connect() {
-  const tools = resolveMcpEndpointTools({ endpoint, shared: { book_table: book } });
+async function connect() {
+  const tools = await resolveMcpEndpointTools({ endpoint, shared: { book_table: book } });
   return connectMcpClient({
     transport: new StreamableHTTPClientTransport(new URL("http://test/mcp/dining"), {
       fetch: (url, init) =>

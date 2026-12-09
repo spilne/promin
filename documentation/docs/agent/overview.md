@@ -24,6 +24,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
   - [Multi-command tools](#multi-command-tools)
   - [Built-in tools](#built-in-tools)
   - [MCP servers](#mcp-servers)
+  - [MCP endpoints](#mcp-endpoints)
   - [Sub-agents](#sub-agents)
 - [Memory](#memory)
 - [Retrieval (RAG)](#retrieval-rag)
@@ -477,6 +478,69 @@ description: Durable turns, tools, memory, retrieval, approvals and delegation.
   passed. `DefaultAgentToolCatalog({ mcp })` lists the servers' tools and
   reports the ones it could not list in `errors` as a code (the detail goes to
   `onError`).
+
+### MCP endpoints
+
+An MCP endpoint goes the other way: it publishes a host's tools, agents and
+workflows to MCP clients. Its recipe's `tools` is a list of bindings, each
+with an optional `name` and `description` that override what the client sees:
+
+| Binding                                    | Exposes                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------- |
+| `{ kind: "tool", tool, private? }`         | one tool: a shared tool by name, or one of the endpoint's own tools |
+| `{ kind: "agent", agent, version? }`       | one tool: `{ message, threadId? }` in, the agent's answer out       |
+| `{ kind: "workflow", workflow, version? }` | two tools: `<name>` starts a run, `<name>_status` reads one         |
+
+`mcpEndpoint()` (the files the `./mcp` folder scanner loads) and
+`McpEndpoint.builder()` write the same bindings with less ceremony:
+
+```ts
+import { McpEndpoint, mcpEndpoint } from "@promin/agent";
+
+export default mcpEndpoint({
+  title: "Support desk",
+  tools: [
+    "currentTime", // { kind: "tool", tool: "currentTime" }
+    { agent: "support-bot" },
+    { workflow: "refund", version: "3", name: "startRefund" },
+  ],
+});
+
+const ops = McpEndpoint.builder("ops")
+  .tool("listWorkflows")
+  .agent({ agent: "triage", description: "Triage an incident." })
+  .workflow("etl")
+  .build();
+```
+
+The registry (`MCP_ENDPOINT_KIND`) checks bindings on write: a known `kind`, a
+non-empty reference, a `name` an MCP client accepts, and `version` only on
+agent and workflow bindings. `resolveMcpEndpointTools()` turns a version into
+the tools to serve. A binding the host cannot serve is skipped with a code
+rather than failing the endpoint: `not_found`, `disabled`, `name_taken`,
+`invalid_name`, the tool refusals (`requires_approval`, `delegated`,
+`capability_missing`), and `unsupported` for an agent or workflow binding when
+the host passed no `agents` / `workflows` host (`McpEndpointAgentHost`,
+`McpEndpointWorkflowHost`). The host decides which agents and workflows a
+caller may see and run; Zorya implements both over its REST checks.
+
+- **Agents**: the tool is scoped, so it needs a namespace and a resource
+  (the resource owns the thread). Without `threadId` a new thread starts. The
+  answer is `{ status: "completed", threadId, text, finishReason }`. A turn
+  that stops on a tool approval answers
+  `{ status: "awaiting_approval", threadId, approvals }` (tool-call id, tool
+  name, input, expiry) at once instead of holding the call open; approvals are
+  decided where the host decides them, not over MCP. A turn still running
+  after `agentWaitMs` (default 5 minutes) answers `{ status: "running" }`.
+- **Workflows**: the start tool's `input` follows the workflow's registered
+  JSON Schema when the host has one (validated with the same sanitized Ajv as
+  MCP servers' schemas), and is otherwise any JSON object (default `{}`). It
+  answers `{ runId, status, ended, result?, error? }`. With `waitMs` it waits
+  for the run to end, at most `maxWorkflowWaitMs` (default 60 s); without it,
+  it answers right after the start. `<name>_status` takes `{ runId, waitMs? }`.
+- **Cancellation**: a wait stops when the MCP request is aborted or its time
+  is up. Only the wait stops: the agent turn and the workflow run are durable
+  and go on; read them later with another message or `<name>_status`.
 
 ### Sub-agents
 

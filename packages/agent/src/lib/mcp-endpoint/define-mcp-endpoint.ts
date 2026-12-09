@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // mcpEndpoint — define an MCP endpoint in a file under the scanned `mcp/`
 // folder. A definition may mix shared tools (by name) with tools defined
-// right there, which stay private to the endpoint:
+// right there, which stay private to the endpoint, and with registered
+// agents and workflows:
 //
 //   // mcp/billing.ts
 //   export default mcpEndpoint({
@@ -10,6 +11,8 @@
 //       "calculate",                                   // a shared tool
 //       { tool: "currentTime", name: "now" },          // shared, renamed
 //       tool({ name: "lookupInvoice", ... }),          // private to "billing"
+//       { agent: "billing-bot", name: "ask_billing" }, // a registered agent
+//       { workflow: "refund" },                        // refund + refund_status
 //     ],
 //   });
 //
@@ -21,12 +24,34 @@
 import type { AgentTool } from "../tool.ts";
 import {
   MCP_ENDPOINT_ID_PATTERN,
+  type McpEndpointBinding,
   type McpEndpointMetadata,
   type McpEndpointRecipeInput,
-  type McpEndpointToolBinding,
 } from "./types.ts";
 
 const BRAND = Symbol.for("promin.mcpEndpoint");
+
+/** A registered agent in a definition: one MCP tool that runs a thread turn. */
+export interface McpEndpointAgentEntry {
+  /** Registered agent id. */
+  readonly agent: string;
+  /** Pin an agent version. Default: the active one at call time. */
+  readonly version?: string;
+  /** Name the MCP client sees. Default: the agent id. */
+  readonly name?: string;
+  readonly description?: string;
+}
+
+/** A registered workflow in a definition: `<name>` starts a run, `<name>_status` reads one. */
+export interface McpEndpointWorkflowEntry {
+  /** Registered workflow name. */
+  readonly workflow: string;
+  /** Run this version. Default: the one new runs are routed to. */
+  readonly version?: string;
+  /** Name of the start tool. Default: the workflow name. */
+  readonly name?: string;
+  readonly description?: string;
+}
 
 /** A tools entry in a file definition. */
 export type McpEndpointToolEntry =
@@ -39,7 +64,9 @@ export type McpEndpointToolEntry =
       readonly tool: string | AgentTool<any, any>;
       readonly name?: string;
       readonly description?: string;
-    };
+    }
+  | McpEndpointAgentEntry
+  | McpEndpointWorkflowEntry;
 
 export interface McpEndpointDefinitionInput {
   /** Endpoint id. Default: the file basename, or the folder name for `<id>/index.ts`. */
@@ -75,10 +102,10 @@ export function isMcpEndpointDefinition(value: unknown): value is McpEndpointDef
  * tool without a name.
  */
 export function splitMcpEndpointTools(entries: ReadonlyArray<McpEndpointToolEntry>): {
-  readonly bindings: McpEndpointToolBinding[];
+  readonly bindings: McpEndpointBinding[];
   readonly privateTools: Record<string, AgentTool<any, any>>;
 } {
-  const bindings: McpEndpointToolBinding[] = [];
+  const bindings: McpEndpointBinding[] = [];
   const privateTools: Record<string, AgentTool<any, any>> = {};
   const addPrivate = (tool: AgentTool<any, any>): string => {
     if (typeof tool.name !== "string" || tool.name.length === 0) {
@@ -93,19 +120,41 @@ export function splitMcpEndpointTools(entries: ReadonlyArray<McpEndpointToolEntr
   };
   for (const entry of entries) {
     if (typeof entry === "string") {
-      bindings.push({ tool: entry });
-    } else if (isAgentTool(entry)) {
-      bindings.push({ tool: addPrivate(entry), private: true });
-    } else {
-      const overrides = {
-        ...(entry.name !== undefined && { name: entry.name }),
-        ...(entry.description !== undefined && { description: entry.description }),
-      };
-      if (typeof entry.tool === "string") {
-        bindings.push({ tool: entry.tool, ...overrides });
-      } else {
-        bindings.push({ tool: addPrivate(entry.tool), private: true, ...overrides });
+      bindings.push({ kind: "tool", tool: entry });
+      continue;
+    }
+    if (isAgentTool(entry)) {
+      bindings.push({ kind: "tool", tool: addPrivate(entry), private: true });
+      continue;
+    }
+    const overrides = {
+      ...(entry.name !== undefined && { name: entry.name }),
+      ...(entry.description !== undefined && { description: entry.description }),
+    };
+    if ("agent" in entry) {
+      if (typeof entry.agent !== "string" || entry.agent.length === 0) {
+        throw new Error("an agent entry needs a non-empty `agent` id");
       }
+      bindings.push({
+        kind: "agent",
+        agent: entry.agent,
+        ...(entry.version !== undefined && { version: entry.version }),
+        ...overrides,
+      });
+    } else if ("workflow" in entry) {
+      if (typeof entry.workflow !== "string" || entry.workflow.length === 0) {
+        throw new Error("a workflow entry needs a non-empty `workflow` name");
+      }
+      bindings.push({
+        kind: "workflow",
+        workflow: entry.workflow,
+        ...(entry.version !== undefined && { version: entry.version }),
+        ...overrides,
+      });
+    } else if (typeof entry.tool === "string") {
+      bindings.push({ kind: "tool", tool: entry.tool, ...overrides });
+    } else {
+      bindings.push({ kind: "tool", tool: addPrivate(entry.tool), private: true, ...overrides });
     }
   }
   return { bindings, privateTools };
@@ -148,16 +197,21 @@ export function compileMcpEndpoint(params: {
     }
     privateTools[name] = tool;
   }
-  const resolved = split.bindings.map((b) =>
-    !b.private && Object.hasOwn(folderTools, b.tool) ? { ...b, private: true } : b,
+  const resolved = split.bindings.map(
+    (b): McpEndpointBinding =>
+      b.kind === "tool" && !b.private && Object.hasOwn(folderTools, b.tool)
+        ? { ...b, private: true }
+        : b,
   );
-  const listed = new Set(resolved.filter((b) => b.private).map((b) => b.tool));
-  const bindings = [
+  const listed = new Set(
+    resolved.flatMap((b) => (b.kind === "tool" && b.private === true ? [b.tool] : [])),
+  );
+  const bindings: McpEndpointBinding[] = [
     ...resolved,
     ...Object.keys(folderTools)
       .filter((name) => !listed.has(name))
       .sort()
-      .map((name) => ({ tool: name, private: true })),
+      .map((name): McpEndpointBinding => ({ kind: "tool", tool: name, private: true })),
   ];
   const input: McpEndpointRecipeInput = {
     tools: bindings,

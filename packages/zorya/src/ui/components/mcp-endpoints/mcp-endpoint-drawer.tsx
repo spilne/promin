@@ -1,21 +1,31 @@
 // ---------------------------------------------------------------------------
 // McpEndpointDrawer — create or edit an MCP endpoint: its id, title,
-// instructions, the tools it exposes (shared tools, plus the endpoint's own
-// when it is file-defined) with optional per-tool name / description
-// overrides, the tenants that may use it, and a Connect panel with the URL
-// and ready-to-paste client config. Edit mode also shows what the saved
-// version actually exposes and why any binding was left out.
+// instructions, what it exposes (shared tools, the endpoint's own tools when
+// it is file-defined, registered agents and workflows) with optional
+// per-binding name / description overrides and version pins, the tenants
+// that may use it, and a Connect panel with the URL and ready-to-paste
+// client config. Edit mode also shows what the saved version actually
+// exposes and why any binding was left out.
 // ---------------------------------------------------------------------------
 
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../../api/client.ts";
 import type {
+  McpEndpointBinding,
   McpEndpointCatalogTool,
-  McpEndpointToolBinding,
   RegisteredMcpEndpoint,
 } from "../../../server/routes/mcp-endpoints.ts";
-import { formatNamespaces, parseList, parseNamespaces } from "../../lib/mcp-endpoint-form.ts";
+import {
+  bindingKey,
+  bindingRef,
+  exposedNames,
+  formatNamespaces,
+  parseList,
+  parseNamespaces,
+  patchBinding as applyBindingPatch,
+  type BindingPatch,
+} from "../../lib/mcp-endpoint-form.ts";
 import { useFetch } from "../../hooks/use-fetch.ts";
 import { useNamespace } from "../../hooks/use-namespace.ts";
 import { VersionsPanel } from "../ui/versions-panel.tsx";
@@ -34,18 +44,15 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
 
 const SKIP_REASONS: Record<string, string> = {
-  not_found: "no such tool",
-  disabled: "tool is disabled",
+  not_found: "not registered",
+  disabled: "disabled",
   requires_approval: "needs approval (enable “trust client approval”)",
   delegated: "sub-agent tools can't run over MCP",
   capability_missing: "elevated tool; add its capability",
   invalid_name: "not a valid MCP tool name",
   name_taken: "another tool already uses this name",
+  unsupported: "this server does not run it",
 };
-
-function bindingKey(b: { tool: string; private?: boolean }): string {
-  return `${b.private === true ? "private" : "shared"}:${b.tool}`;
-}
 
 export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved }: Props) {
   const isCreate = mode === "create";
@@ -61,7 +68,7 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
   const [capabilities, setCapabilities] = useState(endpoint.capabilities.join(", "));
   const [trustClientApproval, setTrustClientApproval] = useState(endpoint.trustClientApproval);
   const [enabled, setEnabled] = useState(endpoint.enabled);
-  const [bindings, setBindings] = useState<McpEndpointToolBinding[]>([...endpoint.tools]);
+  const [bindings, setBindings] = useState<McpEndpointBinding[]>([...endpoint.tools]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -82,31 +89,21 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
   const ownTools = catalog?.private[id] ?? [];
   const selected = useMemo(() => new Set(bindings.map(bindingKey)), [bindings]);
 
-  const toggle = (tool: string, isPrivate: boolean) => {
-    const key = bindingKey({ tool, private: isPrivate });
+  const toggle = (binding: McpEndpointBinding) => {
+    const key = bindingKey(binding);
     setBindings((prev) =>
-      selected.has(key)
-        ? prev.filter((b) => bindingKey(b) !== key)
-        : [...prev, { tool, ...(isPrivate && { private: true }) }],
+      selected.has(key) ? prev.filter((b) => bindingKey(b) !== key) : [...prev, binding],
     );
   };
-  const patchBinding = (key: string, patch: { name?: string; description?: string }) => {
+  const patchBinding = (key: string, patch: BindingPatch) => {
     setBindings((prev) =>
-      prev.map((b) => {
-        if (bindingKey(b) !== key) return b;
-        const next: McpEndpointToolBinding = { tool: b.tool, ...(b.private && { private: true }) };
-        const name = patch.name !== undefined ? patch.name : b.name;
-        const desc = patch.description !== undefined ? patch.description : b.description;
-        return {
-          ...next,
-          ...(name && { name }),
-          ...(desc && { description: desc }),
-        };
-      }),
+      prev.map((b) => (bindingKey(b) === key ? applyBindingPatch({ binding: b, patch }) : b)),
     );
   };
 
-  const badNames = bindings.filter((b) => b.name !== undefined && !TOOL_NAME_PATTERN.test(b.name));
+  const badNames = bindings.filter(
+    (b) => b.name !== undefined && exposedNames(b).some((n) => !TOOL_NAME_PATTERN.test(n)),
+  );
   const canSave = (!isCreate || idValid) && badNames.length === 0 && !saving;
 
   const onSubmit = async (e: Event) => {
@@ -221,46 +218,94 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
 
           <section class="space-y-2">
             <div class="text-xs text-base-content/60 uppercase tracking-wider">
-              Tools ({bindings.length})
+              Exposes ({bindings.length})
             </div>
             {ownTools.length > 0 && (
-              <ToolList
+              <PickList
                 heading="This endpoint's own tools"
-                tools={ownTools}
-                isPrivate
+                items={ownTools.map((t) => toolItem({ tool: t, isPrivate: true }))}
                 selected={selected}
                 onToggle={toggle}
               />
             )}
-            <ToolList
+            <PickList
               heading="Shared tools"
-              tools={catalog?.shared ?? []}
-              isPrivate={false}
+              items={(catalog?.shared ?? []).map((t) => toolItem({ tool: t, isPrivate: false }))}
               selected={selected}
               onToggle={toggle}
+            />
+            <PickList
+              heading="Agents (one tool: send a message, get the reply)"
+              items={(catalog?.agents ?? []).map((a) => ({
+                binding: { kind: "agent", agent: a.id },
+                label: a.id,
+                description: a.description ?? "",
+                badges: a.enabled ? [] : [{ text: "disabled", tone: "error" }],
+              }))}
+              selected={selected}
+              onToggle={toggle}
+              empty="No agents."
+            />
+            <PickList
+              heading="Workflows (two tools: start a run, read a run)"
+              items={(catalog?.workflows ?? []).map((w) => ({
+                binding: { kind: "workflow", workflow: w.name },
+                label: w.name,
+                description: "",
+                badges: [],
+              }))}
+              selected={selected}
+              onToggle={toggle}
+              empty="No workflows."
             />
             {bindings.length > 0 && (
               <div class="space-y-1">
                 <div class="text-[10px] text-base-content/50">
-                  Exposed as (leave blank to keep the tool's own name and description)
+                  Exposed as (leave blank to keep the default name and description; agents and
+                  workflows run their active version unless pinned)
                 </div>
                 {bindings.map((b) => {
                   const key = bindingKey(b);
-                  const nameBad = b.name !== undefined && !TOOL_NAME_PATTERN.test(b.name);
+                  const ref = bindingRef(b);
+                  const nameBad =
+                    b.name !== undefined && exposedNames(b).some((n) => !TOOL_NAME_PATTERN.test(n));
                   return (
-                    <div class="grid grid-cols-[10rem_10rem_1fr] gap-2 items-center" key={key}>
+                    <div class="grid grid-cols-[10rem_9rem_5rem_1fr] gap-2 items-center" key={key}>
                       <span class="font-mono text-xs truncate" title={key}>
-                        {b.tool}
-                        {b.private && <span class="badge badge-xs badge-ghost ml-1">own</span>}
+                        {ref}
+                        {b.kind === "tool" && b.private && (
+                          <span class="badge badge-xs badge-ghost ml-1">own</span>
+                        )}
+                        {b.kind !== "tool" && (
+                          <span class="badge badge-xs badge-info ml-1">{b.kind}</span>
+                        )}
                       </span>
                       <input
                         class={`input input-bordered input-xs font-mono ${nameBad ? "input-error" : ""}`}
-                        placeholder={b.tool}
+                        placeholder={ref}
+                        title={
+                          b.kind === "workflow"
+                            ? `Also exposes ${b.name || ref}_status to read a run`
+                            : undefined
+                        }
                         value={b.name ?? ""}
                         onInput={(e) =>
                           patchBinding(key, { name: (e.target as HTMLInputElement).value })
                         }
                       />
+                      {b.kind === "tool" ? (
+                        <span />
+                      ) : (
+                        <input
+                          class="input input-bordered input-xs font-mono"
+                          placeholder="active"
+                          title="Pin a version (blank: the active one)"
+                          value={b.version ?? ""}
+                          onInput={(e) =>
+                            patchBinding(key, { version: (e.target as HTMLInputElement).value })
+                          }
+                        />
+                      )}
                       <input
                         class="input input-bordered input-xs"
                         placeholder="description override"
@@ -352,7 +397,8 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
               </div>
               {exposed.skipped.map((s) => (
                 <div class="text-[11px] text-warning">
-                  <span class="font-mono">{s.tool}</span> left out: {SKIP_REASONS[s.code] ?? s.code}
+                  {s.kind !== "tool" && `${s.kind} `}
+                  <span class="font-mono">{s.ref}</span> left out: {SKIP_REASONS[s.code] ?? s.code}
                 </div>
               ))}
             </section>
@@ -371,7 +417,7 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
                 setReloadKey((k) => k + 1);
                 onSaved();
               }}
-              describe={(v) => `${v.tools.length} tools`}
+              describe={(v) => `${v.tools.length} exposed`}
             />
           )}
 
@@ -396,23 +442,51 @@ export function McpEndpointDrawer({ endpoint, mode, managedBy, onClose, onSaved 
   );
 }
 
-function ToolList(props: {
+/** One pickable row: the binding it adds, and how to show it. */
+interface PickItem {
+  readonly binding: McpEndpointBinding;
+  readonly label: string;
+  readonly description: string;
+  readonly badges: ReadonlyArray<{ text: string; tone: "warning" | "ghost" | "error" }>;
+}
+
+function toolItem(params: { tool: McpEndpointCatalogTool; isPrivate: boolean }): PickItem {
+  const { tool: t, isPrivate } = params;
+  return {
+    binding: { kind: "tool", tool: t.name, ...(isPrivate && { private: true }) },
+    label: t.name,
+    description: t.description,
+    badges: [
+      ...(t.requireApproval ? [{ text: "approval", tone: "warning" as const }] : []),
+      ...(t.kind !== "plain" ? [{ text: t.kind, tone: "ghost" as const }] : []),
+      ...(!t.enabled ? [{ text: "disabled", tone: "error" as const }] : []),
+    ],
+  };
+}
+
+const BADGE_TONE = {
+  warning: "badge-warning",
+  ghost: "badge-ghost",
+  error: "badge-error",
+} as const;
+
+function PickList(props: {
   heading: string;
-  tools: ReadonlyArray<McpEndpointCatalogTool>;
-  isPrivate: boolean;
+  items: ReadonlyArray<PickItem>;
   selected: ReadonlySet<string>;
-  onToggle: (tool: string, isPrivate: boolean) => void;
+  onToggle: (binding: McpEndpointBinding) => void;
+  empty?: string;
 }) {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
-  const tools = q
-    ? props.tools.filter((t) => `${t.name} ${t.description}`.toLowerCase().includes(q))
-    : props.tools;
+  const items = q
+    ? props.items.filter((i) => `${i.label} ${i.description}`.toLowerCase().includes(q))
+    : props.items;
   return (
     <div class="border border-base-300 rounded">
       <div class="flex items-center justify-between gap-2 px-2 py-1 border-b border-base-300">
         <span class="text-[11px] text-base-content/60">{props.heading}</span>
-        {props.tools.length > 8 && (
+        {props.items.length > 8 && (
           <input
             class="input input-ghost input-xs max-w-40"
             placeholder="filter…"
@@ -422,21 +496,25 @@ function ToolList(props: {
         )}
       </div>
       <div class="max-h-48 overflow-y-auto divide-y divide-base-200">
-        {tools.length === 0 && <div class="text-xs text-base-content/40 px-2 py-2">No tools.</div>}
-        {tools.map((t) => (
+        {items.length === 0 && (
+          <div class="text-xs text-base-content/40 px-2 py-2">{props.empty ?? "No tools."}</div>
+        )}
+        {items.map((item) => (
           <label class="flex items-start gap-2 px-2 py-1 cursor-pointer hover:bg-base-200">
             <input
               type="checkbox"
               class="checkbox checkbox-xs mt-0.5"
-              checked={props.selected.has(bindingKey({ tool: t.name, private: props.isPrivate }))}
-              onChange={() => props.onToggle(t.name, props.isPrivate)}
+              checked={props.selected.has(bindingKey(item.binding))}
+              onChange={() => props.onToggle(item.binding)}
             />
             <span class="min-w-0">
-              <span class="font-mono text-xs">{t.name}</span>
-              {t.requireApproval && <span class="badge badge-xs badge-warning ml-1">approval</span>}
-              {t.kind !== "plain" && <span class="badge badge-xs badge-ghost ml-1">{t.kind}</span>}
-              {!t.enabled && <span class="badge badge-xs badge-error ml-1">disabled</span>}
-              <span class="block text-[10px] text-base-content/50 truncate">{t.description}</span>
+              <span class="font-mono text-xs">{item.label}</span>
+              {item.badges.map((b) => (
+                <span class={`badge badge-xs ${BADGE_TONE[b.tone]} ml-1`}>{b.text}</span>
+              ))}
+              <span class="block text-[10px] text-base-content/50 truncate">
+                {item.description}
+              </span>
             </span>
           </label>
         ))}
@@ -477,7 +555,7 @@ function ConnectPanel({ id }: { id: string }) {
           ? `Namespace "${namespace}" from the namespace switcher.`
           : "Pick a namespace in the switcher to fill it in."}{" "}
         Operators can also use <span class="font-mono">/mcp/{id}</span> (global scope).
-        X-Zorya-Resource is needed only by tools that act for a resource.
+        X-Zorya-Resource is needed only by agents and by tools that act for a resource.
       </div>
     </section>
   );

@@ -754,12 +754,23 @@ export {
   type ResolvedMcpCredential,
 } from "./mcp/load-mcp-tools-from-recipe.ts";
 
-// MCP endpoints — host tools served over MCP (the server side of ./mcp).
+// MCP endpoints — host tools, agents and workflows served over MCP (the
+// server side of ./mcp).
 export {
   MCP_ENDPOINT_ID_PATTERN,
   MCP_ENDPOINT_TOOL_NAME,
+  MCP_ENDPOINT_WORKFLOW_STATUS_SUFFIX,
+  mcpEndpointBindingRef,
+  type McpEndpointAgentBinding,
+  type McpEndpointAgentHost,
+  type McpEndpointAgentInfo,
+  type McpEndpointAgentRunParams,
+  type McpEndpointAgentRunResult,
+  type McpEndpointBinding,
+  type McpEndpointBindingKind,
   type McpEndpointFilter,
   type McpEndpointMetadata,
+  type McpEndpointPendingApproval,
   type McpEndpointRecipe,
   type McpEndpointRecipeInput,
   type McpEndpointRegistry,
@@ -768,6 +779,11 @@ export {
   type McpEndpointSkippedTool,
   type McpEndpointToolBinding,
   type McpEndpointToolSource,
+  type McpEndpointWorkflowBinding,
+  type McpEndpointWorkflowCallParams,
+  type McpEndpointWorkflowHost,
+  type McpEndpointWorkflowInfo,
+  type McpEndpointWorkflowRun,
   type RegisteredMcpEndpoint,
   type RegisterMcpEndpointInput,
   type ResolvedMcpEndpointTools,
@@ -778,9 +794,11 @@ export {
   mcpEndpoint,
   splitMcpEndpointTools,
   type CompiledMcpEndpoint,
+  type McpEndpointAgentEntry,
   type McpEndpointDefinition,
   type McpEndpointDefinitionInput,
   type McpEndpointToolEntry,
+  type McpEndpointWorkflowEntry,
 } from "./mcp-endpoint/define-mcp-endpoint.ts";
 export { McpEndpointPrivateTools } from "./mcp-endpoint/mcp-endpoint-private-tools.ts";
 export { McpEndpoint, McpEndpointBuilder } from "./mcp-endpoint/mcp-endpoint-builder.ts";
@@ -788,8 +806,19 @@ export {
   mergeToolSources,
   readToolSource,
   resolveMcpEndpointTools,
+  type ResolveMcpEndpointToolsParams,
 } from "./mcp-endpoint/resolve-mcp-endpoint-tools.ts";
 export { connectMcpEndpointInProcess } from "./mcp-endpoint/connect-mcp-endpoint.ts";
+export {
+  createMcpAgentTool,
+  createMcpWorkflowTools,
+  DEFAULT_MCP_ENDPOINT_AGENT_WAIT_MS,
+  DEFAULT_MCP_ENDPOINT_MAX_WAIT_MS,
+  DEFAULT_MCP_ENDPOINT_WAIT_POLL_MS,
+  MAX_MCP_ENDPOINT_AGENT_MESSAGE_CHARS,
+  waitForMcpWorkflowRun,
+  type McpEndpointAgentRunning,
+} from "./mcp-endpoint/mcp-endpoint-target-tools.ts";
 export {
   DEFAULT_MCP_ENDPOINT_TOOL_TIMEOUT_MS,
   handleMcpEndpointRequest,

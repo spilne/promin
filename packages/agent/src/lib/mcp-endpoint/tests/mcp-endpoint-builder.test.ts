@@ -81,9 +81,9 @@ describe("registerMcpEndpointDefinitions", () => {
     const stored = await registry.get({ id: "billing" });
     expect(stored?.source).toBe(CODE_SOURCE);
     expect(stored?.tools).toEqual([
-      { tool: "calculate" },
-      { tool: "currentTime", name: "now" },
-      { tool: "lookupInvoice", private: true },
+      { kind: "tool", tool: "calculate" },
+      { kind: "tool", tool: "currentTime", name: "now" },
+      { kind: "tool", tool: "lookupInvoice", private: true },
     ]);
     expect(privateTools.get("billing").lookupInvoice).toBe(lookupInvoice);
 
@@ -109,7 +109,11 @@ describe("registerMcpEndpointDefinitions", () => {
     const registry = new InMemoryMcpEndpointRegistry();
     const privateTools = new McpEndpointPrivateTools();
     await registerMcpEndpointDefinitions({ registry, privateTools, definitions: [billing()] });
-    await registry.register({ id: "billing", tools: [{ tool: "calculate" }], promote: true });
+    await registry.register({
+      id: "billing",
+      tools: [{ kind: "tool", tool: "calculate" }],
+      promote: true,
+    });
     const result = await registerMcpEndpointDefinitions({
       registry,
       privateTools,
