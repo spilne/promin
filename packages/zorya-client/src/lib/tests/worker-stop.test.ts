@@ -284,6 +284,95 @@ describe("ZoryaWorker.stop", () => {
     expect(released).toContain("start-hung");
   });
 
+  it("keeps part of the stop budget to hand an abandoned run back and deregister", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const registry = new InMemoryWorkerRegistry({ clock });
+    const claim: WorkflowStartClaim = {
+      id: "start-slow",
+      workflowId: "run-slow",
+      workflowName: "job",
+      claimToken: "claim-slow",
+      enqueuedAt: 0,
+    };
+    let claimed = false;
+    let finishRun!: () => void;
+    const hungRun = new Promise<void>((resolve) => {
+      finishRun = resolve;
+    });
+    // The release takes a round trip: it lands only when the test says so.
+    const released: string[] = [];
+    let releaseCalls = 0;
+    let landRelease!: () => void;
+    const releaseLanded = new Promise<void>((resolve) => {
+      landRelease = resolve;
+    });
+    const client = {
+      url: "http://zorya.test",
+      storage,
+      workerRegistry: registry,
+      advertise: async () => {},
+      unadvertise: async () => {},
+      claimWorkflowStarts: async () => {
+        if (claimed) return [];
+        claimed = true;
+        return [claim];
+      },
+      heartbeatWorkflowStart: async () => true,
+      completeWorkflowStart: async () => true,
+      releaseWorkflowStart: async ({ id }: { id: string }) => {
+        releaseCalls++;
+        await releaseLanded;
+        released.push(id);
+        return true;
+      },
+    } as unknown as ZoryaClient;
+    const worker = new ZoryaWorker({
+      client,
+      workflows: [job],
+      workerId: "worker-slow",
+      concurrency: 1,
+      clock,
+      controlSocket: false,
+      pollWorkflowStarts: { intervalMs: 60_000, jitter: 0 },
+    });
+    Object.defineProperty(worker, "runner", {
+      value: { storage, run: () => hungRun } as unknown as WorkflowRunner,
+    });
+
+    worker.start();
+    await worker.ready();
+    await flush();
+    expect(worker.activeCount).toBe(1);
+
+    let stopped = false;
+    const stopping = worker.stop({ timeoutMs: 1_000 }).then(() => {
+      stopped = true;
+    });
+    // Run the clock until the worker gives up on the run and releases it.
+    let releaseSentAt: number | undefined;
+    for (let t = 0; t < 1_000 && releaseSentAt === undefined; t += 50) {
+      clock.advance(50);
+      await flush();
+      if (releaseCalls > 0) releaseSentAt = clock.currentTimeMs();
+    }
+    const stoppedBeforeReleaseLanded = stopped;
+    landRelease();
+    await flushUntil(() => stopped);
+    const stoppedAt = clock.currentTimeMs();
+    finishRun();
+    await stopping;
+
+    // The run was given up before the deadline, with time left to hand it
+    // back; stop waited for the release, deregistered, and kept the budget.
+    expect(releaseSentAt).toBeDefined();
+    expect(releaseSentAt!).toBeLessThan(1_000);
+    expect(stoppedBeforeReleaseLanded).toBe(false);
+    expect(released).toEqual(["start-slow"]);
+    expect((await registry.list())[0]?.status).toBe("retired");
+    expect(stoppedAt).toBeLessThanOrEqual(1_000);
+  });
+
   it("frees a slot after maxHoldMs and claims unrelated work", async () => {
     const clock = FakeWallClock.create(0);
     const storage = new InMemoryWorkflowStorage({ clock });

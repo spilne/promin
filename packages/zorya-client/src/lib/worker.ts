@@ -211,6 +211,13 @@ export const DEFAULT_POLL_INTERVAL_MS = 5_000;
 export const DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS = 1_000;
 /** Default spread of the idle poll wait (fraction of the interval). */
 export const DEFAULT_POLL_JITTER = 0.2;
+/**
+ * Share of a `stop({ timeoutMs })` budget kept for the handover — releasing
+ * abandoned runs' starts and deregistering — after runs had their time.
+ */
+export const STOP_HANDOVER_SHARE = 0.25;
+/** Most of a stop budget kept for the handover (ms). */
+export const MAX_STOP_HANDOVER_MS = 2_000;
 
 /** Counters of the claim path (`ZoryaWorker.stats`). */
 export interface ZoryaWorkerStats {
@@ -454,13 +461,23 @@ export class ZoryaWorker {
    * run locks and starts are released for another worker. A step already
    * running may still finish its external side effect, but its late state
    * write is rejected after the handover.
+   *
+   * Runs get the budget less a handover share (`STOP_HANDOVER_SHARE`, at
+   * most `MAX_STOP_HANDOVER_MS`); the releases and the deregistration use
+   * the rest, so a host that exits as soon as `stop` returns does not cut
+   * them off, and runs are not left to wait out their lock lease.
    */
   async stop(params: { timeoutMs?: number } = {}): Promise<void> {
     if (!this.started) return;
-    const deadlineAt =
-      params.timeoutMs === undefined
+    const now = this.clock.currentTimeMs();
+    const budgetMs = params.timeoutMs === undefined ? undefined : Math.max(0, params.timeoutMs);
+    const deadlineAt = budgetMs === undefined ? undefined : now + budgetMs;
+    const runsDeadlineAt =
+      budgetMs === undefined
         ? undefined
-        : this.clock.currentTimeMs() + Math.max(0, params.timeoutMs);
+        : now +
+          budgetMs -
+          Math.min(MAX_STOP_HANDOVER_MS, Math.floor(budgetMs * STOP_HANDOVER_SHARE));
     this.started = false;
     this.stopping = true;
     this.releaseWakeTimer?.handle.clear();
@@ -495,11 +512,11 @@ export class ZoryaWorker {
     this.controlOpen = false;
     this.claims?.setIntervalMs(this.pollFallbackMs);
 
-    await this.waitUntil({ promises: [claimStopTask], deadlineAt });
+    await this.waitUntil({ promises: [claimStopTask], deadlineAt: runsDeadlineAt });
 
     const running = [...this.inFlight.values()].map((r) => r.done);
     if (running.length > 0) {
-      const finished = await this.waitUntil({ promises: running, deadlineAt });
+      const finished = await this.waitUntil({ promises: running, deadlineAt: runsDeadlineAt });
       if (!finished) {
         for (const run of this.inFlight.values()) run.abort.abort(new ZoryaWorkerStoppingError());
         // Mark the starts released synchronously before the first await.
