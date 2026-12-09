@@ -9,6 +9,16 @@ function list(items: ReadonlyArray<string>): string {
   return items.length === 0 ? "(none)" : items.join(", ");
 }
 
+/** An "Attachments" row when attachments live outside the database. */
+function attachmentRows(params: {
+  readonly blobs: { readonly kind: string; readonly location: string } | undefined;
+  readonly storageKind: string;
+}): Array<[string, string]> {
+  const { blobs } = params;
+  if (blobs === undefined || blobs.kind === params.storageKind) return [];
+  return [["Attachments", `${blobs.kind} (${blobs.location})`]];
+}
+
 /** The banner `promin dev` and `promin start` print once the host serves. */
 export function formatBanner(params: {
   readonly mode: HostMode;
@@ -17,6 +27,8 @@ export function formatBanner(params: {
   readonly url: string;
   readonly dashboard: boolean;
   readonly storage: { readonly kind: "sqlite" | "postgres"; readonly location: string };
+  /** Where chat attachments live, when not in the database above. */
+  readonly blobs?: { readonly kind: string; readonly location: string };
   readonly summary: ProjectSummary;
   /** Restarts so far (`promin dev`); 0 on the first boot. */
   readonly generation?: number;
@@ -34,6 +46,7 @@ export function formatBanner(params: {
         : "not built (in the promin repo: bun run build:ui) — the API still serves",
     ],
     ["Storage", `${storage.kind} (${location})`],
+    ...attachmentRows({ blobs: params.blobs, storageKind: storage.kind }),
     ["Agents", list(summary.agents)],
     ["Tools", list(summary.tools)],
     ["Skills", list(summary.skills)],

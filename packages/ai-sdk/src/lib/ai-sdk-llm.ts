@@ -29,6 +29,7 @@ import type {
 } from "@ai-sdk/provider";
 import {
   assertMediaSupported,
+  sendableSource,
   LLMStreamInterruptedError,
   parseToolArguments,
   rateLimitHintFromHeaders,
@@ -367,7 +368,7 @@ function toUserParts(params: {
   return content.map((part): LanguageModelV4TextPart | LanguageModelV4FilePart => {
     if (part.type === "text") return { type: "text", text: part.text };
     assertMediaSupported({ provider: params.provider, support: params.contentSupport, part });
-    const { source } = part;
+    const source = sendableSource({ provider: params.provider, part });
     const mediaType =
       source.mediaType ?? (part.type === "image" ? "image" : "application/octet-stream");
     const filename = part.type === "file" ? part.filename : undefined;

@@ -21,6 +21,12 @@ export const DEFAULT_MAX_WEBHOOK_BODY_BYTES = 25 * 1_048_576;
  */
 export const DEFAULT_MAX_AGENT_TASK_BODY_BYTES = 16 * 1_048_576;
 
+/** Default body cap for blob uploads (`POST /api/blobs`), in bytes. */
+export const DEFAULT_MAX_BLOB_UPLOAD_BYTES = 32 * 1_048_576;
+
+/** The blob upload route. */
+const BLOB_UPLOAD_PATH = /^\/api\/blobs\/?$/;
+
 /** Agent turn routes: `/api/agents/:id/{invoke,stream,chat}` and `/api/agents/:id/threads/:threadId[/stream]`. */
 const AGENT_TURN_PATH =
   /^\/api\/agents\/[^/]+\/(?:invoke|stream|chat|threads\/[^/]+(?:\/stream)?)$/;
@@ -35,8 +41,12 @@ export function bodyLimitFor(params: {
   maxRequestBodySize: number;
   maxWebhookBodySize: number;
   maxAgentTaskBodySize: number;
+  maxBlobUploadBytes: number;
 }): number {
   if (params.path.startsWith("/webhooks/")) return params.maxWebhookBodySize;
+  if (params.method === "POST" && BLOB_UPLOAD_PATH.test(params.path)) {
+    return Math.max(params.maxRequestBodySize, params.maxBlobUploadBytes);
+  }
   if (params.method === "POST" && AGENT_TURN_PATH.test(params.path)) {
     return Math.max(params.maxRequestBodySize, params.maxAgentTaskBodySize);
   }

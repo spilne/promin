@@ -40,7 +40,9 @@ export {
   mediaPlaceholder,
   textPart,
 } from "./lib/content-text.ts";
+export type { BlobPartSource } from "./lib/content-text.ts";
 export type {
+  BlobMediaSource,
   ContentPart,
   FilePart,
   ImagePart,

@@ -74,4 +74,20 @@ describe("formatBanner", () => {
     expect(banner).toMatch(/Skills:\s+\(none\)/);
     expect(banner).toMatch(/Eval suites:\s+assistant-weather/);
   });
+
+  it("names where attachments live when they are not in the database", () => {
+    const base = {
+      mode: "start" as const,
+      name: "my-app",
+      root: "/work/app",
+      url: "http://127.0.0.1:4100",
+      dashboard: false,
+      storage: { kind: "postgres" as const, location: "db:5432/app" },
+      summary: { agents: [], tools: [], skills: [], workflows: [], evalSuites: [], models: [] },
+    };
+    expect(formatBanner({ ...base, blobs: base.storage })).not.toContain("Attachments");
+    expect(
+      formatBanner({ ...base, blobs: { kind: "s3", location: "s3://uploads/attachments/" } }),
+    ).toMatch(/Attachments:\s+s3 \(s3:\/\/uploads\/attachments\/\)/);
+  });
 });

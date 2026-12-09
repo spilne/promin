@@ -10,6 +10,7 @@
 
 import { useEffect, useState } from "preact/hooks";
 import { ChatPane, type Tenant } from "./agent-detail.tsx";
+import { BlobNamespace } from "./message-content.tsx";
 
 interface Props {
   /** The `__draft__`-prefixed recipe id to chat against. */
@@ -58,14 +59,16 @@ export function DraftTestModal({ draftId, sourceId, tenant, onClose }: Props) {
           </button>
         </header>
 
-        <ChatPane
-          agentId={draftId}
-          threadId={threadId}
-          tenant={tenant}
-          onTurnComplete={() => {}}
-          onInspect={() => {}}
-          onArchived={onClose}
-        />
+        <BlobNamespace.Provider value={tenant.namespaceId}>
+          <ChatPane
+            agentId={draftId}
+            threadId={threadId}
+            tenant={tenant}
+            onTurnComplete={() => {}}
+            onInspect={() => {}}
+            onArchived={onClose}
+          />
+        </BlobNamespace.Provider>
       </div>
     </>
   );

@@ -66,6 +66,16 @@ for await (const event of chat.streamMessage({
   once. When the attempts run out the stream ends with
   `{ type: "error", error: "connection_lost" }`. `resumeTurn({ threadId,
 lastEventId })` reattaches later, for example after a page reload.
+- **Attachments.** On a server with a blob store, `uploadBlob({ data,
+mediaType })` (`data`: `Blob`, `Uint8Array` or `ArrayBuffer`) stores the
+  bytes in the client's namespace (`POST /api/blobs`) and returns their
+  `BlobInfo` (`{ ref, mediaType, size, createdAt }`); send it as a part with
+  `imagePart({ blob: info })` or `filePart({ blob: info, filename })`.
+  `fetchBlob({ ref })` reads a blob back with the client's headers as a
+  `Blob` (use `URL.createObjectURL` to show an image); `blobUrl(ref)` is its
+  address, for an `<img src>` when the browser authenticates by cookie.
+  Large inline images and files are moved into the store by the server
+  anyway, so uploading first only keeps them out of the turn's request.
 - **Approvals and cancel.** `listApprovals`; `decideApproval` decides one
   and streams the resumed turn (its event ids continue); `approve` decides
   without reading the stream. `cancelTurn` stops a running turn: closing a

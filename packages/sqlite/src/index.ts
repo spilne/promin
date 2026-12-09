@@ -10,6 +10,7 @@ export {
   SqliteWorkflowSchemaStore,
   type SqliteWorkflowSchemaStoreConfig,
 } from "./lib/sqlite-workflow-schema-store.ts";
+export { SqliteBlobStore, type SqliteBlobStoreConfig } from "./lib/sqlite-blob-store.ts";
 export { SqliteStepQueue } from "./lib/sqlite-step-queue.ts";
 export { SqliteWorkerRegistry } from "./lib/sqlite-worker-registry.ts";
 export { SqliteNamespaceRegistry } from "./lib/sqlite-namespace-registry.ts";

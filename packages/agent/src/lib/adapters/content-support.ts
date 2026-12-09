@@ -5,7 +5,7 @@
 // silently dropped and an unsupported one fails fast without a retry.
 // ---------------------------------------------------------------------------
 
-import type { Base64MediaSource, MediaPart } from "../content-part.ts";
+import type { Base64MediaSource, MediaPart, UrlMediaSource } from "../content-part.ts";
 
 /** Which sources and media types one kind of part (image or file) may use. */
 export interface MediaSupport {
@@ -77,6 +77,11 @@ export function assertMediaSupported(params: {
   };
   if (!kind) return refuse(`${part.type} input is not supported`);
   const { source } = part;
+  if (source.type === "blob") {
+    return refuse(
+      "blob sources must be resolved to inline bytes first: give the LocalAgent `blobs`, or wrap the provider with blobResolvingLLM",
+    );
+  }
   if (source.type === "base64" && !kind.base64) {
     return refuse(`inline (base64) ${part.type}s are not supported; pass a URL`);
   }
@@ -97,4 +102,23 @@ export function assertMediaSupported(params: {
 /** A `data:` URL for inline bytes, as OpenAI-compatible APIs take them. */
 export function dataUrl(source: Base64MediaSource): string {
   return `data:${source.mediaType};base64,${source.data}`;
+}
+
+/**
+ * The part's source after {@link assertMediaSupported} accepted it: inline
+ * bytes or a URL, never an unresolved blob.
+ */
+export function sendableSource(params: {
+  provider: string;
+  part: MediaPart;
+}): Base64MediaSource | UrlMediaSource {
+  const { source } = params.part;
+  if (source.type === "blob") {
+    throw new UnsupportedContentError({
+      provider: params.provider,
+      part: params.part,
+      reason: "blob sources must be resolved to inline bytes first",
+    });
+  }
+  return source;
 }

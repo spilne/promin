@@ -27,6 +27,7 @@ import type { Message, ThinkingBlock, ToolCall } from "../message.ts";
 import type { MessageContent } from "../content-part.ts";
 import {
   assertMediaSupported,
+  sendableSource,
   COMMON_IMAGE_MEDIA_TYPES,
   dataUrl,
   type ContentSupport,
@@ -303,7 +304,7 @@ function toUserContent(params: {
   return content.map((part): InputContentPart => {
     if (part.type === "text") return { type: "input_text", text: part.text };
     assertMediaSupported({ provider, support: contentSupport, part });
-    const { source } = part;
+    const source = sendableSource({ provider, part });
     if (part.type === "image") {
       return {
         type: "input_image",

@@ -19,6 +19,7 @@ import {
   primaryKey,
   foreignKey,
   check,
+  customType,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { createLookupTable, type LookupBinding } from "./lookup-table.ts";
@@ -1562,4 +1563,31 @@ export const evalLiveScore = pgTable(
     index("eval_live_score_ns_agent_sampled_idx").on(t.namespaceId, t.agentId, t.sampledAt),
     index("eval_live_score_sampled_idx").on(t.sampledAt),
   ],
+);
+
+// ---------------------------------------------------------------------------
+// Blobs — content-addressed bytes (`PostgresBlobStore`): chat attachments
+// and other media too large for a message row or a journal. One row per
+// (scope, ref); `ref` is the SHA-256 of `data`, so rows never change.
+// `created_at` is a millisecond epoch stamped by the writing app's clock
+// and compared only against that clock (retention sweeps).
+// ---------------------------------------------------------------------------
+
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType: () => "bytea",
+  toDriver: (value) => Buffer.from(value.buffer, value.byteOffset, value.byteLength),
+  fromDriver: (value) => new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+});
+
+export const wfBlob = pgTable(
+  "wf_blob",
+  {
+    scope: text("scope").notNull(),
+    ref: text("ref").notNull(),
+    mediaType: text("media_type").notNull(),
+    size: bigint("size", { mode: "number" }).notNull(),
+    data: bytea("data").notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope, t.ref] })],
 );

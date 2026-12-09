@@ -7,7 +7,12 @@
 // ---------------------------------------------------------------------------
 
 import { afterEach, describe, expect, it } from "bun:test";
-import { InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
+import {
+  InMemoryBlobStore,
+  InMemoryWorkflowStorage,
+  createWorkflowRunner,
+  type BlobStore,
+} from "@promin/workflow";
 import { LocalWorkflows } from "../services/workflows/local-workflows.ts";
 import { ZoryaServer } from "../server.ts";
 import type { ListenOptions, Logger } from "../server-config.ts";
@@ -30,7 +35,9 @@ afterEach(() => {
   running = undefined;
 });
 
-function start(params: { storage?: InMemoryWorkflowStorage; listen?: ListenOptions } = {}): {
+function start(
+  params: { storage?: InMemoryWorkflowStorage; listen?: ListenOptions; blobs?: BlobStore } = {},
+): {
   base: string;
   storage: InMemoryWorkflowStorage;
 } {
@@ -47,6 +54,7 @@ function start(params: { storage?: InMemoryWorkflowStorage; listen?: ListenOptio
     workflows,
     logger: quietLogger,
     sseIntervalMs: 10,
+    ...(params.blobs !== undefined && { blobs: params.blobs }),
   });
   const handle = server.listen({ port: 0, hostname: "127.0.0.1", ...params.listen });
   running = { server, stop: handle.stop };
@@ -133,6 +141,46 @@ describe("request body limits", () => {
     }
     expect((await post("/api/agents/a/threads/t/stream", 5_000)).status).toBe(413);
     expect((await post("/api/agents/a/threads/t/compact", 2_000)).status).toBe(413);
+  });
+
+  it("gives blob uploads their own cap", async () => {
+    const { base } = start({
+      listen: { maxRequestBodySize: 1_000, maxBlobUploadBytes: 4_000 },
+      blobs: new InMemoryBlobStore(),
+    });
+    const upload = (size: number) =>
+      fetch(`${base}/api/blobs?namespaceId=ns`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new Uint8Array(size).fill(7),
+      });
+    const stored = await upload(3_000);
+    expect(stored.status).toBe(201);
+    expect(((await stored.json()) as { size: number }).size).toBe(3_000);
+    const tooLarge = await upload(5_000);
+    expect(tooLarge.status).toBe(413);
+    expect(((await tooLarge.json()) as { error: string }).error).toBe("payload_too_large");
+    // Only uploads get the larger cap.
+    const other = await fetch(`${base}/api/workflows/x/runs`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ input: "x".repeat(2_000) }),
+    });
+    expect(other.status).toBe(413);
+  });
+
+  it("serves HEAD of a blob with its length and no body", async () => {
+    const { base } = start({ blobs: new InMemoryBlobStore() });
+    const stored = await fetch(`${base}/api/blobs?namespaceId=ns`, {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: new Uint8Array(1_234).fill(1),
+    });
+    const { ref } = (await stored.json()) as { ref: string };
+    const res = await fetch(`${base}/api/blobs/${ref}?namespaceId=ns`, { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-length")).toBe("1234");
+    expect(res.headers.get("content-type")).toBe("image/png");
   });
 });
 

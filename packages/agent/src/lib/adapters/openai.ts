@@ -11,6 +11,7 @@ import type { Message, ToolCall } from "../message.ts";
 import type { MessageContent } from "../content-part.ts";
 import {
   assertMediaSupported,
+  sendableSource,
   COMMON_IMAGE_MEDIA_TYPES,
   dataUrl,
   UnsupportedContentError,
@@ -331,7 +332,7 @@ function toOpenAIUserContent(params: {
   return content.map((part): OpenAIContentPart => {
     if (part.type === "text") return { type: "text", text: part.text };
     assertMediaSupported({ provider, support: contentSupport, part });
-    const { source } = part;
+    const source = sendableSource({ provider, part });
     if (part.type === "image") {
       return {
         type: "image_url",

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import type { SecretsStorage } from "@promin/agent";
 import {
   FakeWallClock,
+  InMemoryBlobStore,
   InMemoryNamespaceRegistry,
   InMemoryWorkflowStorage,
   createWorkflowRunner,
@@ -104,6 +105,7 @@ describe("ZoryaServer.builder()", () => {
       mcp: stub<ZoryaMcpServers>("mcp"),
       mcpEndpoints: stub<ZoryaMcpEndpoints>("mcpEndpoints"),
       namespaces: new InMemoryNamespaceRegistry(),
+      blobs: new InMemoryBlobStore(),
       workflowBuilder: stub<ZoryaWorkflowBuilder>("workflowBuilder"),
       webhooks: { sources: { github: stub("github-source") } },
       remoteDeployments: { registry: stub("registry"), sweepIntervalMs: 1_000 },
@@ -145,6 +147,7 @@ describe("ZoryaServer.builder()", () => {
       .mcp(expected.mcp)
       .mcpEndpoints(expected.mcpEndpoints)
       .namespaces(expected.namespaces)
+      .blobs(expected.blobs)
       .workflowBuilder(expected.workflowBuilder)
       .webhooks(expected.webhooks)
       .remoteDeployments(expected.remoteDeployments)

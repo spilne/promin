@@ -12,12 +12,18 @@
 // which attaches to it instead of starting it twice). Leaving the iteration
 // only detaches: the turn runs on; `cancelTurn` stops it.
 //
+// Attachments: `uploadBlob` puts bytes into the server's blob store (in the
+// client's namespace) and returns their `BlobInfo`; send them as a `blob`
+// image or file part (`imagePart({ blob })`). `fetchBlob` reads a blob back
+// with the client's headers; `blobUrl` is its address, for `<img src>` when
+// the browser authenticates by cookie.
+//
 // Browser-safe: `fetch`, `ReadableStream` and `TextDecoder` only, and type
-// imports from `@promin/agent/browser`.
+// imports from `@promin/agent/browser` and `@promin/workflow`.
 // ---------------------------------------------------------------------------
 
 import type { MessageContent } from "@promin/agent/browser";
-import type { WallClock } from "@promin/workflow";
+import type { BlobInfo, WallClock } from "@promin/workflow";
 import { chatErrorFromResponse, ZoryaChatError } from "./chat-errors.ts";
 import {
   TERMINAL_CHAT_EVENTS,
@@ -420,6 +426,59 @@ export class ZoryaChatClient {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Blobs
+  // -------------------------------------------------------------------------
+
+  /**
+   * Store bytes in the server's blob store, in this client's namespace
+   * (`POST /api/blobs`), and return their info. The same bytes give the
+   * same ref. Send the result as a part: `imagePart({ blob: info })`.
+   * Refused with `ZoryaChatError` 404 when the server has no blob store,
+   * 413 `payload_too_large` over its upload cap.
+   */
+  async uploadBlob(params: {
+    readonly data: Blob | Uint8Array | ArrayBuffer;
+    readonly mediaType: string;
+    readonly signal?: AbortSignal;
+  }): Promise<BlobInfo> {
+    const res = await this.request({
+      method: "POST",
+      path: "/api/blobs",
+      raw: { data: params.data, mediaType: params.mediaType },
+      ...(params.signal !== undefined && { signal: params.signal }),
+    });
+    return (await res.json()) as BlobInfo;
+  }
+
+  /**
+   * A blob of this client's namespace (`GET /api/blobs/:ref`), read with
+   * the client's headers. Its `type` is the blob's media type. Use
+   * `URL.createObjectURL` on it to show an image the browser cannot fetch
+   * itself (the server wants an `Authorization` header).
+   */
+  async fetchBlob(params: { readonly ref: string; readonly signal?: AbortSignal }): Promise<Blob> {
+    const res = await this.request({
+      method: "GET",
+      path: `/api/blobs/${encodeURIComponent(params.ref)}`,
+      namespaceOnly: true,
+      accept: "*/*",
+      ...(params.signal !== undefined && { signal: params.signal }),
+    });
+    return await res.blob();
+  }
+
+  /**
+   * The address of a blob of this client's namespace. A browser loads it
+   * directly (`<img src>`) only when it authenticates by cookie; with an
+   * `Authorization` header use `fetchBlob`.
+   */
+  blobUrl(ref: string): string {
+    const url = new URL(`${this.baseUrl}/api/blobs/${encodeURIComponent(ref)}`);
+    url.searchParams.set("namespaceId", this.namespaceId);
+    return url.toString();
+  }
+
   /** The `useChat` endpoint of this agent: `POST /api/agents/:id/chat`. */
   get chatUrl(): string {
     return `${this.baseUrl}${this.agentPath("chat")}`;
@@ -452,6 +511,13 @@ export class ZoryaChatClient {
     readonly path: string;
     readonly query?: Record<string, string>;
     readonly body?: Record<string, unknown>;
+    /** Raw bytes as the body, scoped by the namespace in the query. */
+    readonly raw?: {
+      readonly data: Blob | Uint8Array | ArrayBuffer;
+      readonly mediaType: string;
+    };
+    /** Scope the query by namespace alone (namespace-wide routes). */
+    readonly namespaceOnly?: boolean;
     readonly headers?: Record<string, string>;
     readonly accept?: string;
     readonly signal?: AbortSignal;
@@ -459,10 +525,12 @@ export class ZoryaChatClient {
     const url = new URL(`${this.baseUrl}${params.path}`);
     if (params.body === undefined) {
       url.searchParams.set("namespaceId", this.namespaceId);
-      if (this.identity.resourceId !== undefined)
-        url.searchParams.set("resourceId", this.identity.resourceId);
-      if (this.identity.ownerId !== undefined)
-        url.searchParams.set("ownerId", this.identity.ownerId);
+      if (params.raw === undefined && params.namespaceOnly !== true) {
+        if (this.identity.resourceId !== undefined)
+          url.searchParams.set("resourceId", this.identity.resourceId);
+        if (this.identity.ownerId !== undefined)
+          url.searchParams.set("ownerId", this.identity.ownerId);
+      }
     }
     for (const [key, value] of Object.entries(params.query ?? {})) url.searchParams.set(key, value);
     const extra = typeof this.headers === "function" ? await this.headers() : (this.headers ?? {});
@@ -472,10 +540,17 @@ export class ZoryaChatClient {
       ...params.headers,
     };
     if (params.body !== undefined) headers["content-type"] = "application/json";
+    if (params.raw !== undefined) headers["content-type"] = params.raw.mediaType;
+    const body =
+      params.body !== undefined
+        ? JSON.stringify(params.body)
+        : params.raw !== undefined
+          ? rawBody(params.raw.data)
+          : undefined;
     const res = await this.fetchImpl(url.toString(), {
       method: params.method,
       headers,
-      ...(params.body !== undefined && { body: JSON.stringify(params.body) }),
+      ...(body !== undefined && { body }),
       ...(this.credentials !== undefined && { credentials: this.credentials }),
       ...(params.signal !== undefined && { signal: params.signal }),
     });
@@ -618,6 +693,16 @@ export class ZoryaChatClient {
       signal,
     });
   }
+}
+
+/** Bytes as a `fetch` body: a `Uint8Array` copied onto its own `ArrayBuffer`, the others as is. */
+function rawBody(data: Blob | Uint8Array | ArrayBuffer): Blob | ArrayBuffer {
+  if (data instanceof Uint8Array) {
+    const copy = new Uint8Array(data.byteLength);
+    copy.set(data);
+    return copy.buffer;
+  }
+  return data;
 }
 
 function randomKey(): string {

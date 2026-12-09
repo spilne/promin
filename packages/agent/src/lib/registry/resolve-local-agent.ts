@@ -13,7 +13,7 @@
 // gateway picks based on `backend.type`.
 // ---------------------------------------------------------------------------
 
-import type { WorkflowRunner } from "@promin/workflow";
+import type { BlobStore, WorkflowRunner } from "@promin/workflow";
 import { LocalAgent, type LocalAgentConfig } from "../agent/local-agent.ts";
 import type { LLMProvider } from "../llm-provider.ts";
 import type { MemoryStore } from "../memory/types.ts";
@@ -58,6 +58,10 @@ export interface ResolveLocalAgentDeps {
   readonly approvals?: PendingApprovalStore;
   /** See `LocalAgentConfig.approvalTtlMs`. */
   readonly approvalTtlMs?: number;
+  /** See `LocalAgentConfig.blobs`. Pass the host's shared store. */
+  readonly blobs?: BlobStore;
+  /** See `LocalAgentConfig.blobOffloadMinBytes`. */
+  readonly blobOffloadMinBytes?: number;
   /**
    * Resolve `(provider, modelId, apiKey?)` → `LLMProvider`. The host
    * typically builds this from a config map of API keys + provider
@@ -294,6 +298,10 @@ export async function resolveLocalAgent(
     memory: deps.memory,
     ...(deps.approvals !== undefined && { approvals: deps.approvals }),
     ...(deps.approvalTtlMs !== undefined && { approvalTtlMs: deps.approvalTtlMs }),
+    ...(deps.blobs && { blobs: deps.blobs }),
+    ...(deps.blobOffloadMinBytes !== undefined && {
+      blobOffloadMinBytes: deps.blobOffloadMinBytes,
+    }),
     namespaceId: deps.namespaceId,
     resourceId: deps.resourceId,
     // Capabilities gate elevated tools — see filterToolsByCapability. Sourced

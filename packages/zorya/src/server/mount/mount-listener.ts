@@ -10,6 +10,7 @@ import {
   DEFAULT_MAX_REQUEST_BODY_BYTES,
   DEFAULT_MAX_WEBHOOK_BODY_BYTES,
   DEFAULT_MAX_AGENT_TASK_BODY_BYTES,
+  DEFAULT_MAX_BLOB_UPLOAD_BYTES,
   bodyLimitFor,
   limitRequestBody,
 } from "../request-limits.ts";
@@ -42,6 +43,7 @@ export function serveListener(params: {
   const maxRequestBodySize = options.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
   const maxWebhookBodySize = options.maxWebhookBodySize ?? DEFAULT_MAX_WEBHOOK_BODY_BYTES;
   const maxAgentTaskBodySize = options.maxAgentTaskBodySize ?? DEFAULT_MAX_AGENT_TASK_BODY_BYTES;
+  const maxBlobUploadBytes = options.maxBlobUploadBytes ?? DEFAULT_MAX_BLOB_UPLOAD_BYTES;
   const srv = BunGlobal.serve({
     port,
     hostname,
@@ -49,7 +51,9 @@ export function serveListener(params: {
     idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT_SECONDS,
     // Transport ceiling above the per-path limits so those can answer
     // with a JSON 413 (Bun's own 413 has no body).
-    maxRequestBodySize: 2 * Math.max(maxRequestBodySize, maxWebhookBodySize, maxAgentTaskBodySize),
+    maxRequestBodySize:
+      2 *
+      Math.max(maxRequestBodySize, maxWebhookBodySize, maxAgentTaskBodySize, maxBlobUploadBytes),
     fetch: async (req, server) => {
       inFlight.enter();
       try {
@@ -65,6 +69,7 @@ export function serveListener(params: {
             maxRequestBodySize,
             maxWebhookBodySize,
             maxAgentTaskBodySize,
+            maxBlobUploadBytes,
           }),
         });
         if (limited instanceof Response) return limited;

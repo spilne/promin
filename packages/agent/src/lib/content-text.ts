@@ -30,19 +30,29 @@ export function textPart(text: string): TextPart {
   return { type: "text", text };
 }
 
+/** A blob a `BlobStore` returned: its ref, media type and size. */
+export interface BlobPartSource {
+  readonly ref: string;
+  readonly mediaType: string;
+  readonly size?: number;
+}
+
 /**
- * An image part, inline (`data` base64 + `mediaType`) or by `url`.
+ * An image part, inline (`data` base64 + `mediaType`), by `url`, or by
+ * `blob` (the `BlobInfo` a `BlobStore` returned).
  *
  * @example
  * ```ts
  * imagePart({ data: pngBase64, mediaType: "image/png", alt: "invoice scan" });
  * imagePart({ url: "https://example.com/chart.png" });
+ * imagePart({ blob: await blobs.put({ data: pngBytes, mediaType: "image/png" }) });
  * ```
  */
 export function imagePart(
   params:
     | { readonly data: string; readonly mediaType: string; readonly alt?: string }
-    | { readonly url: string; readonly mediaType?: string; readonly alt?: string },
+    | { readonly url: string; readonly mediaType?: string; readonly alt?: string }
+    | { readonly blob: BlobPartSource; readonly alt?: string },
 ): ImagePart {
   return {
     type: "image",
@@ -52,7 +62,8 @@ export function imagePart(
 }
 
 /**
- * A file part (e.g. a PDF), inline (`data` base64 + `mediaType`) or by `url`.
+ * A file part (e.g. a PDF), inline (`data` base64 + `mediaType`), by `url`,
+ * or by `blob`.
  *
  * @example
  * ```ts
@@ -62,7 +73,8 @@ export function imagePart(
 export function filePart(
   params:
     | { readonly data: string; readonly mediaType: string; readonly filename?: string }
-    | { readonly url: string; readonly mediaType?: string; readonly filename?: string },
+    | { readonly url: string; readonly mediaType?: string; readonly filename?: string }
+    | { readonly blob: BlobPartSource; readonly filename?: string },
 ): FilePart {
   return {
     type: "file",
@@ -74,9 +86,14 @@ export function filePart(
 function mediaSource(
   params:
     | { readonly data: string; readonly mediaType: string }
-    | { readonly url: string; readonly mediaType?: string },
+    | { readonly url: string; readonly mediaType?: string }
+    | { readonly blob: BlobPartSource },
 ): MediaSource {
   if ("data" in params) return { type: "base64", mediaType: params.mediaType, data: params.data };
+  if ("blob" in params) {
+    const { ref, mediaType, size } = params.blob;
+    return { type: "blob", ref, mediaType, ...(size !== undefined && { size }) };
+  }
   return {
     type: "url",
     url: params.url,
@@ -152,7 +169,9 @@ function canonicalPart(part: ContentPart): unknown[] {
   const src =
     source.type === "base64"
       ? [source.type, source.mediaType, source.data]
-      : [source.type, source.url, source.mediaType ?? null];
+      : source.type === "blob"
+        ? [source.type, source.ref, source.mediaType]
+        : [source.type, source.url, source.mediaType ?? null];
   return [part.type, src, (part.type === "image" ? part.alt : part.filename) ?? null];
 }
 

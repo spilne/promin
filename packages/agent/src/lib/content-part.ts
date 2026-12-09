@@ -11,8 +11,10 @@
 //
 // Inline media is stored wherever the message is: the thread's message row,
 // the turn's workflow input, and the input of every later turn whose loaded
-// history still holds the message. Use `url` sources for large or reused
-// media.
+// history still holds the message. A `blob` source instead names bytes in a
+// `BlobStore` (`@promin/workflow`) by content ref, so those places hold only
+// the ref; a `LocalAgent` given `blobs` moves inline media there itself and
+// reads it back just before each model call (`blob-media.ts`).
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
@@ -38,10 +40,26 @@ export const UrlMediaSourceSchema = z
   })
   .strict();
 
+/**
+ * Bytes held in a `BlobStore` under their content ref (`sha256-<hex>`), in
+ * the scope of the run's namespace. Resolved to inline bytes before the
+ * provider sees the message.
+ */
+export const BlobMediaSourceSchema = z
+  .object({
+    type: z.literal("blob"),
+    ref: z.string().regex(/^sha256-[0-9a-f]{64}$/, "expected a blob ref (sha256-<64 hex>)"),
+    mediaType: z.string().regex(MEDIA_TYPE, "expected a media type such as image/png"),
+    /** Size in bytes, when known. */
+    size: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+
 /** Where an image's or file's bytes come from. */
 export const MediaSourceSchema = z.discriminatedUnion("type", [
   Base64MediaSourceSchema,
   UrlMediaSourceSchema,
+  BlobMediaSourceSchema,
 ]);
 
 export const TextPartSchema = z.object({ type: z.literal("text"), text: z.string() }).strict();
@@ -78,6 +96,7 @@ export const MessageContentSchema = z.union([
 
 export type Base64MediaSource = z.infer<typeof Base64MediaSourceSchema>;
 export type UrlMediaSource = z.infer<typeof UrlMediaSourceSchema>;
+export type BlobMediaSource = z.infer<typeof BlobMediaSourceSchema>;
 export type MediaSource = z.infer<typeof MediaSourceSchema>;
 export type TextPart = z.infer<typeof TextPartSchema>;
 export type ImagePart = z.infer<typeof ImagePartSchema>;

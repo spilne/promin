@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 
 import type { OutboundPolicy, RemoteDeploymentRegistry, SecretsStorage } from "@promin/agent";
-import type { NamespaceRegistry, WallClock } from "@promin/workflow";
+import type { BlobStore, NamespaceRegistry, WallClock } from "@promin/workflow";
 import type { WorkerRegistry } from "@promin/workflow/distributed";
 import type { AuthConfig } from "./auth.ts";
 import type { MetricsProvider } from "./routes/metrics.ts";
@@ -238,6 +238,17 @@ export interface ZoryaServerConfig extends AuthConfig {
    */
   namespaces?: NamespaceRegistry;
   /**
+   * Optional blob store for chat attachments (`InMemoryBlobStore`,
+   * `FileSystemBlobStore`, `S3BlobStore`, `SqliteBlobStore`,
+   * `PostgresBlobStore`). When set, mounts `POST /api/blobs` (upload, needs
+   * `thread:send` in the namespace) and `GET`/`HEAD /api/blobs/:ref`
+   * (download, needs `thread:read`); a blob's scope is its namespace. Pass
+   * the same instance to `resolveLocalAgent({ blobs })`, so agents move a
+   * turn's inline media into it and read uploaded blobs back. Unset: the
+   * routes answer 404.
+   */
+  blobs?: BlobStore;
+  /**
    * Optional webhook ingress — POST /webhooks/:source/:agentId routes
    * external events into a registered agent after `zorya-v1` signature
    * verification (HMAC over timestamp, delivery id, scope and body) and
@@ -316,6 +327,11 @@ export interface ListenOptions {
    * below `maxRequestBodySize`.
    */
   maxAgentTaskBodySize?: number;
+  /**
+   * Largest blob upload body (`POST /api/blobs`), in bytes. Default:
+   * 32 MiB. Never below `maxRequestBodySize`.
+   */
+  maxBlobUploadBytes?: number;
   /** Seconds a connection may sit idle before Bun closes it. Default: 60 (max 255). */
   idleTimeout?: number;
   /**

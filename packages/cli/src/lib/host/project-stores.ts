@@ -23,6 +23,7 @@ import type {
 } from "@promin/evals";
 import {
   PgSchedulerStorage,
+  PostgresBlobStore,
   PostgresNamespaceRegistry,
   PostgresWorkflowStorage,
   migrate,
@@ -47,6 +48,7 @@ import {
 import {
   SystemWallClock,
   createWorkflowRunner,
+  type BlobStore,
   type NamespaceRegistry,
   type WallClock,
   type WorkflowRunner,
@@ -78,6 +80,8 @@ export interface ProjectStores {
   readonly evalGateRegistry: EvalGateRegistry;
   readonly evalRunStore: EvalRunStore;
   readonly evalDatasetStore: EvalDatasetStore;
+  /** Chat attachments, in the same database (a table in the SQLite file, or in Postgres). */
+  readonly blobStore: BlobStore;
   /** Present when a secrets passphrase was given. */
   readonly secretsStorage?: SecretsStorage;
   /** Close the database connection. Call after the server stopped. */
@@ -114,6 +118,7 @@ export function openSqliteStores(params: {
     evalGateRegistry: stack.evalGateRegistry,
     evalRunStore: stack.evalRunStore,
     evalDatasetStore: stack.evalDatasetStore,
+    blobStore: stack.blobStore,
     ...(stack.secretsStorage !== undefined && { secretsStorage: stack.secretsStorage }),
     close: async () => {
       stack.db.close();
@@ -167,6 +172,7 @@ export async function openPostgresStores(params: {
       evalGateRegistry: new PostgresEvalGateRegistry({ db, clock }),
       evalRunStore: new PostgresEvalRunStore({ db }),
       evalDatasetStore: new PostgresEvalDatasetStore({ db }),
+      blobStore: new PostgresBlobStore({ db, clock }),
       ...(params.secretsPassphrase !== undefined && {
         secretsStorage: new PostgresSecretsStorage({
           db,

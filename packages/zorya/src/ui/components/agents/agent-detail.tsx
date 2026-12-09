@@ -29,10 +29,11 @@ import {
 import {
   ATTACHMENT_ACCEPT,
   AttachmentList,
+  BlobNamespace,
   MAX_ATTACHMENT_BYTES,
   MessageContentView,
   attachmentBytes,
-  readAttachment,
+  uploadAttachment,
 } from "./message-content.tsx";
 
 interface AgentDetailProps {
@@ -129,7 +130,7 @@ export function AgentDetail({
 
   const threads = threadsResp?.threads ?? [];
 
-  return (
+  const page = (
     <Page space="none">
       <div class="flex flex-col gap-3">
         <div class="flex items-start justify-between gap-3">
@@ -265,6 +266,9 @@ export function AgentDetail({
       )}
     </Page>
   );
+  // Blob attachments in the chat, trace and memory views resolve in the
+  // tenant's namespace.
+  return <BlobNamespace.Provider value={tenant.namespaceId}>{page}</BlobNamespace.Provider>;
 }
 
 function AgentMetaBadges({
@@ -693,6 +697,8 @@ export function ChatPane({
   const [draft, setDraft] = useState("");
   // Images / files attached to the next message.
   const [attachments, setAttachments] = useState<MediaPart[]>([]);
+  // An attachment upload is in flight; Send waits for it.
+  const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<PendingAssistant | null>(null);
   // Optimistic user-message bubble — rendered the moment the user hits
@@ -818,26 +824,35 @@ export function ChatPane({
 
   const attach = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const picked = [...files];
+    // Checked before uploading, so an oversized pick stores nothing.
+    const pickedBytes = picked.reduce((sum, file) => sum + file.size, 0);
+    if (attachmentBytes(attachments) + pickedBytes > MAX_ATTACHMENT_BYTES) {
+      toast(`Attachments are limited to ${MAX_ATTACHMENT_BYTES / 1_048_576} MiB per message`, {
+        variant: "error",
+      });
+      return;
+    }
+    setUploading(true);
     try {
-      const added = await Promise.all([...files].map((file) => readAttachment(file)));
-      const next = [...attachments, ...added];
-      if (attachmentBytes(next) > MAX_ATTACHMENT_BYTES) {
-        toast(`Attachments are limited to ${MAX_ATTACHMENT_BYTES / 1_048_576} MiB per message`, {
-          variant: "error",
-        });
-        return;
-      }
-      setAttachments(next);
+      // Uploaded to the tenant namespace's blob store; the message then
+      // carries refs, not bytes.
+      const added = await Promise.all(
+        picked.map((file) => uploadAttachment({ file, namespaceId: tenant.namespaceId })),
+      );
+      setAttachments((current) => [...current, ...added]);
     } catch (err) {
       toast(`Attach failed: ${err instanceof Error ? err.message : String(err)}`, {
         variant: "error",
       });
+    } finally {
+      setUploading(false);
     }
   };
 
   const send = () => {
     const text = draft.trim();
-    if ((!text && attachments.length === 0) || pending) return;
+    if ((!text && attachments.length === 0) || pending || uploading) return;
     // Plain text stays a string; with attachments the task is parts.
     const task: MessageContent =
       attachments.length === 0 ? text : [...(text ? [textPart(text)] : []), ...attachments];
@@ -1057,10 +1072,10 @@ export function ChatPane({
         <button
           class="btn btn-sm btn-ghost"
           onClick={() => fileInputRef.current?.click()}
-          disabled={!!pending}
+          disabled={!!pending || uploading}
           title="Attach images or PDFs to the next message"
         >
-          Attach
+          {uploading ? "Uploading…" : "Attach"}
         </button>
         <textarea
           class="textarea textarea-bordered textarea-sm flex-1 resize-none"
@@ -1084,7 +1099,7 @@ export function ChatPane({
           <button
             class="btn btn-sm btn-primary"
             onClick={send}
-            disabled={!draft.trim() && attachments.length === 0}
+            disabled={uploading || (!draft.trim() && attachments.length === 0)}
           >
             Send
           </button>

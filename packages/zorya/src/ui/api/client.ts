@@ -87,6 +87,9 @@ import type {
   RegisteredMcpEndpoint,
 } from "../../server/routes/mcp-endpoints.ts";
 import type { McpServersCatalogResponse } from "../../server/services/mcp/zorya-mcp-servers.ts";
+import type { BlobInfo } from "../../server/routes/blobs.ts";
+
+export type { BlobInfo };
 
 export type { McpServersCatalogResponse };
 import type {
@@ -1679,6 +1682,33 @@ export const api = {
       resumeUrl: threadStreamResumeUrl({ id, threadId, scope: body }),
       handlers,
     });
+  },
+
+  /**
+   * POST /api/blobs — store an attachment's bytes in the namespace's blob
+   * store; send the returned info as a `blob` part. 404 `not_found` when
+   * the server has no blob store.
+   */
+  uploadBlob(params: { namespaceId: string; data: Blob; mediaType: string }): Promise<BlobInfo> {
+    return req<BlobInfo>(`/api/blobs?namespaceId=${encodeURIComponent(params.namespaceId)}`, {
+      method: "POST",
+      headers: { "content-type": params.mediaType },
+      body: params.data,
+    });
+  },
+
+  /**
+   * GET /api/blobs/:ref — an attachment's bytes, read with the dashboard's
+   * credentials (an `<img src>` cannot send the operator key).
+   */
+  async fetchBlob(params: { namespaceId: string; ref: string }): Promise<Blob> {
+    const headers = new Headers(authHeader());
+    const res = await fetchWithRetry({
+      url: `${BASE}/api/blobs/${encodeURIComponent(params.ref)}?namespaceId=${encodeURIComponent(params.namespaceId)}`,
+      init: { headers },
+    });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return await res.blob();
   },
 
   /**

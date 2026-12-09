@@ -9,6 +9,7 @@ import type { Message, ToolCall } from "../message.ts";
 import type { MessageContent } from "../content-part.ts";
 import {
   assertMediaSupported,
+  sendableSource,
   UnsupportedContentError,
   type ContentSupport,
 } from "./content-support.ts";
@@ -265,7 +266,8 @@ function toOllamaUserMessage(params: {
       continue;
     }
     assertMediaSupported({ provider: PROVIDER, support: contentSupport, part });
-    if (part.type === "file" || part.source.type === "url") {
+    const source = sendableSource({ provider: PROVIDER, part });
+    if (part.type === "file" || source.type === "url") {
       // `/api/chat` has no file input and no image URLs, whatever `contentSupport` says.
       throw new UnsupportedContentError({
         provider: PROVIDER,
@@ -276,7 +278,7 @@ function toOllamaUserMessage(params: {
             : "image URLs are not supported; pass the bytes inline (base64)",
       });
     }
-    images.push(part.source.data);
+    images.push(source.data);
   }
   return { role: "user", content: texts.join("\n"), ...(images.length > 0 && { images }) };
 }

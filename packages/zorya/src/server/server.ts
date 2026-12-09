@@ -22,7 +22,12 @@
 // ---------------------------------------------------------------------------
 
 import type { SecretsStorage } from "@promin/agent";
-import type { NamespaceRegistry, WallClock, WorkflowVersionRegistry } from "@promin/workflow";
+import type {
+  BlobStore,
+  NamespaceRegistry,
+  WallClock,
+  WorkflowVersionRegistry,
+} from "@promin/workflow";
 import { SystemWallClock } from "@promin/workflow";
 import { InMemoryWorkerRegistry, type WorkerRegistry } from "@promin/workflow/distributed";
 import { Router, jsonError } from "./router.ts";
@@ -69,6 +74,7 @@ import {
   type ZoryaCluster,
 } from "./services/workflows/index.ts";
 import { mountAgents } from "./mount/mount-agents.ts";
+import { mountBlobs } from "./mount/mount-blobs.ts";
 import {
   AuthPlanes,
   isMcpEndpointPath,
@@ -179,6 +185,8 @@ export class ZoryaServer {
    * here and active.
    */
   readonly namespaces?: NamespaceRegistry;
+  /** Chat attachment bytes behind `/api/blobs` (`ZoryaServerConfig.blobs`). */
+  readonly blobs?: BlobStore;
   /** Deletes ended runs past their retention age. Present with `config.retention`. */
   readonly retention?: RunRetention;
   /** Settles interrupted agent runs; unset without agents or with `turnRecovery: false`. */
@@ -237,6 +245,7 @@ export class ZoryaServer {
     if (config.workflowBuilder) this.workflowBuilder = config.workflowBuilder;
     if (config.secrets) this.secrets = config.secrets;
     if (config.namespaces) this.namespaces = config.namespaces;
+    if (config.blobs) this.blobs = config.blobs;
     this.channels = Object.freeze([...(config.channels ?? [])]);
     const channelIds = new Set<string>();
     for (const channel of this.channels) {
@@ -626,6 +635,14 @@ export class ZoryaServer {
         ...(config.sseIntervalMs !== undefined && {
           sseIntervalMs: config.sseIntervalMs,
         }),
+      });
+    }
+    if (this.blobs) {
+      mountBlobs({
+        router,
+        blobs: this.blobs,
+        namespaces,
+        authorizeScope: this.agents?.authorizeScope,
       });
     }
     if (this.skills) mountSkills({ router, skills: this.skills, agents: this.agents });

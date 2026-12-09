@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // createSqliteZoryaStack — every store a single-process Zorya needs, on one
-// Bun SQLite database.
+// Bun SQLite database, chat attachments (`blobStore`) included: one file to
+// back up, and `":memory:"` stays fully ephemeral.
 // ---------------------------------------------------------------------------
 
 import { mkdirSync } from "node:fs";
@@ -15,6 +16,7 @@ import {
 } from "@promin/workflow";
 import {
   type SqliteDatabase,
+  SqliteBlobStore,
   SqliteNamespaceRegistry,
   SqliteSchedulerStorage,
   SqliteWorkerRegistry,
@@ -115,14 +117,19 @@ export interface SqliteZoryaStack {
   readonly remoteDeploymentRegistry: SqliteRemoteDeploymentRegistry;
   /** Drafts and published versions of builder workflows (`ZoryaWorkflowBuilder`). */
   readonly workflowSchemaStore: SqliteWorkflowSchemaStore;
+  /**
+   * Chat attachments and other blobs, in the same database file
+   * (`ZoryaServerConfig.blobs` and `resolveLocalAgent({ blobs })`).
+   */
+  readonly blobStore: SqliteBlobStore;
   /** Present when `secretsPassphrase` was given. */
   readonly secretsStorage?: SqliteSecretsStorage;
 }
 
 /**
  * Open (or create) one SQLite database with WAL and foreign keys on, and
- * build the workflow, scheduler, worker-protocol, namespace, agent and secrets stores
- * on it, plus a runner over the workflow storage. For local apps, demos,
+ * build the workflow, scheduler, worker-protocol, namespace, agent, blob and secrets
+ * stores on it, plus a runner over the workflow storage. For local apps, demos,
  * tests and small single-process deployments; larger ones build each store
  * themselves (or replace some of these, e.g. agent state on Postgres).
  *
@@ -187,6 +194,7 @@ export function createSqliteZoryaStack(config: SqliteZoryaStackConfig): SqliteZo
     liveScoreStore: SqliteLiveScoreStore.make({ db: sqlite }),
     remoteDeploymentRegistry: new SqliteRemoteDeploymentRegistry({ db: sqlite, clock }),
     workflowSchemaStore: SqliteWorkflowSchemaStore.make({ db: sqlite }),
+    blobStore: SqliteBlobStore.make({ db: sqlite, clock }),
     ...(config.secretsPassphrase !== undefined && {
       secretsStorage: SqliteSecretsStorage.make({
         db: sqlite,

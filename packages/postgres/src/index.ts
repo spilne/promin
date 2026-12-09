@@ -103,3 +103,4 @@ export {
   type MetricsQuery,
   type WorkflowMetricsSummary,
 } from "./lib/pg-workflow-metrics.ts";
+export { PostgresBlobStore, type PostgresBlobStoreConfig } from "./lib/postgres-blob-store.ts";

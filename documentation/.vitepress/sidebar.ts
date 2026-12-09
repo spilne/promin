@@ -32,6 +32,10 @@ export const sidebar = [
         link: "/docs/agent/overview",
       },
       {
+        text: "Attachments and blob storage",
+        link: "/docs/agent/attachments",
+      },
+      {
         text: "Agent graphs",
         link: "/docs/agent/dags",
       },

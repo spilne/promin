@@ -1026,6 +1026,7 @@ export type {
 // Message content — text, image and file parts.
 export {
   Base64MediaSourceSchema,
+  BlobMediaSourceSchema,
   ContentPartSchema,
   FilePartSchema,
   ImagePartSchema,
@@ -1051,8 +1052,19 @@ export {
   prependText,
   textPart,
 } from "./content-text.ts";
+export type { BlobPartSource } from "./content-text.ts";
+export {
+  BlobBytesCache,
+  blobResolvingLLM,
+  DEFAULT_BLOB_CACHE_BYTES,
+  DEFAULT_OFFLOAD_MIN_BYTES,
+  offloadInlineMedia,
+  offloadMessagesMedia,
+  resolveBlobMedia,
+} from "./blob-media.ts";
 export type {
   Base64MediaSource,
+  BlobMediaSource,
   ContentPart,
   FilePart,
   ImagePart,
@@ -1109,6 +1121,7 @@ export { rateLimitHintFromHeaders } from "./adapters/rate-limit-headers.ts";
 export {
   assertMediaSupported,
   COMMON_IMAGE_MEDIA_TYPES,
+  sendableSource,
   UnsupportedContentError,
 } from "./adapters/content-support.ts";
 export type { ContentSupport, MediaSupport } from "./adapters/content-support.ts";

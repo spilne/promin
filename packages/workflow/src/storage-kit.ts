@@ -73,3 +73,11 @@ export {
   parseNamespaceStatus,
   type NormalizedNamespaceCreate,
 } from "./lib/namespaces/namespace-registry.ts";
+
+// Blob store implementers: argument checks every `BlobStore` applies alike.
+export {
+  assertBlobCursor,
+  assertBlobMediaType,
+  blobListLimit,
+  blobScope,
+} from "./lib/blob/blob-store.ts";

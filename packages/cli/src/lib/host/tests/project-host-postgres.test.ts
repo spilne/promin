@@ -32,6 +32,7 @@ postgresDescribe("startProjectHost on Postgres", (pg) => {
     host = await startProjectHost({ project, mode: "start", env, logger: quiet, uiDir: null });
     expect(host.storage.kind).toBe("postgres");
     expect(host.storage.location).not.toContain("test@");
+    expect(host.blobs).toEqual(host.storage);
     expect(existsSync(path.join(dir, ".promin"))).toBe(false);
     expect((await host.summary()).agents).toEqual(["helper"]);
 
@@ -42,6 +43,20 @@ postgresDescribe("startProjectHost on Postgres", (pg) => {
       body: JSON.stringify({ task: "time?", namespaceId: "default", resourceId: "me" }),
     });
     expect(((await invoked.json()) as { text: string }).text).toBe('tool said {"at":"noon"}');
+
+    // Attachments are stored in the same database.
+    const uploaded = await fetch(`${host.url}/api/blobs?namespaceId=default`, {
+      method: "POST",
+      headers: { authorization: "Bearer key", "content-type": "application/pdf" },
+      body: new TextEncoder().encode("%PDF-1.7"),
+    });
+    expect(uploaded.status).toBe(201);
+    const { ref } = (await uploaded.json()) as { ref: string };
+    const downloaded = await fetch(`${host.url}/api/blobs/${ref}?namespaceId=default`, {
+      headers: { authorization: "Bearer key" },
+    });
+    expect(await downloaded.text()).toBe("%PDF-1.7");
+    expect(downloaded.headers.get("content-disposition")).toBe("attachment");
 
     // A second boot on the same database finds the agent already registered.
     await host.stop();

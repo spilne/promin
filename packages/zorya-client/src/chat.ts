@@ -5,4 +5,5 @@
 // ---------------------------------------------------------------------------
 
 export * from "./lib/chat/index.ts";
-export type { ContentPart, MessageContent, Message } from "@promin/agent/browser";
+export type { BlobMediaSource, ContentPart, MessageContent, Message } from "@promin/agent/browser";
+export type { BlobInfo } from "@promin/workflow";

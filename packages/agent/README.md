@@ -101,7 +101,7 @@ const answer = await (await thread.send({ task: "Summarise that." })).text;
 
 ### Images and files
 
-A task is a string or a list of content parts: `textPart(text)`, `imagePart(...)` and `filePart(...)` (e.g. a PDF). An image or file gives its bytes inline (`data` base64 + `mediaType`) or by `url`. Plain text stays a plain string end to end; only messages that carry media become parts.
+A task is a string or a list of content parts: `textPart(text)`, `imagePart(...)` and `filePart(...)` (e.g. a PDF). An image or file gives its bytes inline (`data` base64 + `mediaType`), by `url`, or by `blob` (a ref into a `BlobStore`). Plain text stays a plain string end to end; only messages that carry media become parts.
 
 ```ts
 import { filePart, imagePart, textPart } from "@promin/agent";
@@ -118,7 +118,7 @@ const run = await thread.send({
 - `UserMessage.content` is `MessageContent` (`string | readonly ContentPart[]`, validated by `MessageContentSchema`). `contentText(content)` reads the text; `describeContent(content)` renders text with a placeholder per part (`[image: receipt]`), which is what compaction, distillation, the `turn.start` event and retrieval queries see. Assistant output and tool results stay text.
 - Adapters send parts natively: Anthropic `image` / `document` blocks (base64 or URL; PDFs), OpenAI `image_url` and `file` parts (images inline or by URL, PDFs inline), Gemini inline images, llama.cpp images inline or by URL (a server with `--mmproj`), Ollama inline images in `images`. A part the provider can't take — a file to Ollama, a URL where only bytes are accepted, an unsupported media type — fails the call before the request with `UnsupportedContentError` (`provider`, `partType`, `sourceType`, `mediaType`), which `classifyLLMError` reports as `permanent`: never dropped, never retried. `openai`, `ollama` and `llamacpp` take `contentSupport` to declare what a compatible server or text-only model accepts (`{}` refuses every part).
 - Token estimates count text by characters and each image / file as a flat `IMAGE_TOKEN_ESTIMATE` (1 600) / `FILE_TOKEN_ESTIMATE` (4 000), never the base64; budgets, compaction and context trimming use them.
-- Size: inline bytes are stored wherever the message is — the thread's message row (every store keeps messages as JSON), the turn's workflow input, and the input of each later turn whose loaded history still holds the message. The engine's journal entries (think, tool and compaction results) don't repeat them. Prefer `url` sources for large or reused media.
+- Size: inline bytes are stored wherever the message is — the thread's message row (every store keeps messages as JSON), the turn's workflow input, and the input of each later turn whose loaded history still holds the message. The engine's journal entries (think, tool and compaction results) don't repeat them. Give the agent a blob store (`LocalAgentConfig.blobs`) and inline media moves there before the turn starts: rows and journals hold a `blob` ref, and the bytes are read back just before each model call. See [Attachments and blob storage](https://github.com/spilne/promin/blob/main/packages/agent/attachments.md).
 
 ### Side effects in hooks
 

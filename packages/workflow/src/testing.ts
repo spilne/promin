@@ -42,3 +42,7 @@ export {
   type NamespaceRegistrySuiteFactoryParams,
   type NamespaceRegistryTestSuiteOptions,
 } from "./lib/namespaces/namespace-registry-test-suite.ts";
+export {
+  blobStoreTestSuite,
+  type BlobStoreTestSuiteOptions,
+} from "./lib/blob/blob-store-test-suite.ts";

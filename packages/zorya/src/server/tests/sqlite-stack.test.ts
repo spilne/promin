@@ -60,6 +60,20 @@ describe("createSqliteZoryaStack", () => {
     expect(tables).toContain("promin_wf_namespaces");
   });
 
+  it("keeps blobs in the shared database", async () => {
+    const clock = FakeWallClock.create(1_700_000_000_000);
+    const stack = open({ path: ":memory:", clock });
+    const data = new TextEncoder().encode("attachment");
+    const info = await stack.blobStore.put({ scope: "acme", data, mediaType: "text/plain" });
+    expect(info.createdAt).toBe(1_700_000_000_000);
+    expect((await stack.blobStore.get({ scope: "acme", ref: info.ref }))?.data).toEqual(data);
+    const tables = stack.db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all()
+      .map((r) => r.name);
+    expect(tables).toContain("promin_blobs");
+  });
+
   it("creates the database file's directory and shares one database", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "zorya-stack-"));
     dirs.push(dir);

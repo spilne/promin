@@ -64,6 +64,15 @@ opens the remote-worker plane, `PROMIN_SECRETS_PASSPHRASE` the secrets
 vault. Projects scaffolded by `create-promin` include a `Dockerfile` and a
 `compose.yaml` that run it next to Postgres.
 
+Chat attachments (`/api/blobs`, and the inline images and files agents move
+out of a turn) are stored in the same database: a table in the SQLite file,
+or in Postgres. To keep them in an S3-compatible bucket instead, set
+`PROMIN_BLOB_S3_BUCKET` (the variable `storage.blobs.s3BucketEnv` names);
+the endpoint, region and credentials come from Bun's standard variables,
+`S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` and
+`S3_SESSION_TOKEN` (or their `AWS_` forms), and `storage.blobs.s3Prefix`
+sets a key prefix. `promin dev` always keeps attachments in its SQLite file.
+
 ## Project layout
 
 | Path             | Discovered                                               |
@@ -92,18 +101,18 @@ export default defineConfig({
 });
 ```
 
-| Field       | Default                                                    | Meaning                                             |
-| ----------- | ---------------------------------------------------------- | --------------------------------------------------- |
-| `name`      | `package.json` name                                        | Shown in the banner                                 |
-| `port`      | `4100`                                                     | HTTP port                                           |
-| `hostname`  | `127.0.0.1` (dev), `0.0.0.0` (start)                       | Interface to bind                                   |
-| `dataDir`   | `.promin`                                                  | SQLite files                                        |
-| `dirs`      | `src/agents`, `src/tools`, `src/skills`, …                 | Where each kind of definition lives                 |
-| `storage`   | `{ postgresUrlEnv: "DATABASE_URL" }`                       | Postgres URL variable; `sqlitePath` for `start`     |
-| `providers` | Anthropic, OpenAI, Ollama                                  | Each enabled by its variable; `models` lists ids    |
-| `models`    | `[]`                                                       | Project-supplied `LLMProvider`s, e.g. offline stubs |
-| `auth`      | `ZORYA_API_KEY`, `ZORYA_WORKER_API_KEY`, `insecure: false` | Key variables for `start`                           |
-| `secrets`   | `{ passphraseEnv: "PROMIN_SECRETS_PASSPHRASE" }`           | Secrets vault passphrase variable                   |
+| Field       | Default                                                    | Meaning                                                                                                                             |
+| ----------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `name`      | `package.json` name                                        | Shown in the banner                                                                                                                 |
+| `port`      | `4100`                                                     | HTTP port                                                                                                                           |
+| `hostname`  | `127.0.0.1` (dev), `0.0.0.0` (start)                       | Interface to bind                                                                                                                   |
+| `dataDir`   | `.promin`                                                  | SQLite files                                                                                                                        |
+| `dirs`      | `src/agents`, `src/tools`, `src/skills`, …                 | Where each kind of definition lives                                                                                                 |
+| `storage`   | `{ postgresUrlEnv: "DATABASE_URL" }`                       | Postgres URL variable; `sqlitePath` for `start`; `blobs: { s3BucketEnv: "PROMIN_BLOB_S3_BUCKET", s3Prefix? }` for attachments in S3 |
+| `providers` | Anthropic, OpenAI, Ollama                                  | Each enabled by its variable; `models` lists ids                                                                                    |
+| `models`    | `[]`                                                       | Project-supplied `LLMProvider`s, e.g. offline stubs                                                                                 |
+| `auth`      | `ZORYA_API_KEY`, `ZORYA_WORKER_API_KEY`, `insecure: false` | Key variables for `start`                                                                                                           |
+| `secrets`   | `{ passphraseEnv: "PROMIN_SECRETS_PASSPHRASE" }`           | Secrets vault passphrase variable                                                                                                   |
 
 Built-in providers: `ANTHROPIC_API_KEY` enables `anthropic` models,
 `OPENAI_API_KEY` `openai` ones, `OLLAMA_URL` `ollama` ones. A recipe naming a

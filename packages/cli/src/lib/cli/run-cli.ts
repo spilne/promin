@@ -111,6 +111,7 @@ async function runHost(params: {
       url: host.url,
       dashboard: host.dashboard,
       storage: host.storage,
+      blobs: host.blobs,
       summary: await host.summary(),
       generation: Number.isInteger(generation) ? generation : 0,
     }),

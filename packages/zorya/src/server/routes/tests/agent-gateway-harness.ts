@@ -25,6 +25,7 @@ import {
   FakeWallClock,
   InMemoryWorkflowStorage,
   createWorkflowRunner,
+  type BlobStore,
   type NamespaceRegistry,
 } from "@promin/workflow";
 import { LocalWorkflows, ZoryaAgents, ZoryaDags } from "../../../index.ts";
@@ -68,6 +69,8 @@ export interface HarnessOpts {
   backend?: AgentBackend;
   /** Override agent materialization (used by remote-proxy contract tests). */
   resolve?: (recipe: RegisteredAgent) => Agent | Promise<Agent>;
+  /** One blob store for both the agents and the server's `/api/blobs`. */
+  blobs?: BlobStore;
 }
 
 export async function bootAgents(opts: HarnessOpts = {}) {
@@ -111,6 +114,7 @@ export async function bootAgents(opts: HarnessOpts = {}) {
           approvals,
           llm: () => llm,
           tools: opts.tools ?? {},
+          ...(opts.blobs && { blobs: opts.blobs }),
         });
         return (opts.wrapAgent ? opts.wrapAgent(agent) : agent) as never;
       }),
@@ -134,6 +138,7 @@ export async function bootAgents(opts: HarnessOpts = {}) {
     ...(secrets && { secrets }),
     ...(dags && { dags }),
     ...(opts.namespaces && { namespaces: opts.namespaces }),
+    ...(opts.blobs && { blobs: opts.blobs }),
   });
   return {
     server,

@@ -20,7 +20,7 @@ import {
   tool,
   type LLMProvider,
 } from "@promin/agent";
-import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";
+import { createWorkflowRunner, InMemoryBlobStore, InMemoryWorkflowStorage } from "@promin/workflow";
 import { z } from "zod";
 import { LocalWorkflows, ZoryaAgents, ZoryaServer } from "../../src/index.ts";
 
@@ -88,6 +88,9 @@ export async function createChatDemoServer(): Promise<ZoryaServer> {
   const memory = new InMemoryMemoryStore();
   const approvals = new InMemoryPendingApprovalStore();
   const registry = new InMemoryAgentRegistry();
+  // Attachments: clients upload to /api/blobs, and the agent moves inline
+  // images of a turn here. The server and the agent share the one store.
+  const blobs = new InMemoryBlobStore();
   const llm = scriptedModel();
   await registry.register({
     id: CHAT_DEMO_AGENT,
@@ -113,12 +116,13 @@ export async function createChatDemoServer(): Promise<ZoryaServer> {
         runner,
         memory,
         approvals,
+        blobs,
         llm: () => llm,
         tools: { lookup_order: lookupOrder, refund_order: refundOrder },
       }),
   });
   const workflows = new LocalWorkflows({ storage, runner, definitions: {} });
-  return ZoryaServer.builder().workflows(workflows).agents(agents).insecure().build();
+  return ZoryaServer.builder().workflows(workflows).agents(agents).blobs(blobs).insecure().build();
 }
 
 if (import.meta.main) {

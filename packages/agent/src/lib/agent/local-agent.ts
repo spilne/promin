@@ -45,6 +45,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import type {
+  BlobStore,
   RunSecurityContext,
   WorkflowRunner,
   WorkflowState,
@@ -64,6 +65,13 @@ import {
 } from "../agent-action.ts";
 import { admitTurn, type AgentBudgets } from "../budget/agent-budgets.ts";
 import type { TurnBudget } from "../budget/budget.ts";
+import type { LLMProvider } from "../llm-provider.ts";
+import {
+  BlobBytesCache,
+  blobResolvingLLM,
+  offloadInlineMedia,
+  offloadMessagesMedia,
+} from "../blob-media.ts";
 import type { UsageLedger } from "../budget/usage-ledger.ts";
 import { composeApprovalSignal } from "../approvals/approve-signal.ts";
 import { InMemoryPendingApprovalStore } from "../approvals/in-memory-pending-approval-store.ts";
@@ -207,6 +215,20 @@ export interface LocalAgentConfig<TOutput = any> {
    * approval can only be rejected. Default: approvals never expire.
    */
   readonly approvalTtlMs?: number;
+  /**
+   * Where images and files sent to the agent are kept. When set, inline
+   * media of at least `blobOffloadMinBytes` in a task (and in its seed
+   * messages) is put in this store under the run's namespace before the
+   * turn starts, so the thread's message row and the workflow journal hold
+   * a ref instead of the bytes. Blob parts are read back to inline bytes
+   * just before each model call. Default: media stays inline.
+   */
+  readonly blobs?: BlobStore;
+  /**
+   * Smallest inline media (decoded bytes) moved into `blobs`. Default
+   * `DEFAULT_OFFLOAD_MIN_BYTES` (8 KiB).
+   */
+  readonly blobOffloadMinBytes?: number;
   /**
    * Default tenant key. Optional — multi-tenant gateways leave this unset and
    * pass `namespaceId` per call (`agent.thread(id, { namespaceId })`,
@@ -634,6 +656,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     // multi-tenant gateways can resolve a new LocalAgent per request.
     const engine: AgentEngineConfig<TOutput> = {
       ...this.config.agent,
+      ...this.blobAwareLlm(key.namespaceId),
       ...this.buildTools({
         namespaceId: key.namespaceId,
         resourceId: key.resourceId,
@@ -645,6 +668,10 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       id: threadId,
       key,
       engine,
+      ...(this.config.blobs && {
+        offloadInput: (input: AgentInput) =>
+          this.offloadInput({ input, namespaceId: key.namespaceId }),
+      }),
       runner: this.config.runner,
       memory: this.config.memory,
       approvals: this.approvalStore(),
@@ -1038,6 +1065,45 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     });
   }
 
+  // --- internal: blobs -------------------------------------------------
+
+  /** `input` with its inline media moved into `blobs`, when configured. */
+  private async offloadInput(params: {
+    input: AgentInput;
+    namespaceId: string | undefined;
+  }): Promise<AgentInput> {
+    const blobs = this.config.blobs;
+    if (!blobs) return params.input;
+    const options = {
+      blobs,
+      scope: params.namespaceId ?? "",
+      ...(this.config.blobOffloadMinBytes !== undefined && {
+        minBytes: this.config.blobOffloadMinBytes,
+      }),
+    };
+    const { input } = params;
+    const task = await offloadInlineMedia({ ...options, content: input.task });
+    const messages = input.messages
+      ? await offloadMessagesMedia({ ...options, messages: input.messages })
+      : undefined;
+    if (task === input.task && messages === input.messages) return input;
+    return { ...input, task, ...(messages !== undefined && { messages }) };
+  }
+
+  /** The engine LLM reading blob parts back from `blobs`, when configured. */
+  private blobAwareLlm(namespaceId: string | undefined): { llm?: LLMProvider } {
+    const blobs = this.config.blobs;
+    if (!blobs) return {};
+    return {
+      llm: blobResolvingLLM({
+        llm: this.config.agent.llm,
+        blobs,
+        scope: namespaceId ?? "",
+        cache: blobCacheFor(blobs),
+      }),
+    };
+  }
+
   // --- internal: one-shot runner ----------------------------------------
 
   private oneShotWorkflow(params: {
@@ -1058,6 +1124,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     const resourceId = this.config.resourceId;
     const engine: AgentEngineConfig<TOutput> = {
       ...this.config.agent,
+      ...this.blobAwareLlm(namespaceId),
       ...onlyTools({
         built: this.buildTools({
           ...(namespaceId !== undefined && { namespaceId }),
@@ -1121,11 +1188,12 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     opts?: AgentInvokeOpts;
     capture: RunCapture;
   }): Promise<AgentResult> {
-    const { input, opts, capture } = params;
+    const { opts, capture } = params;
     const bus = new SessionEventBus();
     bus.subscribe((e) => recordEvent(capture, e));
 
     const namespaceId = opts?.namespaceId ?? this.config.namespaceId;
+    const input = await this.offloadInput({ input: params.input, namespaceId });
     const securityContext =
       opts?.securityContext === undefined
         ? undefined
@@ -1187,6 +1255,18 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   }
 }
 
+/** One read cache per blob store, shared by every agent over it. */
+const BLOB_CACHES = new WeakMap<BlobStore, BlobBytesCache>();
+
+function blobCacheFor(blobs: BlobStore): BlobBytesCache {
+  let cache = BLOB_CACHES.get(blobs);
+  if (!cache) {
+    cache = new BlobBytesCache();
+    BLOB_CACHES.set(blobs, cache);
+  }
+  return cache;
+}
+
 /** Default pending-approval index per runner, shared by agents over it. */
 const DEFAULT_APPROVAL_STORES = new WeakMap<WorkflowRunner, PendingApprovalStore>();
 
@@ -1219,6 +1299,8 @@ interface LocalAgentThreadDeps<TOutput> {
   readonly key: ThreadKey;
   /** Engine config for this thread's turns, with the thread's tools. */
   readonly engine: AgentEngineConfig<TOutput>;
+  /** Moves a turn's inline media into the agent's blob store. */
+  readonly offloadInput?: (input: AgentInput) => Promise<AgentInput>;
   readonly runner: WorkflowRunner;
   readonly memory?: MemoryStore;
   /** Pending-approval index the thread's turns record into and resume from. */
@@ -1829,7 +1911,10 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     opts?: AgentInvokeOpts;
     capture: RunCapture;
   }): Promise<AgentResult> {
-    const { input, opts, capture } = params;
+    const { opts, capture } = params;
+    const input = this.deps.offloadInput
+      ? await this.deps.offloadInput(params.input)
+      : params.input;
     const workflowId =
       opts?.runId ??
       threadTurnWorkflowId({

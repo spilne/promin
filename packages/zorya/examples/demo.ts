@@ -30,7 +30,13 @@ if (!(console.log as unknown as { __ts?: boolean }).__ts) {
 //   the same runner — so the Schedules page ticks increment live.
 // ---------------------------------------------------------------------------
 
-import { RecoveryStrategy, completeSignal, hasCapability, type Workflow } from "@promin/workflow";
+import {
+  RecoveryStrategy,
+  completeSignal,
+  hasCapability,
+  type BlobStore,
+  type Workflow,
+} from "@promin/workflow";
 import {
   LocalWorkflows,
   QueuedWorkflows,
@@ -54,7 +60,7 @@ import { MapActivityCatalog } from "@promin/workflow";
 import { ZoryaWorkflowBuilder } from "../src/index.ts";
 import { demoActivities } from "./workflow-steps/index.ts";
 import { createPostgresDb } from "@spilne/perfect-postgres";
-import { migrate as migratePostgres } from "@promin/postgres";
+import { PostgresBlobStore, migrate as migratePostgres } from "@promin/postgres";
 import {
   PostgresAgentRegistry,
   PostgresSkillRegistry,
@@ -187,6 +193,10 @@ let approvalStore: PendingApprovalStore;
 // What each committed agent turn spent: the thread and namespace budgets
 // below are measured against it.
 let usageLedger: UsageLedger;
+// Chat attachments: the dashboard uploads them to /api/blobs and agents
+// move a turn's inline images here, so threads keep refs, not bytes. The
+// server and every agent share this one store.
+let blobStore: BlobStore;
 // Thread turn gate: ZoryaAgents' default (in-process) gate serializes turns
 // in one process; replicas sharing Postgres share the gate's leases too.
 let turnGate: AgentTurnGate | undefined;
@@ -215,6 +225,7 @@ if (pgUrl) {
   memoryStore = new PostgresMemoryStore({ db: pgDb });
   approvalStore = new PostgresPendingApprovalStore({ db: pgDb });
   usageLedger = new PostgresUsageLedger({ db: pgDb });
+  blobStore = new PostgresBlobStore({ db: pgDb });
   turnGate = new AgentTurnGate({ leaseStore: new PostgresLeaseStore({ db: pgDb }) });
   console.log(
     "[zorya] agent, skill and fragment registries + knowledge-base and memory stores → Postgres (ZORYA_PG_URL)",
@@ -227,6 +238,7 @@ if (pgUrl) {
   memoryStore = stack.memoryStore;
   approvalStore = stack.pendingApprovalStore;
   usageLedger = stack.usageLedger;
+  blobStore = stack.blobStore;
 }
 
 // Managed knowledge bases — the dashboard's Knowledge page. Bases live in a
@@ -725,6 +737,7 @@ async function resolveAgent(
     runner,
     memory: memoryStore,
     approvals: approvalStore,
+    blobs: blobStore,
     ...(namespaceId !== undefined && { namespaceId }),
     retrievers: knowledgeBases.registry,
     skills: skillRegistry,
@@ -1570,6 +1583,9 @@ const server = ZoryaServer.builder()
   .mcpEndpoints(mcpEndpoints)
   // /api/namespaces, and the namespace checks on new work (seeded above).
   .namespaces(stack.namespaceRegistry)
+  // /api/blobs: dashboard uploads and attachment downloads, on the same
+  // store the agents above offload inline media into.
+  .blobs(blobStore)
   // Operator key for /api; worker key for /rpc/storage, /rpc/worker,
   // /ws/worker, /api/advertisements and /api/worker-protocol/* — the surface
   // external workers connect to. Without keys only ZORYA_INSECURE=1 boots.

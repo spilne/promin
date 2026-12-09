@@ -8,12 +8,17 @@
 //          so every boot imports the project fresh.
 //   start  Postgres when the configured URL variable is set, SQLite
 //          otherwise; operator keys required unless `auth.insecure`.
+//
+// Chat attachments (blobs) share the database, or an S3 bucket when
+// `start` finds the configured bucket variable; one store serves both
+// `/api/blobs` and the agents, which move a turn's inline media into it.
 // ---------------------------------------------------------------------------
 
 import { existsSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { S3Client } from "bun";
 import {
   AgentTurnGate,
   DefaultAgentToolCatalog,
@@ -31,7 +36,13 @@ import {
   type ScanLoopTick,
   type ToolRegistry,
 } from "@promin/agent";
-import { SystemWallClock, type WallClock, type Workflow } from "@promin/workflow";
+import {
+  S3BlobStore,
+  SystemWallClock,
+  type BlobStore,
+  type WallClock,
+  type Workflow,
+} from "@promin/workflow";
 import { WorkflowScanner } from "@promin/workflow/discovery";
 import {
   LocalWorkflows,
@@ -41,6 +52,7 @@ import {
   ZoryaServer,
   ZoryaSkills,
 } from "@promin/zorya";
+import type { ProminConfig } from "../config/config-schema.ts";
 import type { ResolvedProminConfig } from "../config/load-config.ts";
 import { scanEvalSuites } from "./eval-suite-scanner.ts";
 import { buildModelCatalogItems, unconfiguredModelLlm, type Env } from "./model-catalog.ts";
@@ -72,6 +84,8 @@ export interface ProjectHost {
   readonly port: number;
   readonly hostname: string;
   readonly storage: { readonly kind: "sqlite" | "postgres"; readonly location: string };
+  /** Where chat attachments live: the database, or `s3://<bucket>/<prefix>`. */
+  readonly blobs: { readonly kind: HostBlobs["kind"]; readonly location: string };
   /** Whether the dashboard is served (the built UI was found). */
   readonly dashboard: boolean;
   /** Read what is registered now. */
@@ -161,6 +175,54 @@ async function openStores(params: {
   return openSqliteStores({ file, clock, ...passphrase });
 }
 
+/** The blob store a host serves, and where it keeps the bytes. */
+export interface HostBlobs {
+  readonly kind: "sqlite" | "postgres" | "s3";
+  /** The database location, or `s3://<bucket>/<prefix>`. */
+  readonly location: string;
+  readonly store: BlobStore;
+}
+
+/**
+ * The host's blob store: an S3 bucket when `start` finds the bucket
+ * variable (`storage.blobs.s3BucketEnv`), else the stores' own database.
+ * The S3 client's endpoint, region and credentials come from the `S3_*`
+ * variables, else their `AWS_*` forms.
+ */
+export function selectBlobStore(params: {
+  readonly stores: Pick<ProjectStores, "kind" | "location" | "blobStore">;
+  readonly mode: HostMode;
+  readonly config: ProminConfig;
+  readonly env: Env;
+}): HostBlobs {
+  const { stores, mode, config, env } = params;
+  const { s3BucketEnv, s3Prefix } = config.storage.blobs;
+  const bucket = mode === "start" ? envValue({ env, name: s3BucketEnv }) : undefined;
+  if (bucket === undefined) {
+    return { kind: stores.kind, location: stores.location, store: stores.blobStore };
+  }
+  const variable = (name: string) =>
+    envValue({ env, name: `S3_${name}` }) ?? envValue({ env, name: `AWS_${name}` });
+  const endpoint = variable("ENDPOINT");
+  const region = variable("REGION");
+  const accessKeyId = variable("ACCESS_KEY_ID");
+  const secretAccessKey = variable("SECRET_ACCESS_KEY");
+  const sessionToken = variable("SESSION_TOKEN");
+  const client = new S3Client({
+    bucket,
+    ...(endpoint !== undefined && { endpoint }),
+    ...(region !== undefined && { region }),
+    ...(accessKeyId !== undefined && { accessKeyId }),
+    ...(secretAccessKey !== undefined && { secretAccessKey }),
+    ...(sessionToken !== undefined && { sessionToken }),
+  });
+  return {
+    kind: "s3",
+    location: `s3://${bucket}/${s3Prefix ?? ""}`,
+    store: new S3BlobStore({ client, ...(s3Prefix !== undefined && { prefix: s3Prefix }) }),
+  };
+}
+
 function reportScan(params: {
   readonly logger: HostLogger;
   readonly kind: string;
@@ -207,6 +269,7 @@ export async function startProjectHost(params: {
   const stores = await openStores({ project, mode, env, clock });
   let toolRegistry: ToolRegistry | undefined;
   try {
+    const blobs = selectBlobStore({ stores, mode, config, env });
     if (!(await stores.namespaceRegistry.get(DEFAULT_NAMESPACE))) {
       await stores.namespaceRegistry.create({ id: DEFAULT_NAMESPACE });
     }
@@ -283,6 +346,7 @@ export async function startProjectHost(params: {
         runner: stores.runner,
         memory: stores.memoryStore,
         approvals: stores.pendingApprovalStore,
+        blobs: blobs.store,
         ...(namespaceId !== undefined && { namespaceId }),
         skills: stores.skillRegistry,
         skillCatalog,
@@ -351,6 +415,7 @@ export async function startProjectHost(params: {
       skills,
       evals,
       namespaces: stores.namespaceRegistry,
+      blobs: blobs.store,
       ...(stores.secretsStorage !== undefined && { secrets: stores.secretsStorage }),
       insecure,
       apiKeys,
@@ -384,6 +449,7 @@ export async function startProjectHost(params: {
       port: listening.port,
       hostname: listening.hostname,
       storage: { kind: stores.kind, location: stores.location },
+      blobs: { kind: blobs.kind, location: blobs.location },
       dashboard: uiDir !== null,
       summary: async () => ({
         agents: (await listAllVersioned({ registry: stores.agentRegistry }))

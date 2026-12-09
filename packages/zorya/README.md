@@ -360,6 +360,7 @@ const server = ZoryaServer.builder()
 | `mcp`                 | none                    | `ZoryaMcpServers`: the MCP server allowlist recipes attach from, recipe http endpoints on or off, and the shared client pool. Without it recipes cannot attach MCP servers. See [Agent MCP servers](#agent-mcp-servers).                                                                                                                                                                                                                                     |
 | `mcpEndpoints`        | none                    | `ZoryaMcpEndpoints`: the MCP endpoints this server publishes (its tools, agents and workflows) at `/ns/<namespace>/mcp/<id>` and `/mcp/<id>`, plus `/api/mcp-endpoints/*`. See [MCP endpoints](#mcp-endpoints).                                                                                                                                                                                                                                              |
 | `namespaces`          | free-form namespaces    | `NamespaceRegistry` for `/api/namespaces`; new runs, schedules and agent state then need a registered, active namespace (see [Namespaces](#namespaces)).                                                                                                                                                                                                                                                                                                     |
+| `blobs`               | none                    | `BlobStore` for chat attachments: `POST /api/blobs`, `GET`/`HEAD /api/blobs/:ref` (see [Chat attachments](#chat-attachments)). Pass the same store to `resolveLocalAgent({ blobs })`. Unset: those routes answer 404.                                                                                                                                                                                                                                        |
 | `webhooks`            | none                    | `{ sources, deliveries?, recoveryIntervalMs? }`: signed webhook ingress into agents. Mounted only when `agents` is set. `deliveries` (replay dedup, durable delivery record) defaults to a store on the workflow storage, shared across instances. See [Agent threads, approvals and webhooks](#agent-threads-approvals-and-webhooks).                                                                                                                       |
 | `remoteDeployments`   | none                    | `{ registry, endpointPolicy?, sweepIntervalMs? }`: other Zorya servers register their agents here (`InMemory…`, `SqliteRemoteDeploymentRegistry`, `PostgresRemoteDeploymentRegistry`). At start, recipes of deployments the registry no longer knows are removed. Mounted only when `agents` is set.                                                                                                                                                         |
 | `retention`           | keep forever            | `{ maxAgeMs, intervalMs?, batchSize? }`: delete ended runs (completed, failed, tripwire) older than `maxAgeMs` with all their records, on one leader, every `intervalMs` (default 1 h, the first one interval after start), in batches of `batchSize` (default 500).                                                                                                                                                                                         |
@@ -386,6 +387,7 @@ const server = ZoryaServer.builder()
 | `maxRequestBodySize`   | 1 MiB     | Largest body outside `/webhooks/*`. Larger bodies get a JSON 413.                          |
 | `maxWebhookBodySize`   | 25 MiB    | Largest `/webhooks/*` body.                                                                |
 | `maxAgentTaskBodySize` | 16 MiB    | Largest agent turn body (invoke, stream, thread send): room for attached images and files. |
+| `maxBlobUploadBytes`   | 32 MiB    | Largest blob upload (`POST /api/blobs`).                                                   |
 | `idleTimeout`          | 60 s      | Idle connection timeout (max 255).                                                         |
 | `development`          | `false`   | Bun's development error pages.                                                             |
 
@@ -408,7 +410,8 @@ returns every store a single-process Zorya uses on it: workflow `storage`
 and a `runner` over it, `schedulerStorage`, the worker protocol's
 `workflowStarts`, `advertisements` and `workerRegistry`, the
 `namespaceRegistry`, the agent
-registries and stores, the builder's `workflowSchemaStore`, and `secretsStorage` — only when a
+registries and stores, the builder's `workflowSchemaStore`, a `blobStore`
+for chat attachments (`SqliteBlobStore`, a table in the same file), and `secretsStorage` — only when a
 `secretsPassphrase` is given; there is no default passphrase. Larger
 deployments build stores themselves, or replace some of these (the demo
 moves agent state to Postgres with `ZORYA_PG_URL`).
@@ -521,6 +524,7 @@ line; internal detail never reaches the caller.
 | Namespaces   | `GET/POST /api/namespaces` (`?status=active\|archived`), `GET/PATCH/DELETE /api/namespaces/:id`; without a registry only `GET`, with `configured: false`                                                                                                                              |
 | Agents       | `/api/agents` CRUD, `/api/agents/_catalog/*`, `_sources`, `_draft`, `/api/agents/:id/{versions,promote,clone,extract-role,invoke,stream,chat,threads,...}`                                                                                                                            |
 | Agent data   | `/api/memory/*`, `/api/instances`, `/api/agents/:id/instances/*`, `/api/roles/*`, `/api/skills/*`, `/api/fragments/*`, `/api/secrets/*`, `/api/dags/*`, `/api/remote-deployments/*`                                                                                                   |
+| Attachments  | `POST /api/blobs?namespaceId=` (raw body, `Content-Type` = media type), `GET`/`HEAD /api/blobs/:ref?namespaceId=` (with `blobs` configured)                                                                                                                                           |
 | Evals        | `/api/evals/suites` (versioned), `POST/GET /api/evals/runs`, `GET /api/evals/runs/:runId`, `POST .../cancel`, `GET /api/evals/compare`, `/api/evals/gates/:agentId` (GET/PUT/DELETE), `GET /api/evals/scorers`, `GET /api/evals/live/{scores,aggregates,summary}`                     |
 | Worker plane | `/ws/worker`, `POST /rpc/storage`, `POST /rpc/worker`, `/api/advertisements`, `/api/worker-protocol/{claim-starts,heartbeat-start/:id,complete-start/:id,release-start/:id,starts}`                                                                                                   |
 | Webhooks     | `POST /webhooks/:source/:agentId`                                                                                                                                                                                                                                                     |
@@ -659,7 +663,9 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   more than 10 MiB of inline image and file bytes, answers 413
   `task_too_large`; a thread title longer than 200 characters 400
   `title_too_long`. The turn routes (`/chat` included) accept bodies up to
-  `maxAgentTaskBodySize` (16 MiB) to leave room for the base64.
+  `maxAgentTaskBodySize` (16 MiB) to leave room for the base64. With a
+  blob store, upload large attachments first and send `blob` parts (see
+  [Chat attachments](#chat-attachments)).
 - **Trace.** `GET .../trace` shows each turn the engine ran with its timing:
   think, approval and tool spans with durations, token usage and the finish
   reason (stamped on the turn's final assistant message). The response also
@@ -861,6 +867,48 @@ Runnable examples in `examples/chat/`: `chat-demo-server.ts` (an agent on a
 scripted model with an approval-gated tool; `bun run demo:chat`),
 `typed-client.ts` (`bun run demo:chat-client`) and `ai-sdk-chat.ts`, the AI
 SDK's chat without a UI framework (`bun run demo:chat-ai-sdk`).
+
+### Chat attachments
+
+With `blobs` set, chat attachments live in a `BlobStore` instead of in the
+thread's rows and the turn's workflow journal. Give the same store to the
+server and to `resolveLocalAgent({ blobs })`:
+
+```ts
+const blobs = stack.blobStore; // or new FileSystemBlobStore({ root }), S3BlobStore, PostgresBlobStore
+const agents = new ZoryaAgents({
+  registry,
+  memory,
+  resolve: (recipe) => resolveLocalAgent(recipe, { runner, memory, llm, tools, blobs }),
+});
+const server = ZoryaServer.builder().workflows(workflows).agents(agents).blobs(blobs).build();
+```
+
+- **Upload.** `POST /api/blobs?namespaceId=<ns>` with the bytes as the raw
+  body and their media type as `Content-Type` answers 201 with the blob's
+  info, `{ ref, mediaType, size, createdAt }`. The ref is the SHA-256 of
+  the bytes, so the same bytes give the same ref. Send it in a turn as a
+  `blob` part: `{ type: "image", source: { type: "blob", ref, mediaType } }`.
+  It needs the right to send a chat turn in the namespace (`thread:send`,
+  plus the `authorizeScope` hook), and a registered, active namespace when
+  `namespaces` is set. Bodies are capped by `maxBlobUploadBytes` (413).
+- **Download.** `GET /api/blobs/:ref?namespaceId=<ns>` (and `HEAD`) needs
+  `thread:read` in the namespace. A ref resolves only in the namespace it
+  was stored in: another namespace's ref, like an unknown one, answers 404;
+  a malformed ref 400. Responses carry `ETag: "<ref>"`, `Cache-Control:
+private, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`
+  and `Content-Security-Policy: sandbox; default-src 'none'`; anything but
+  a PNG, JPEG, GIF or WebP image (SVG included) is sent with
+  `Content-Disposition: attachment`.
+- **Inline media.** A LocalAgent given `blobs` moves inline base64 images
+  and files of 8 KiB or more (`blobOffloadMinBytes`) of a turn's task into
+  the store, under the turn's namespace, before the turn starts; the thread
+  keeps `blob` parts. So the `/chat` route's `data:` URLs and inline parts
+  sent to the thread routes end up as blobs too. Blob parts are read back
+  to bytes just before each model call.
+- **Dashboard.** The chat composer uploads attachments to `/api/blobs` and
+  sends `blob` parts (inline parts when the server has no store); images
+  and files in a thread are fetched with the dashboard's credentials.
 
 ### Agent knowledge (RAG)
 

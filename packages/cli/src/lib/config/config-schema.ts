@@ -40,6 +40,23 @@ const DirsSchema = z
   .strict()
   .prefault({});
 
+const BlobStorageSchema = z
+  .object({
+    /**
+     * Environment variable naming an S3 bucket. When it is set, `promin
+     * start` keeps attachments in that bucket; the endpoint, region and
+     * credentials come from Bun's standard `S3_*` / `AWS_*` variables
+     * (`S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
+     * `S3_SESSION_TOKEN`, or their `AWS_` forms). `promin dev` always keeps
+     * them in its SQLite file.
+     */
+    s3BucketEnv: z.string().min(1).default("PROMIN_BLOB_S3_BUCKET"),
+    /** Key prefix inside the bucket, e.g. `"attachments/"`. Default: none. */
+    s3Prefix: z.string().min(1).optional(),
+  })
+  .strict()
+  .prefault({});
+
 const StorageSchema = z
   .object({
     /**
@@ -50,6 +67,11 @@ const StorageSchema = z
     postgresUrlEnv: z.string().min(1).default("DATABASE_URL"),
     /** SQLite file `promin start` uses without Postgres. Default: `<dataDir>/promin.db`. */
     sqlitePath: z.string().min(1).optional(),
+    /**
+     * Where chat attachments (blobs) live. By default they share the
+     * database: a table in the SQLite file, or in Postgres.
+     */
+    blobs: BlobStorageSchema,
   })
   .strict()
   .prefault({});

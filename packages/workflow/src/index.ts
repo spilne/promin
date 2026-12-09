@@ -590,3 +590,31 @@ export {
 export { type TaggedError } from "./lib/shared/tagged-error.ts";
 export { type CacheStore, MemoryCache, type MemoryCacheConfig } from "./lib/shared/cache-store.ts";
 export { type Streamable, type Sinkable } from "./lib/shared/streamable.ts";
+
+// Content-addressed blob storage for attachments and other large bytes.
+export {
+  assertBlobRef,
+  computeBlobRef,
+  DEFAULT_BLOB_LIST_LIMIT,
+  InvalidBlobInputError,
+  isBlobRef,
+  MAX_BLOB_LIST_LIMIT,
+  type BlobInfo,
+  type BlobPage,
+  type BlobStore,
+  type StoredBlob,
+} from "./lib/blob/blob-store.ts";
+export {
+  InMemoryBlobStore,
+  type InMemoryBlobStoreConfig,
+} from "./lib/blob/in-memory-blob-store.ts";
+export {
+  FileSystemBlobStore,
+  type FileSystemBlobStoreConfig,
+} from "./lib/blob/file-system-blob-store.ts";
+export {
+  S3BlobStore,
+  type S3BlobClient,
+  type S3BlobObject,
+  type S3BlobStoreConfig,
+} from "./lib/blob/s3-blob-store.ts";

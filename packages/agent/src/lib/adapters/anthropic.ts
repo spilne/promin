@@ -11,6 +11,7 @@ import type { Message, ToolCall, ThinkingBlock } from "../message.ts";
 import type { MediaPart, MessageContent } from "../content-part.ts";
 import {
   assertMediaSupported,
+  sendableSource,
   COMMON_IMAGE_MEDIA_TYPES,
   type ContentSupport,
 } from "./content-support.ts";
@@ -601,7 +602,7 @@ function toAnthropicUserContent(content: MessageContent): string | AnthropicCont
 }
 
 function toAnthropicSource(part: MediaPart): AnthropicMediaSource {
-  const { source } = part;
+  const source = sendableSource({ provider: PROVIDER, part });
   if (source.type === "url") return { type: "url", url: source.url };
   return { type: "base64", media_type: source.mediaType, data: source.data };
 }

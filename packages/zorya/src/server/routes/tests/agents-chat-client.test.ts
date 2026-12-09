@@ -2,13 +2,14 @@
 // The typed chat client (`@promin/zorya-client/chat`) against a real
 // in-process Zorya server with a scripted model: threads, paged messages,
 // streamed turns with tool calls and usage, approvals, cancel, typed errors,
-// and reconnecting after a dropped stream from the last event id.
+// reconnecting after a dropped stream from the last event id, and blob
+// attachments (upload, send as a part, read back).
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
-import { tool, type LLMChatParams, type LLMProvider } from "@promin/agent";
-import { FakeWallClock } from "@promin/workflow";
+import { imagePart, tool, type LLMChatParams, type LLMProvider } from "@promin/agent";
+import { FakeWallClock, InMemoryBlobStore } from "@promin/workflow";
 import {
   ZoryaApprovalPendingError,
   ZoryaChatClient,
@@ -450,5 +451,72 @@ describe("chat client — reconnect", () => {
     expect(typesOf(events)).toEqual(["turn-start", "error"]);
     expect(events.at(-1)).toMatchObject({ type: "error", error: "connection_lost" });
     expect(calls).toBe(3);
+  });
+});
+
+describe("chat client — blobs", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 5, 6]);
+
+  it("uploads bytes, sends them as an image part and reads them back", async () => {
+    let seen: unknown;
+    const { server } = await bootAgents({
+      blobs: new InMemoryBlobStore(),
+      llm: {
+        chat: async ({ messages }) => {
+          seen = messages.findLast((m) => m.role === "user")?.content;
+          return { content: "a picture", finishReason: "stop" };
+        },
+      },
+    });
+    const chat = client({ server });
+    const info = await chat.uploadBlob({ data: png, mediaType: "image/png" });
+    expect(info).toMatchObject({ mediaType: "image/png", size: png.byteLength });
+
+    // Every accepted body type stores the same bytes under the same ref.
+    const fromBuffer = await chat.uploadBlob({ data: png.slice().buffer, mediaType: "image/png" });
+    const fromBlob = await chat.uploadBlob({
+      data: new Blob([png], { type: "image/png" }),
+      mediaType: "image/png",
+    });
+    expect(fromBuffer.ref).toBe(info.ref);
+    expect(fromBlob.ref).toBe(info.ref);
+
+    const result = await chat.sendMessage({
+      threadId: "t-1",
+      content: [{ type: "text", text: "what is this?" }, imagePart({ blob: info })],
+    });
+    expect(result).toMatchObject({ kind: "completed", text: "a picture" });
+    expect(seen).toEqual([
+      { type: "text", text: "what is this?" },
+      {
+        type: "image",
+        source: {
+          type: "base64",
+          mediaType: "image/png",
+          data: Buffer.from(png).toString("base64"),
+        },
+      },
+    ]);
+
+    const blob = await chat.fetchBlob({ ref: info.ref });
+    expect(blob.type).toBe("image/png");
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(png);
+    expect(chat.blobUrl(info.ref)).toBe(`${BASE}/api/blobs/${info.ref}?namespaceId=ns`);
+  });
+
+  it("raises typed errors for a missing blob and a server without a store", async () => {
+    const withStore = await bootAgents({ blobs: new InMemoryBlobStore() });
+    const missing = await client({ server: withStore.server })
+      .fetchBlob({ ref: `sha256-${"0".repeat(64)}` })
+      .catch((err: unknown) => err);
+    expect(missing).toBeInstanceOf(ZoryaChatError);
+    expect(missing).toMatchObject({ status: 404, code: "blob_not_found" });
+
+    const without = await bootAgents();
+    const refused = await client({ server: without.server })
+      .uploadBlob({ data: png, mediaType: "image/png" })
+      .catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(ZoryaChatError);
+    expect(refused).toMatchObject({ status: 404 });
   });
 });
