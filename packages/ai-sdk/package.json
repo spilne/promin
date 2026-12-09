@@ -1,0 +1,61 @@
+{
+  "name": "@promin/ai-sdk",
+  "version": "0.1.1",
+  "description": "Use any AI SDK language or embedding model provider as a promin agent LLM or embedding provider.",
+  "keywords": [
+    "agent",
+    "ai",
+    "ai-sdk",
+    "llm",
+    "typescript"
+  ],
+  "homepage": "https://github.com/spilne/promin/tree/main/packages/ai-sdk",
+  "bugs": {
+    "url": "https://github.com/spilne/promin/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/spilne/promin.git",
+    "directory": "packages/ai-sdk"
+  },
+  "files": [
+    "dist",
+    "package.json"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@promin/source": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@ai-sdk/provider": "^4.0.40",
+    "@promin/agent": "workspace:*",
+    "@promin/workflow": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "catalog:",
+    "ai": "^7.1.2"
+  },
+  "nx": {
+    "targets": {
+      "typecheck": {},
+      "test": {},
+      "lint": {},
+      "format": {},
+      "format-check": {},
+      "ci": {}
+    }
+  }
+}

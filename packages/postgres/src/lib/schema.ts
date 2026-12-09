@@ -1231,6 +1231,23 @@ export const agentThreadLease = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// LLM capacity cooldowns — `rotatingLLM` slots (API keys) in cooldown after
+// a 429, shared by every replica. One row per (pool, slot); the end of the
+// cooldown is a millisecond epoch on the database clock, written and
+// compared only there.
+// ---------------------------------------------------------------------------
+
+export const agentLlmCapacity = pgTable(
+  "agent_llm_capacity",
+  {
+    pool: text("pool").notNull(),
+    slotId: text("slot_id").notNull(),
+    cooldownUntil: bigint("cooldown_until", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.pool, t.slotId] })],
+);
+
+// ---------------------------------------------------------------------------
 // Agent pending approval — the durable index of tool-call approvals that
 // thread turns are suspended on, keyed by tenant/agent/resource/thread/tool.
 // The decision (status, decided_by, decided_at, reason) is recorded on the

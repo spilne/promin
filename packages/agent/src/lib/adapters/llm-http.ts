@@ -72,6 +72,22 @@ export class LLMStreamInterruptedError extends Error {
 }
 
 /**
+ * The request never got an HTTP answer: DNS failure, connection refused or
+ * reset before a status line. Retryable. Adapters that call a provider
+ * through a client library (rather than `fetch` directly) raise it for the
+ * library's "could not reach the API" errors, which carry no status.
+ */
+export class LLMConnectionError extends Error {
+  readonly provider: string;
+
+  constructor(args: { provider: string; detail: string; cause?: unknown }) {
+    super(`${args.provider} could not be reached: ${args.detail}`, { cause: args.cause });
+    this.name = "LLMConnectionError";
+    this.provider = args.provider;
+  }
+}
+
+/**
  * Parse the wait a server asks for: `retry-after-ms` (milliseconds, sent
  * by OpenAI and Anthropic) first, then `Retry-After` as delay-seconds or
  * an HTTP date.

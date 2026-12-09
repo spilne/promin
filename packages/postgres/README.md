@@ -44,6 +44,26 @@ keyed by (namespace, thread, tool call), with the decision and approver
 recorded on the row. Its request, expiry and decision times come from the
 database server's clock, so every replica agrees on expiry.
 
+`PostgresCapacityStore` shares `rotatingLLM` key cooldowns across replicas
+(table `agent_llm_capacity`): a 429 one replica hits takes that API key out
+of rotation for all of them. The cooldown end is computed and compared on
+the database clock, and concurrent marks keep the later end. Give each
+rotating pool its own `pool` name:
+
+```typescript
+import { anthropic, rotatingLLM } from "@promin/agent";
+import { PostgresCapacityStore } from "@promin/postgres/agent";
+import type { DrizzleDb } from "@spilne/perfect-postgres";
+
+declare const db: DrizzleDb;
+declare const keys: string[];
+
+const llm = rotatingLLM(
+  keys.map((apiKey) => anthropic("claude-sonnet-4-6", { apiKey })),
+  { capacityStore: new PostgresCapacityStore({ db, pool: "anthropic-sonnet" }) },
+);
+```
+
 Workflow storage capabilities (see the [storage contract](../workflow/src/lib/durable/storage/README.md#capabilities)):
 
 | Capability               |     | Capability                                     |                      |

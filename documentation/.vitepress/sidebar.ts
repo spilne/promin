@@ -170,6 +170,10 @@ export const sidebar = [
     collapsed: false,
     items: [
       {
+        text: "AI SDK providers",
+        link: "/docs/integrations/ai-sdk",
+      },
+      {
         text: "Postgres",
         link: "/docs/integrations/postgres",
       },

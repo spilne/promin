@@ -4,6 +4,11 @@ export { knowledgeBaseStoreTestSuite } from "./lib/rag/knowledge-base-store-test
 export { agentInstanceRegistryTestSuite } from "./lib/instance/agent-instance-registry-test-suite.ts";
 export { leaseStoreTestSuite, type LeaseStoreFactory } from "./lib/lease/lease-store-test-suite.ts";
 export {
+  capacityStoreTestSuite,
+  type CapacityStoreFactory,
+  type CapacityStoreHarness,
+} from "./lib/adapters/capacity-store-test-suite.ts";
+export {
   pendingApprovalStoreTestSuite,
   type PendingApprovalStoreFactory,
   type PendingApprovalStoreHarness,

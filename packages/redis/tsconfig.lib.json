@@ -18,6 +18,9 @@
   "references": [
     {
       "path": "../workflow/tsconfig.lib.json"
+    },
+    {
+      "path": "../agent/tsconfig.lib.json"
     }
   ]
 }

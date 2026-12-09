@@ -1097,17 +1097,28 @@ export {
   LLMHttpError,
   LLMTimeoutError,
   LLMStreamInterruptedError,
+  LLMConnectionError,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+  parseToolArguments,
+  parseRetryAfterMs,
 } from "./adapters/llm-http.ts";
 export type { LLMHttpOptions, LLMFetch } from "./adapters/llm-http.ts";
-export { COMMON_IMAGE_MEDIA_TYPES, UnsupportedContentError } from "./adapters/content-support.ts";
+export { rateLimitHintFromHeaders } from "./adapters/rate-limit-headers.ts";
+export {
+  assertMediaSupported,
+  COMMON_IMAGE_MEDIA_TYPES,
+  UnsupportedContentError,
+} from "./adapters/content-support.ts";
 export type { ContentSupport, MediaSupport } from "./adapters/content-support.ts";
 
 export { rotatingLLM } from "./adapters/rotating-llm.ts";
 export type { RotatingLLMOptions, RotatingLLMStrategy } from "./adapters/rotating-llm.ts";
 
 export { InMemoryCapacityStore } from "./adapters/capacity-store.ts";
-export type { CapacityStore } from "./adapters/capacity-store.ts";
+export type { CapacityStore, InMemoryCapacityStoreConfig } from "./adapters/capacity-store.ts";
+
+export { openaiResponses, OPENAI_RESPONSES_CONTENT_SUPPORT } from "./adapters/openai-responses.ts";
+export type { OpenAIResponsesOptions } from "./adapters/openai-responses.ts";
 
 export { ollama, OLLAMA_CONTENT_SUPPORT } from "./adapters/ollama.ts";
 export type { OllamaOptions } from "./adapters/ollama.ts";

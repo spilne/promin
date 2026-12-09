@@ -105,6 +105,10 @@ function recordTokens(
   if (usage.cacheWriteTokens !== undefined && usage.cacheWriteTokens > 0) {
     metrics.counter("llm.tokens.cache.write").inc(usage.cacheWriteTokens, labels);
   }
+  // A subset of llm.tokens.output, counted on its own for reasoning models.
+  if (usage.reasoningTokens !== undefined && usage.reasoningTokens > 0) {
+    metrics.counter("llm.tokens.reasoning").inc(usage.reasoningTokens, labels);
+  }
 }
 
 // ---------------------------------------------------------------------------

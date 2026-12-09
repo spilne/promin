@@ -19,6 +19,7 @@ New here? Start with [Getting started](/docs/getting-started/), then [Concepts](
 | [`@promin/postgres`](/docs/integrations/postgres)               | Postgres stores: workflow storage, step queue, scheduler, leases, registries        |
 | [`@promin/sqlite`](/docs/integrations/sqlite)                   | SQLite workflow storage, step queue, scheduler, registries                          |
 | [`@promin/redis`](/docs/integrations/redis)                     | Redis workflow storage, step queue, scheduler, state machines (Cluster-safe)        |
+| [`@promin/ai-sdk`](/docs/integrations/ai-sdk)                   | Any AI SDK model provider as an agent LLM or embedding provider               |
 | [`@promin/workflow-remote`](/docs/integrations/workflow-remote) | Workflow storage and worker RPC over HTTP                                           |
 | [`@promin/container`](/docs/workflow/workflows)                 | Container step executor (Docker, Kubernetes, local process)                         |
 | [`@promin/data`](/docs/data/dataframe)                          | DataFrame, data quality, profiling, diff                                            |

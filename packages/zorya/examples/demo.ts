@@ -64,10 +64,15 @@ import {
   PostgresLeaseStore,
   PostgresPendingApprovalStore,
   PostgresUsageLedger,
+  PostgresCapacityStore,
 } from "@promin/postgres/agent";
 import {
   anthropic,
   ollama,
+  openaiResponses,
+  rotatingLLM,
+  InMemoryCapacityStore,
+  type CapacityStore,
   applyDiscoveredAgents,
   createDurableSchedulerTools,
   createFileToolRegistry,
@@ -183,9 +188,24 @@ let usageLedger: UsageLedger;
 // Thread turn gate: ZoryaAgents' default (in-process) gate serializes turns
 // in one process; replicas sharing Postgres share the gate's leases too.
 let turnGate: AgentTurnGate | undefined;
+// API-key cooldowns for rotating LLM keys (below): shared through Postgres
+// so a 429 one replica hits takes the key out of rotation for every
+// replica, or per process without Postgres. One pool per model, one store
+// per pool in this process.
+let createCapacityStore: (pool: string) => CapacityStore = () => new InMemoryCapacityStore();
+const capacityStores = new Map<string, CapacityStore>();
+function capacityStoreFor(pool: string): CapacityStore {
+  let store = capacityStores.get(pool);
+  if (!store) {
+    store = createCapacityStore(pool);
+    capacityStores.set(pool, store);
+  }
+  return store;
+}
 if (pgUrl) {
   const pgDb = createPostgresDb(pgUrl);
   await migratePostgres(pgDb);
+  createCapacityStore = (pool) => new PostgresCapacityStore({ db: pgDb, pool });
   agentRegistry = new PostgresAgentRegistry({ db: pgDb });
   skillRegistry = new PostgresSkillRegistry({ db: pgDb });
   fragmentRegistry = new PostgresFragmentRegistry({ db: pgDb });
@@ -283,8 +303,55 @@ for (const w of rawAgentScan.warnings) console.warn(`[zorya] ${w}`);
 
 // Recipes that need a live API key get filtered out when the key is
 // missing, so the dashboard only surfaces agents that actually work.
-const haveAnthropicKey = !!process.env["ANTHROPIC_API_KEY"];
+const anthropicKeys = apiKeys("ANTHROPIC");
+const openaiKeys = apiKeys("OPENAI");
+const haveAnthropicKey = anthropicKeys.length > 0;
 const agentScan = rawAgentScan;
+
+/**
+ * API keys for a provider: `<PREFIX>_API_KEYS` (comma-separated, rotated)
+ * or `<PREFIX>_API_KEY`.
+ */
+function apiKeys(prefix: string): string[] {
+  const list = process.env[`${prefix}_API_KEYS`] ?? process.env[`${prefix}_API_KEY`] ?? "";
+  return list
+    .split(",")
+    .map((k) => k.trim())
+    .filter((k) => k !== "");
+}
+
+/**
+ * One provider per key; several keys rotate through `rotatingLLM`, with
+ * their cooldowns in the pool's capacity store (shared via Postgres when
+ * ZORYA_PG_URL is set). Slot ids follow the key order, so every replica
+ * must list the keys in the same order.
+ */
+function keyedLLM(params: {
+  keys: ReadonlyArray<string>;
+  pool: string;
+  make: (apiKey: string) => LLMProvider;
+}): LLMProvider {
+  const slots = params.keys.map((k) => params.make(k));
+  if (slots.length === 1) return slots[0]!;
+  return rotatingLLM(slots, {
+    capacityStore: capacityStoreFor(params.pool),
+    slotId: (_provider, i) => `key-${i}`,
+    onCapacityStoreError: (err) => console.warn(`[zorya] capacity store (${params.pool}):`, err),
+  });
+}
+
+const claudeSonnet = (): LLMProvider =>
+  keyedLLM({
+    keys: anthropicKeys,
+    pool: "anthropic:claude-sonnet-4-6",
+    make: (apiKey) => anthropic("claude-sonnet-4-6", { apiKey }),
+  });
+const claudeHaiku = (): LLMProvider =>
+  keyedLLM({
+    keys: anthropicKeys,
+    pool: "anthropic:claude-haiku-4-5",
+    make: (apiKey) => anthropic("claude-haiku-4-5-20251001", { apiKey }),
+  });
 
 // `support-bot` rotates through canned replies so multiple turns in a
 // thread don't all return the same line. Other bots use templated echo.
@@ -481,8 +548,8 @@ const agentLlms: Record<string, LLMProvider> = {
   // naturalLLM (that would pile fake delays on top of real ones).
   ...(haveAnthropicKey
     ? {
-        "claude-bot": anthropic("claude-sonnet-4-6"),
-        "knowledge-bot": anthropic("claude-sonnet-4-6"),
+        "claude-bot": claudeSonnet(),
+        "knowledge-bot": claudeSonnet(),
       }
     : {}),
   // Local LLM via Ollama — assumes `ollama serve` is running and the
@@ -517,7 +584,7 @@ if (haveAnthropicKey) {
       contextLimit: 200_000,
       capabilities: ["chat", "tools", "vision", "thinking", "stream"],
       costTier: "mid",
-      llm: anthropic("claude-sonnet-4-6"),
+      llm: claudeSonnet(),
     },
     {
       provider: "anthropic",
@@ -526,9 +593,26 @@ if (haveAnthropicKey) {
       contextLimit: 200_000,
       capabilities: ["chat", "tools", "stream"],
       costTier: "low",
-      llm: anthropic("claude-haiku-4-5-20251001"),
+      llm: claudeHaiku(),
     },
   );
+}
+// OpenAI through the Responses API (stateless: reasoning is carried in the
+// transcript, so recovered and replayed turns need no server-side state).
+if (openaiKeys.length > 0) {
+  const model = process.env["OPENAI_MODEL"] ?? "gpt-5-mini";
+  catalogItems.push({
+    provider: "openai",
+    id: model,
+    displayName: `OpenAI · ${model}`,
+    capabilities: ["chat", "tools", "vision", "thinking", "stream"],
+    costTier: "mid",
+    llm: keyedLLM({
+      keys: openaiKeys,
+      pool: `openai:${model}`,
+      make: (apiKey) => openaiResponses(model, { apiKey }),
+    }),
+  });
 }
 const modelCatalog = new InMemoryModelCatalog(catalogItems);
 
@@ -656,7 +740,7 @@ async function resolveAgent(
     // available (the chat LLM gets reused as a last resort).
     consolidatorLlm:
       process.env["ZORYA_CONSOLIDATOR"] === "anthropic" && haveAnthropicKey
-        ? anthropic("claude-haiku-4-5-20251001")
+        ? claudeHaiku()
         : ollama({ model: OLLAMA_CONSOLIDATOR_MODEL, baseURL: OLLAMA_URL }),
     // Auto-fire compactThread after each thread turn once the
     // uncompacted backlog crosses either gate. Demo numbers — low

@@ -1,3 +1,4 @@
+import { SystemWallClock, type WallClock } from "@promin/workflow";
 import type {
   LLMProvider,
   LLMChatParams,
@@ -23,10 +24,21 @@ export interface RotatingLLMOptions {
 
   /**
    * Backing store for cross-instance cooldown coordination. Default:
-   * `InMemoryCapacityStore` (single-process). Pass a Redis / Postgres
-   * implementation to share exhaustion across replicas.
+   * `InMemoryCapacityStore` (single-process). Pass `PostgresCapacityStore`
+   * (`@promin/postgres`) or `RedisCapacityStore` (`@promin/redis/agent`)
+   * to share exhaustion across replicas.
    */
   capacityStore?: CapacityStore;
+
+  /**
+   * Called when the capacity store cannot be read or written. The call
+   * goes on with this process's own view of the slots, so a shared store
+   * that is briefly unreachable never fails an LLM call. Default: ignore.
+   */
+  onCapacityStoreError?: (error: unknown) => void;
+
+  /** Time source for local cooldowns and rate-limit resets. Default: `SystemWallClock`. */
+  clock?: WallClock;
 
   /**
    * Threshold (in tokens) at which a slot is treated as exhausted before
@@ -41,7 +53,9 @@ export interface RotatingLLMOptions {
    * Override the slot id derived for each provider. Defaults to the
    * provider's index in `slots`. Override when multiple processes
    * register the same key set under different array orderings — the id
-   * is the cross-process correlation key, so it has to match.
+   * is the cross-process correlation key, so it has to match. With a
+   * shared store, give each pool of keys its own store `pool`, or make
+   * these ids unique across pools.
    */
   slotId?: (provider: LLMProvider, index: number) => string;
 }
@@ -60,6 +74,7 @@ interface SlotState {
 }
 
 const DEFAULT_EXHAUSTION_THRESHOLD = 1_000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
 
 /**
  * Distribute load across N providers (typically multiple API keys for the
@@ -69,7 +84,7 @@ const DEFAULT_EXHAUSTION_THRESHOLD = 1_000;
  * Selection: when slots report `rateLimitHint.remainingTokens`, picks the
  * one with the most headroom. Otherwise round-robins on a per-instance
  * counter. Exhausted slots (cooldown stored in `CapacityStore`) are
- * skipped until their `resetsAt` window passes; a shared store
+ * skipped until their cooldown ends; a shared store
  * propagates that exhaustion across replicas so a 429 hit by one process
  * doesn't have to be hit again by every other process.
  *
@@ -97,6 +112,8 @@ export function rotatingLLM(slots: LLMProvider[], opts: RotatingLLMOptions = {})
   const exhaustionThreshold = opts.exhaustionTokenThreshold ?? DEFAULT_EXHAUSTION_THRESHOLD;
   const strategy = opts.strategy ?? "least-remaining";
   const slotIdFn = opts.slotId ?? ((_, i) => `slot-${i}`);
+  const clock = opts.clock ?? SystemWallClock;
+  const onStoreError = opts.onCapacityStoreError ?? (() => {});
 
   const slotStates: SlotState[] = slots.map((provider, i) => ({
     id: slotIdFn(provider, i),
@@ -116,12 +133,11 @@ export function rotatingLLM(slots: LLMProvider[], opts: RotatingLLMOptions = {})
    * the same call).
    */
   async function pickSlot(excluded: Set<string>): Promise<SlotState | null> {
-    const exhausted = await capacityStore.getExhausted();
-    const now = Date.now();
+    const exhausted = await readExhausted();
+    const now = clock.currentTimeMs();
     const eligible = slotStates.filter((s) => {
       if (excluded.has(s.id)) return false;
-      const cooldown = exhausted.get(s.id);
-      if (cooldown !== undefined && cooldown > now) return false;
+      if (exhausted.has(s.id)) return false;
       // Local cooldown: the slot reported a near-exhaustion hint that
       // hasn't been written to the store yet (proactive skip lives only
       // here — if we couldn't write to the store we still want to honour
@@ -152,6 +168,24 @@ export function rotatingLLM(slots: LLMProvider[], opts: RotatingLLMOptions = {})
     return eligible[idx]!;
   }
 
+  /** The store's cooling slots; empty (local view only) when the store fails. */
+  async function readExhausted(): Promise<ReadonlyMap<string, number>> {
+    try {
+      return await capacityStore.getExhausted();
+    } catch (err) {
+      onStoreError(err);
+      return new Map();
+    }
+  }
+
+  async function markExhausted(params: { slotId: string; cooldownMs: number }): Promise<void> {
+    try {
+      await capacityStore.markExhausted(params);
+    } catch (err) {
+      onStoreError(err);
+    }
+  }
+
   function applyHint(state: SlotState, hint: RateLimitHint | undefined): void {
     if (!hint) return;
     if (hint.remainingTokens !== undefined) state.remainingTokens = hint.remainingTokens;
@@ -165,21 +199,19 @@ export function rotatingLLM(slots: LLMProvider[], opts: RotatingLLMOptions = {})
       hint.remainingTokens < exhaustionThreshold &&
       hint.resetsAt !== undefined
     ) {
-      void capacityStore.markExhausted(state.id, hint.resetsAt);
+      void markExhausted({ slotId: state.id, cooldownMs: hint.resetsAt - clock.currentTimeMs() });
     }
   }
 
   /**
-   * Unix-ms timestamp until which a rate-limited slot cools down: the
-   * server's `Retry-After` (`LLMHttpError.retryAfterMs`) when it sent one,
-   * otherwise 60s.
+   * How long a rate-limited slot cools down: the server's `Retry-After`
+   * (`LLMHttpError.retryAfterMs`) when it sent one, otherwise 60s.
    */
   function deriveCooldownFromError(err: unknown): number {
-    const now = Date.now();
     if (err instanceof LLMHttpError && err.retryAfterMs !== undefined) {
-      return now + err.retryAfterMs;
+      return err.retryAfterMs;
     }
-    return now + 60_000;
+    return DEFAULT_RATE_LIMIT_COOLDOWN_MS;
   }
 
   async function chat(params: LLMChatParams): Promise<LLMResponse> {
@@ -197,7 +229,7 @@ export function rotatingLLM(slots: LLMProvider[], opts: RotatingLLMOptions = {})
       } catch (err) {
         lastErr = err;
         if (classifyLLMError(err) === "rate_limit") {
-          await capacityStore.markExhausted(slot.id, deriveCooldownFromError(err));
+          await markExhausted({ slotId: slot.id, cooldownMs: deriveCooldownFromError(err) });
           continue;
         }
         // Any other error class is the slot saying "this call won't
@@ -237,7 +269,7 @@ export function rotatingLLM(slots: LLMProvider[], opts: RotatingLLMOptions = {})
         lastErr = err;
         if (yielded) throw err;
         if (classifyLLMError(err) === "rate_limit") {
-          await capacityStore.markExhausted(slot.id, deriveCooldownFromError(err));
+          await markExhausted({ slotId: slot.id, cooldownMs: deriveCooldownFromError(err) });
           continue;
         }
         throw err;

@@ -115,6 +115,7 @@ const topRegions = await DataFrame.fromArray(sales)
 | **[@promin/evals](./packages/evals/)**                     | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates               |
 | **[@promin/zorya](./packages/zorya/)**                     | Self-hosted agent and workflow server with dashboard                                              |
 | **[@promin/zorya-client](./packages/zorya-client/)**       | Typed client for the Zorya API, remote workflow workers                                           |
+| **[@promin/ai-sdk](./packages/ai-sdk/)** | Any AI SDK model provider as an agent LLM or embedding provider |
 | **[@promin/workflow](./packages/workflow/)**               | Durable workflows, distributed workers, state machines, scheduler, SQL models                     |
 | **[@promin/postgres](./packages/postgres/)**               | Postgres workflow storage, step queue (SKIP LOCKED), durable scheduler, leader leases, registries |
 | **[@promin/sqlite](./packages/sqlite/)**                   | SQLite workflow storage, step queue, scheduler, leader leases                                     |

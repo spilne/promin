@@ -7,6 +7,9 @@
       "path": "../workflow"
     },
     {
+      "path": "../agent"
+    },
+    {
       "path": "./tsconfig.lib.json"
     },
     {

@@ -186,6 +186,28 @@ const order = stateMachine<OrderStates>({ name: "order", storage })
 - `tryLock()` returns a token; `releaseLock()` and `extendLock()` act only while the lock still holds it, so a holder whose lock expired never frees or extends the next holder's lock.
 - Terminal states registered by the state machine builder switch the keys to `terminalTtlMs`.
 
+## RedisCapacityStore (agents)
+
+`@promin/redis/agent` holds stores for `@promin/agent` (install it alongside; it is an optional peer dependency). `RedisCapacityStore` shares `rotatingLLM` key cooldowns across replicas: a 429 one replica hits takes that API key out of rotation for all of them.
+
+```typescript
+import { openai, rotatingLLM } from "@promin/agent";
+import type { RedisStoreClient } from "@promin/redis";
+import { RedisCapacityStore } from "@promin/redis/agent";
+
+declare const redis: RedisStoreClient;
+declare const keys: string[];
+
+const llm = rotatingLLM(
+  keys.map((apiKey) => openai("gpt-5-mini", { apiKey })),
+  { capacityStore: new RedisCapacityStore({ redis, pool: "openai-gpt-5-mini" }) },
+);
+```
+
+- One sorted set per pool (`<prefix>:capacity:{<pool>}`, score = cooldown end), so a pool sits in one cluster slot.
+- Marking and reading are each one Lua script that takes the time from the server's `TIME`: replicas send durations and never compare their own clocks. A mark keeps the later end, so a shorter cooldown never shrinks a longer one.
+- The key expires with its last cooldown, so an idle pool leaves nothing behind.
+
 ## Errors and connections
 
 Stores pass driver errors through unchanged. Reconnection is up to the driver (ioredis reconnects by default). The stores never close the connection you pass in. Close it yourself on shutdown:

@@ -25,9 +25,12 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 - [LLM adapters](#llm-adapters)
   - [anthropic](#anthropic)
   - [openai / gemini / ollama / llamacpp](#openai--gemini--ollama--llamacpp)
+  - [openaiResponses](#openairesponses)
+  - [Any AI SDK provider](#any-ai-sdk-provider)
   - [routerLLM](#routerllm)
   - [resilientLLM](#resilientllm)
   - [rotatingLLM](#rotatingllm)
+    - [Key rotation across replicas](#key-rotation-across-replicas)
 - [Evals](#evals)
 - [Terminal UI](#terminal-ui)
 - [Turn events](#turn-events)
@@ -862,7 +865,40 @@ const local = ollama({ model: "llama3", baseURL: "http://localhost:11434" });
 const cpp = llamacpp({ baseURL: "http://localhost:8080" });
 ```
 
-Image and file parts map to each provider's native format; see [Images and files](#images-and-files). Every HTTP adapter accepts `timeoutMs` (default 10 minutes, covering the whole request including the stream), `clock` and `fetch`; the request also aborts on `LLMChatParams.signal`. Failures are typed: `LLMHttpError` (`status`, `retryAfterMs`, `provider`, `body` excerpt) for HTTP errors and errors streamed after a 200, `LLMTimeoutError`, and `LLMStreamInterruptedError` when a stream ends early. Tool arguments the model sent as malformed or truncated JSON arrive as `ToolCall.inputError`; the agent returns it to the model as the tool result instead of running the tool.
+Image and file parts map to each provider's native format; see [Images and files](#images-and-files). Every HTTP adapter accepts `timeoutMs` (default 10 minutes, covering the whole request including the stream), `clock` and `fetch`; the request also aborts on `LLMChatParams.signal`. Failures are typed: `LLMHttpError` (`status`, `retryAfterMs`, `provider`, `body` excerpt) for HTTP errors and errors streamed after a 200, `LLMTimeoutError`, `LLMStreamInterruptedError` when a stream ends early, and `LLMConnectionError` when a client library reports that the API could not be reached. Tool arguments the model sent as malformed or truncated JSON arrive as `ToolCall.inputError`; the agent returns it to the model as the tool result instead of running the tool.
+
+`LLMUsage.inputTokens` never includes cached input: adapters report cache reads as `cacheReadTokens` (and Anthropic's cache writes as `cacheWriteTokens`), so the prompt total is the sum of the three. `reasoningTokens`, when a provider reports it, is already counted in `outputTokens`.
+
+### openaiResponses
+
+The OpenAI Responses API (`/v1/responses`), for OpenAI's reasoning models and the features only that API has:
+
+```ts
+import { openaiResponses } from "@promin/agent";
+
+const llm = openaiResponses("gpt-5", {
+  apiKey: openaiKey,
+  reasoning: { effort: "medium", summary: "auto" },
+});
+```
+
+Streaming and non-streaming; function tools and their outputs (`function_call` / `function_call_output` items); images and PDFs as `input_image` / `input_file` (inline or by URL); usage with cached input (`cacheReadTokens`) and reasoning tokens (`reasoningTokens`); `x-ratelimit-*` headers as `rateLimitHint`; errors as `LLMHttpError` with the status an error code stands for (a failed response with `rate_limit_exceeded` is a 429, `server_error` a 500), so the wrappers below classify it like every other adapter. `thinkingBudgetTokens` picks a reasoning effort when `reasoning.effort` is unset.
+
+Requests are stateless: `store: false` with `include: ["reasoning.encrypted_content"]`. Reasoning items come back encrypted and are kept on the assistant message as `ThinkingBlock`s (format `"openai-responses"`), then sent back with the function calls they led to, which reasoning models need to continue a tool-calling turn. Chaining with `previous_response_id` would instead make each call depend on a response OpenAI stores for a limited time (and not at all under zero data retention); a durable turn that is replayed, recovered on another replica or retried later would then fail. Thinking blocks from other providers are not sent, and the Anthropic adapter skips these, so a turn can fail over between them.
+
+### Any AI SDK provider
+
+[`@promin/ai-sdk`](../ai-sdk/README.md) wraps any AI SDK language model provider (LanguageModelV4) as an `LLMProvider`, and its embedding models as an `EmbeddingProvider`, with tools, streaming, content parts, reasoning, usage and error classification mapped:
+
+```ts
+import { openai } from "@ai-sdk/openai";
+import { aiSdkLLM, aiSdkEmbedding } from "@promin/ai-sdk";
+
+const llm = aiSdkLLM(openai("gpt-5-mini"));
+const embedder = aiSdkEmbedding(openai.embedding("text-embedding-3-small"));
+```
+
+`@promin/agent` does not depend on the AI SDK; install `@promin/ai-sdk` and the provider packages you use.
 
 ### routerLLM
 
@@ -928,17 +964,29 @@ const llm = rotatingLLM([
 
 Selection: when slots report `LLMResponse.rateLimitHint.remainingTokens` (Anthropic does), `rotatingLLM` picks the slot with the most headroom. Otherwise it round-robins. Set `strategy: "round-robin"` to force it.
 
-Failover: a 429 marks the slot exhausted in a `CapacityStore` (using the response's `Retry-After` header) and the call retries against the next available slot. Near-zero `remainingTokens` mark the slot proactively, before the next 429 fires (`exhaustionTokenThreshold`, default `1000`).
+Failover: a 429 puts the slot in cooldown in a `CapacityStore` (for the response's `Retry-After`, or 60s without one) and the call retries against the next available slot. Near-zero `remainingTokens` cool the slot down proactively until the provider's reset, before the next 429 fires (`exhaustionTokenThreshold`, default `1000`).
 
-Multi-replica: pass a shared `CapacityStore` (Redis / Postgres) so a 429 hit by one process is honoured by every other process — no thundering-herd of 429s after the first slot exhausts. The default `InMemoryCapacityStore` is single-process.
+#### Key rotation across replicas
+
+With one process, the default `InMemoryCapacityStore` is enough. With several replicas, give them a shared store so a 429 hit by one replica takes the key out of rotation for all of them, instead of each replica finding the exhausted key on its own:
 
 ```ts
+import { PostgresCapacityStore } from "@promin/postgres/agent";
+import { RedisCapacityStore } from "@promin/redis/agent";
+
 const llm = rotatingLLM(slots, {
-  strategy: "round-robin",
-  capacityStore: redisCapacityStore,
-  exhaustionTokenThreshold: 5_000,
+  capacityStore: new PostgresCapacityStore({ db, pool: "anthropic-sonnet" }),
+  // or: new RedisCapacityStore({ redis, pool: "anthropic-sonnet" })
+  slotId: (_provider, i) => `key-${i}`,
+  onCapacityStoreError: (err) => log.warn("capacity store unavailable", err),
 });
 ```
+
+- Cooldowns are durations. The shared stores add them to the database server's clock (`clock_timestamp()` in Postgres, `TIME` in Redis) and compare there, so replicas never compare their own clocks. A mark is atomic and keeps the later end: a shorter cooldown never shrinks a longer one.
+- Every replica of one pool must use the same `pool` name and the same slot ids. Ids default to the slot's index (`slot-0`, ...), so list the keys in the same order everywhere or pass `slotId`. Pools with different keys need different `pool` names.
+- Only cooldowns are shared. `remainingTokens` hints stay per process; they spread load, while the shared cooldown is what prevents a 429 storm.
+- The store is read once per call. If it is unreachable, the call goes on with the process's own view and `onCapacityStoreError` is told; an LLM call never fails because of the store.
+- A custom store implements `CapacityStore` (`markExhausted({ slotId, cooldownMs })`, `getExhausted()` returning the time left per slot) and should pass `capacityStoreTestSuite` from `@promin/agent/testing`.
 
 ### ModelCatalog
 

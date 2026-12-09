@@ -25,7 +25,12 @@
 // recoverable.
 // ---------------------------------------------------------------------------
 
-import { LLMHttpError, LLMStreamInterruptedError, LLMTimeoutError } from "./llm-http.ts";
+import {
+  LLMConnectionError,
+  LLMHttpError,
+  LLMStreamInterruptedError,
+  LLMTimeoutError,
+} from "./llm-http.ts";
 import { UnsupportedContentError } from "./content-support.ts";
 
 export type LLMErrorClass = "transient" | "rate_limit" | "context_overflow" | "permanent";
@@ -34,7 +39,11 @@ export function classifyLLMError(err: unknown): LLMErrorClass {
   if (err === null || err === undefined) return "permanent";
 
   // Typed adapter errors carry the facts — no message heuristics needed.
-  if (err instanceof LLMTimeoutError || err instanceof LLMStreamInterruptedError) {
+  if (
+    err instanceof LLMTimeoutError ||
+    err instanceof LLMStreamInterruptedError ||
+    err instanceof LLMConnectionError
+  ) {
     return "transient";
   }
   if (err instanceof LLMHttpError) return classifyHttpStatus(err);

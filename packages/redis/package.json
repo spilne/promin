@@ -1,7 +1,7 @@
 {
   "name": "@promin/redis",
   "version": "0.1.1",
-  "description": "Redis backends for promin workflows — workflow storage, step queue, scheduler and state machine storage.",
+  "description": "Redis backends for promin — workflow storage, step queue, scheduler, state machine storage, and a shared LLM capacity store for agents.",
   "keywords": [
     "distributed",
     "redis",
@@ -35,6 +35,12 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./agent": {
+      "types": "./dist/agent.d.ts",
+      "@promin/source": "./src/agent.ts",
+      "import": "./dist/agent.js",
+      "default": "./dist/agent.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -45,14 +51,19 @@
     "@spilne/perfect-redis": "catalog:"
   },
   "devDependencies": {
+    "@promin/agent": "workspace:*",
     "@types/bun": "catalog:",
     "ioredis": "^5.6.1",
     "testcontainers": "^11.13.0"
   },
   "peerDependencies": {
+    "@promin/agent": "workspace:*",
     "ioredis": ">=5.0.0"
   },
   "peerDependenciesMeta": {
+    "@promin/agent": {
+      "optional": true
+    },
     "ioredis": {
       "optional": true
     }

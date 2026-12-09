@@ -437,6 +437,8 @@ moves agent state to Postgres with `ZORYA_PG_URL`).
 | `ZORYA_MCP_SERVERS_FILE`                                                                             | unset                                               | JSON file with the MCP server allowlist (`parseMcpServersConfig`). Unset: recipes can attach no allowlisted server. |
 | `ZORYA_MCP_RECIPE_HTTP`                                                                              | unset                                               | `1` lets recipes name their own http MCP endpoints (no credentials, always approval).                               |
 | `ANTHROPIC_API_KEY`, `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_CONSOLIDATOR_MODEL`, `ZORYA_CONSOLIDATOR` | unset                                               | LLM backends for the demo agents. Without them the agents fall back to Ollama or an echo model.                     |
+| `OPENAI_API_KEY`, `OPENAI_MODEL`                                                                     | unset, `gpt-5-mini`                                 | Adds an OpenAI model (Responses API) to the demo's model catalog.                                                   |
+| `ANTHROPIC_API_KEYS`, `OPENAI_API_KEYS`                                                              | unset                                               | Comma-separated keys rotated with `rotatingLLM`; with `ZORYA_PG_URL` their 429 cooldowns are shared in Postgres.    |
 
 ## Observability
 

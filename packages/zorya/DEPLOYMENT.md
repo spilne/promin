@@ -337,6 +337,16 @@ defaultTtlMs: 30_000 })`. Gateway one-shot `invoke` / `stream` runs are
   `/api/agents/*/threads/*/stream` by thread id or accept 404 on another
   instance. A single-instance server can set `persist: true` for
   restart-safe reattach.
+- **API keys rotate together.** A model served by several API keys through
+  `rotatingLLM` keeps each key's 429 cooldown in its `capacityStore`. Give
+  it `PostgresCapacityStore` (`@promin/postgres`) or `RedisCapacityStore`
+  (`@promin/redis/agent`) with one `pool` per model, so a key one instance
+  got a 429 on is skipped by every instance until the cooldown, computed on
+  the database clock, ends. List the keys in the same order everywhere (or
+  pass `slotId`). The demo server does this for `ANTHROPIC_API_KEYS` /
+  `OPENAI_API_KEYS` when `ZORYA_PG_URL` is set. The model is built inside
+  your `resolve` callback, so the cluster check cannot see an in-memory
+  capacity store there.
 - **Folder scans.** With `scan` set on `ZoryaAgents`, `ZoryaSkills` or
   `ZoryaFragments`, every instance scans once at start; afterwards one
   leader at a time reconciles the folder into the shared registry, so

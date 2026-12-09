@@ -46,6 +46,9 @@
     },
     {
       "path": "./packages/zorya-client"
+    },
+    {
+      "path": "./packages/ai-sdk"
     }
   ]
 }

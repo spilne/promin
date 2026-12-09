@@ -5,6 +5,7 @@ import type {
   LLMStreamChunk,
   LLMFinishReason,
   LLMToolChoice,
+  LLMUsage,
 } from "../llm-provider.ts";
 import type { Message, ToolCall } from "../message.ts";
 import type { MessageContent } from "../content-part.ts";
@@ -51,7 +52,7 @@ interface OpenAIResponse {
     };
     finish_reason: string;
   }>;
-  usage: { prompt_tokens: number; completion_tokens: number };
+  usage: OpenAIUsage;
 }
 
 export interface OpenAIOptions extends LLMHttpOptions {
@@ -192,8 +193,7 @@ export function openai(model: string, options: OpenAIOptions = {}): LLMProvider 
     // Accumulate tool call deltas keyed by index
     const toolAcc = new Map<number, { id: string; name: string; argsJson: string }>();
     let finishReason: LLMFinishReason | undefined;
-    let inputTokens = 0;
-    let outputTokens = 0;
+    let streamedUsage: LLMUsage = { inputTokens: 0, outputTokens: 0 };
 
     for await (const chunk of parseSSE(resp.body!)) {
       if (chunk.error) {
@@ -220,13 +220,8 @@ export function openai(model: string, options: OpenAIOptions = {}): LLMProvider 
 
       if (!choice) {
         // usage-only chunk (stream_options: include_usage)
-        const usage = chunk.usage as
-          | { prompt_tokens?: number; completion_tokens?: number }
-          | undefined;
-        if (usage) {
-          inputTokens = usage.prompt_tokens ?? 0;
-          outputTokens = usage.completion_tokens ?? 0;
-        }
+        const usage = chunk.usage as OpenAIUsage | undefined;
+        if (usage) streamedUsage = toLLMUsage(usage);
         continue;
       }
 
@@ -274,7 +269,7 @@ export function openai(model: string, options: OpenAIOptions = {}): LLMProvider 
       delta: "",
       finishReason,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-      usage: { inputTokens, outputTokens },
+      usage: streamedUsage,
     };
   }
 }
@@ -410,9 +405,25 @@ function parseOpenAIResponse(args: { data: OpenAIResponse; provider: string }): 
     content: choice.message.content,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     finishReason,
-    usage: {
-      inputTokens: data.usage.prompt_tokens,
-      outputTokens: data.usage.completion_tokens,
-    },
+    usage: toLLMUsage(data.usage),
+  };
+}
+
+interface OpenAIUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  prompt_tokens_details?: { cached_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+}
+
+/** OpenAI's prompt count includes cached tokens; `LLMUsage.inputTokens` does not. */
+function toLLMUsage(usage: OpenAIUsage): LLMUsage {
+  const cached = usage.prompt_tokens_details?.cached_tokens ?? 0;
+  const reasoning = usage.completion_tokens_details?.reasoning_tokens ?? 0;
+  return {
+    inputTokens: Math.max(0, (usage.prompt_tokens ?? 0) - cached),
+    outputTokens: usage.completion_tokens ?? 0,
+    ...(cached > 0 && { cacheReadTokens: cached }),
+    ...(reasoning > 0 && { reasoningTokens: reasoning }),
   };
 }

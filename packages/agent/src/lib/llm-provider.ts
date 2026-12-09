@@ -37,11 +37,20 @@ export interface LLMChatParams {
   thinkingBudgetTokens?: number;
 }
 
+/**
+ * Tokens one call used. `inputTokens` excludes cached input: the prompt's
+ * total is `inputTokens + cacheReadTokens + cacheWriteTokens`. Adapters
+ * for providers that report a cache-inclusive input count (OpenAI)
+ * subtract the cached part.
+ */
 export interface LLMUsage {
   inputTokens: number;
+  /** Output tokens, reasoning included. */
   outputTokens: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  /** Reasoning tokens, when the provider reports them. Already counted in `outputTokens`. */
+  reasoningTokens?: number;
 }
 
 /**

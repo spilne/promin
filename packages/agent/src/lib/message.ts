@@ -28,10 +28,36 @@ export interface ToolCall {
   inputError?: string;
 }
 
+/**
+ * Reasoning the model produced before its answer, kept so it can be sent
+ * back on later calls of the same turn (providers need it to continue a
+ * tool-calling turn with the same reasoning).
+ *
+ * `format` names the wire format the block came from. An adapter replays
+ * only blocks of its own format and leaves the others out, so a turn that
+ * moves between providers (failover, routing) never sends one provider's
+ * opaque reasoning to another.
+ */
 export interface ThinkingBlock {
+  /** Readable reasoning text (Anthropic's thinking, OpenAI's reasoning summary). May be empty. */
   thinking: string;
-  /** Anthropic-issued signature required to replay thinking in subsequent turns. */
+  /**
+   * Opaque token the provider needs to replay the block: Anthropic's
+   * signature, OpenAI's encrypted reasoning content. Empty when the
+   * format carries its replay data in `data` instead.
+   */
   signature: string;
+  /**
+   * Wire format of the block. Absent: Anthropic Messages. Others:
+   * `"openai-responses"`, and `"ai-sdk:<provider>"` from `@promin/ai-sdk`.
+   */
+  format?: string;
+  /**
+   * JSON replay data the format needs besides `signature` (the reasoning
+   * item id for `"openai-responses"`, provider metadata for AI SDK
+   * providers). Stored with the message; never shown to the model as text.
+   */
+  data?: Readonly<Record<string, unknown>>;
 }
 
 export interface AssistantMessage {

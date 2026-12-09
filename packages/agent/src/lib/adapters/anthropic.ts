@@ -546,7 +546,9 @@ function toAnthropicMessages(messages: Message[]): AnthropicMessage[] {
       if (text === undefined && !msg.toolCalls?.length) continue;
       const content: AnthropicContentBlock[] = [];
       // Thinking blocks must precede text/tool blocks and be replayed verbatim.
+      // Blocks another provider produced (a `format`) are left out.
       for (const tb of msg.thinkingBlocks ?? []) {
+        if (tb.format !== undefined) continue;
         content.push({ type: "thinking", thinking: tb.thinking, signature: tb.signature });
       }
       if (text !== undefined) content.push({ type: "text", text });

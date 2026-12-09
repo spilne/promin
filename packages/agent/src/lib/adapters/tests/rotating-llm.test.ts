@@ -18,7 +18,9 @@
 
 import { describe, it, expect } from "bun:test";
 import { rotatingLLM } from "../rotating-llm.ts";
+import { FakeWallClock } from "@promin/workflow";
 import { InMemoryCapacityStore } from "../capacity-store.ts";
+import { capacityStoreTestSuite } from "../capacity-store-test-suite.ts";
 import { LLMHttpError } from "../llm-http.ts";
 import type { CapacityStore } from "../capacity-store.ts";
 import type {
@@ -135,7 +137,7 @@ describe("rotatingLLM — 429 failover", () => {
   it("on 429, marks the slot exhausted and retries against the next slot", async () => {
     const a = scriptedSlot("A");
     const b = scriptedSlot("B");
-    const store = new InMemoryCapacityStore();
+    const store = new InMemoryCapacityStore({ clock: FakeWallClock.create(0) });
     const llm = rotatingLLM([a.llm, b.llm], { strategy: "round-robin", capacityStore: store });
 
     a.setNextError(rateLimit429(2));
@@ -144,39 +146,49 @@ describe("rotatingLLM — 429 failover", () => {
     expect(a.calls()).toBe(1);
     expect(b.calls()).toBe(1);
 
-    const exhausted = await store.getExhausted();
-    expect(exhausted.has("slot-0")).toBe(true);
-    // retry-after: 2s → resetsAt should be ~2s in the future.
-    const cooldownMs = exhausted.get("slot-0")! - Date.now();
-    expect(cooldownMs).toBeGreaterThan(500);
-    expect(cooldownMs).toBeLessThan(3_000);
+    // retry-after: 2s → a 2s cooldown.
+    expect((await store.getExhausted()).get("slot-0")).toBe(2_000);
+  });
+
+  it("cools a slot down for 60s when the 429 carries no Retry-After", async () => {
+    const a = scriptedSlot("A");
+    const b = scriptedSlot("B");
+    const store = new InMemoryCapacityStore({ clock: FakeWallClock.create(0) });
+    const llm = rotatingLLM([a.llm, b.llm], { strategy: "round-robin", capacityStore: store });
+    a.setNextError(new LLMHttpError({ status: 429, provider: "openai", body: "" }));
+    await llm.chat(TASK);
+    expect((await store.getExhausted()).get("slot-0")).toBe(60_000);
   });
 
   it("skips exhausted slots until their cooldown expires", async () => {
     const a = scriptedSlot("A");
     const b = scriptedSlot("B");
-    const store = new InMemoryCapacityStore();
-    // Pre-mark slot 0 as exhausted in the past — read should evict it
-    // automatically; both slots remain eligible.
-    await store.markExhausted("slot-0", Date.now() - 1_000);
-    const llm = rotatingLLM([a.llm, b.llm], { strategy: "round-robin", capacityStore: store });
+    const clock = FakeWallClock.create(0);
+    const store = new InMemoryCapacityStore({ clock });
+    await store.markExhausted({ slotId: "slot-0", cooldownMs: 1_000 });
+    const llm = rotatingLLM([a.llm, b.llm], {
+      strategy: "round-robin",
+      capacityStore: store,
+      clock,
+    });
     await llm.chat(TASK);
-    // First-pass round-robin: cursor 0 → slot 0 since both are eligible.
-    expect(a.calls()).toBe(1);
-
-    // Now mark slot 0 in the future — next call must skip A.
-    await store.markExhausted("slot-0", Date.now() + 60_000);
-    await llm.chat(TASK);
+    // Slot 0 is cooling down, so the call lands on B.
+    expect(a.calls()).toBe(0);
     expect(b.calls()).toBe(1);
-    expect(a.calls()).toBe(1); // unchanged
+
+    // Once the cooldown ends both slots are eligible again.
+    clock.advance(1_000);
+    await llm.chat(TASK);
+    await llm.chat(TASK);
+    expect(a.calls()).toBe(1);
   });
 
   it("when every slot is exhausted, surfaces the most recent error", async () => {
     const a = scriptedSlot("A");
     const b = scriptedSlot("B");
     const store = new InMemoryCapacityStore();
-    await store.markExhausted("slot-0", Date.now() + 60_000);
-    await store.markExhausted("slot-1", Date.now() + 60_000);
+    await store.markExhausted({ slotId: "slot-0", cooldownMs: 60_000 });
+    await store.markExhausted({ slotId: "slot-1", cooldownMs: 60_000 });
     const llm = rotatingLLM([a.llm, b.llm], { capacityStore: store });
 
     await expect(llm.chat(TASK)).rejects.toThrow(/all slots exhausted/i);
@@ -211,26 +223,28 @@ describe("rotatingLLM — shared CapacityStore across instances", () => {
 
 describe("rotatingLLM — proactive exhaustion via near-zero hint", () => {
   it("marks a slot exhausted when remainingTokens drops below the threshold", async () => {
-    const resetsAt = Date.now() + 60_000;
+    const clock = FakeWallClock.create(1_000_000);
     const a = scriptedSlot("A", {
       content: "A",
       finishReason: "stop",
-      rateLimitHint: { remainingTokens: 50, resetsAt },
+      rateLimitHint: { remainingTokens: 50, resetsAt: 1_060_000 },
     });
     const b = scriptedSlot("B");
-    const store = new InMemoryCapacityStore();
+    const store = new InMemoryCapacityStore({ clock });
     const llm = rotatingLLM([a.llm, b.llm], {
       strategy: "round-robin",
       capacityStore: store,
       exhaustionTokenThreshold: 1_000,
+      clock,
     });
 
     await llm.chat(TASK); // hits A; A reports 50 remaining + resetsAt
     // Allow the void-promised markExhausted write to settle.
     await new Promise<void>((r) => setTimeout(r, 0));
 
+    // The reset 60s ahead becomes a 60s cooldown.
     const exhausted = await store.getExhausted();
-    expect(exhausted.get("slot-0")).toBe(resetsAt);
+    expect(exhausted.get("slot-0")).toBe(60_000);
     // Next call must skip A in favour of B.
     await llm.chat(TASK);
     expect(b.calls()).toBe(1);
@@ -271,4 +285,35 @@ describe("rotatingLLM — chatStream", () => {
     expect(chunks.join("")).toBe("B");
     expect(finalReason).toBe("stop");
   });
+});
+
+describe("rotatingLLM — capacity store failures", () => {
+  it("keeps serving calls on its local view when the store is unreachable", async () => {
+    const a = scriptedSlot("A");
+    const b = scriptedSlot("B");
+    const errors: unknown[] = [];
+    const broken: CapacityStore = {
+      markExhausted: async () => {
+        throw new Error("store down");
+      },
+      getExhausted: async () => {
+        throw new Error("store down");
+      },
+    };
+    const llm = rotatingLLM([a.llm, b.llm], {
+      strategy: "round-robin",
+      capacityStore: broken,
+      onCapacityStoreError: (err) => errors.push(err),
+    });
+    a.setNextError(rateLimit429(1));
+    const result = await llm.chat(TASK);
+    expect(result.content).toBe("B");
+    // One failed read per pick (2) and the failed cooldown write.
+    expect(errors).toHaveLength(3);
+  });
+});
+
+capacityStoreTestSuite(() => {
+  const clock = FakeWallClock.create(0);
+  return { store: new InMemoryCapacityStore({ clock }), advance: (ms) => clock.advance(ms) };
 });
