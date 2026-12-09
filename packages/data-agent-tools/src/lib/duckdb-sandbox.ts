@@ -108,6 +108,9 @@ export class DuckDbSandbox {
     if (this.closed) throw new Error("The data workspace is closed.");
     params.signal?.throwIfAborted();
     const generation = await this.current();
+    // The signal may have aborted while the database was opening: an abort
+    // listener added now would never fire, so check before starting work.
+    params.signal?.throwIfAborted();
     generation.inflight += 1;
     const running = params.work(generation.executor);
     const settled = running.then(

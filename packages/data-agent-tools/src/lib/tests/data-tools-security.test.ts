@@ -251,5 +251,27 @@ describe("data tools security", () => {
       expect(String(await pending)).toContain("turn cancelled");
       await ws.close();
     });
+
+    it("stops when the signal aborts while the database is still opening", async () => {
+      const controller = new AbortController();
+      const ws = createDataWorkspace({
+        datasets: [{ kind: "frame", name: "sales", frame: DataFrame.fromArray(salesRows(10)) }],
+      });
+      const pending = ws
+        .sqlQuery({
+          scope: "s",
+          sql: "SELECT COUNT(*) FROM range(20000000000) a",
+          signal: controller.signal,
+        })
+        .then(
+          () => null,
+          (err: unknown) => err,
+        );
+      // Before the first query has opened its database.
+      await new Promise((r) => setTimeout(r, 0));
+      controller.abort(new Error("turn cancelled"));
+      expect(String(await pending)).toContain("turn cancelled");
+      await ws.close();
+    });
   });
 });

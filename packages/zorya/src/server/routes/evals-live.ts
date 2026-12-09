@@ -233,10 +233,12 @@ export function liveSummary(deps: EvalsLiveRouteDeps) {
     const filter = await readFilter({ deps, req, url });
     if (filter instanceof Response) return filter;
     const now = live.now();
-    const window = (params: { from: number; to: number }) =>
+    const window = (params: { from: number; to?: number }) =>
       live.store.aggregate({ ...filter, from: params.from, to: params.to });
     const [recent, previous] = await Promise.all([
-      window({ from: now - RATE_ALERT_WINDOW_MS, to: now }),
+      // Open-ended: a score sampled in this same millisecond belongs to
+      // this week, and `to` is exclusive.
+      window({ from: now - RATE_ALERT_WINDOW_MS }),
       window({ from: now - 2 * RATE_ALERT_WINDOW_MS, to: now - RATE_ALERT_WINDOW_MS }),
     ]);
     const scorerIds = [...new Set([...recent, ...previous].map((b) => b.scorerId))].sort();
