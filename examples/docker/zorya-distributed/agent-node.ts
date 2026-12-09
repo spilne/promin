@@ -10,16 +10,18 @@ import {
 } from "@promin/agent";
 import {
   PgLeaderLeaseStore,
+  PostgresWorkerRegistry,
+  PostgresWorkflowStorage,
+  PostgresWorkflowVersionRegistry,
+} from "@promin/postgres";
+import {
   PostgresAgentInstanceRegistry,
   PostgresAgentRegistry,
   PostgresLeaseStore,
   PostgresMemoryStore,
   PostgresPendingApprovalStore,
   PostgresRoleRegistry,
-  PostgresWorkerRegistry,
-  PostgresWorkflowStorage,
-  PostgresWorkflowVersionRegistry,
-} from "@promin/postgres";
+} from "@promin/postgres/agent";
 import { createWorkflowRunner } from "@promin/workflow";
 import type { DrizzleDb } from "@spilne/perfect-postgres";
 import { LocalWorkflows, ZoryaAgents, ZoryaServer } from "@promin/zorya";

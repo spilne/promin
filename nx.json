@@ -133,6 +133,25 @@
       "packages/*"
     ],
     "projectsRelationship": "fixed",
+    "conventionalCommits": {
+      "types": {
+        "feat": {
+          "changelog": {
+            "title": "Features"
+          }
+        },
+        "fix": {
+          "changelog": {
+            "title": "Fixes"
+          }
+        },
+        "perf": {
+          "changelog": {
+            "title": "Performance"
+          }
+        }
+      }
+    },
     "releaseTagPattern": "v{version}",
     "version": {
       "currentVersionResolver": "disk",

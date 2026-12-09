@@ -170,7 +170,7 @@ Agents, skills, fragments, roles, DAGs, secrets, memory and remote
 deployments have Postgres stores too (`PostgresAgentRegistry`,
 `PostgresSkillRegistry`, `PostgresFragmentRegistry`, `PostgresRoleRegistry`,
 `PostgresDagRegistry`, `PostgresSecretsStorage`, `PostgresMemoryStore`,
-`PostgresRemoteDeploymentRegistry`, all from `@promin/postgres`); pass them
+`PostgresRemoteDeploymentRegistry`, all from `@promin/postgres/agent`); pass them
 to the corresponding Zorya services. Every replica then reads the same
 recipe versions, and remote-deployment expiry runs on the database clock. For registered namespaces (see the README's
 Namespaces section) pass `namespaces: new PostgresNamespaceRegistry({ db })`;
@@ -274,7 +274,7 @@ import {
   PostgresMemoryStore,
   PostgresPendingApprovalStore,
   PostgresUsageLedger,
-} from "@promin/postgres";
+} from "@promin/postgres/agent";
 import { AgentTurnGate, resolveLocalAgent } from "@promin/agent";
 
 const memory = new PostgresMemoryStore({ db });

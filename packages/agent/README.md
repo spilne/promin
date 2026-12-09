@@ -495,8 +495,8 @@ async, scope-aware resolver. The tool runs only inside a durable turn
 
 Agents, roles, skills, DAGs and prompt fragments all live in one kind of
 store, `VersionedRegistry<TBody, TFilter>`: `InMemoryVersionedRegistry`
-here, `SqliteVersionedRegistry` (`@promin/sqlite`) and
-`PostgresVersionedRegistry` (`@promin/postgres`), each bound to a kind
+here, `SqliteVersionedRegistry` (`@promin/sqlite/agent`) and
+`PostgresVersionedRegistry` (`@promin/postgres/agent`), each bound to a kind
 (`AGENT_KIND`, `ROLE_KIND`, `SKILL_KIND`, `DAG_KIND`, `FRAGMENT_KIND`; the
 `*AgentRegistry` / `*RoleRegistry` / … classes bind it for you). All pass
 `versionedRegistryTestSuite` from `@promin/agent/testing`.
@@ -602,7 +602,7 @@ name (`DAG_WORKFLOW_NAME`) so recovery resumes a run after a restart.
 
 ## Memory
 
-`MemoryStore` is the agent's durable state, in three scopes (namespace → resource → thread): operator-authored static rules, facts, a markdown working-memory scratchpad, episodes (distilled summaries) and the thread's messages. `resolveContext` merges the scopes every turn and splits them by trust: the static rules become `instructions` (a system block after the persona, capped at `MAX_STATIC_RULES_CHARS`), while facts, working memory and episodes become `reference` — one fenced reference-data block sent as a user-role message, never as a system message, because users, tools and the model can all write it. `InMemoryMemoryStore` is the reference implementation; `PgMemoryStore` (`@promin/postgres`) and `SqliteMemoryStore` (`@promin/sqlite`) persist it.
+`MemoryStore` is the agent's durable state, in three scopes (namespace → resource → thread): operator-authored static rules, facts, a markdown working-memory scratchpad, episodes (distilled summaries) and the thread's messages. `resolveContext` merges the scopes every turn and splits them by trust: the static rules become `instructions` (a system block after the persona, capped at `MAX_STATIC_RULES_CHARS`), while facts, working memory and episodes become `reference` — one fenced reference-data block sent as a user-role message, never as a system message, because users, tools and the model can all write it. `InMemoryMemoryStore` is the reference implementation; `PostgresMemoryStore` (`@promin/postgres/agent`) and `SqliteMemoryStore` (`@promin/sqlite/agent`) persist it.
 
 Every fact records its provenance (`source`: `operator`, `user` or `model`). The `memory` tool writes `model` facts (at most `MAX_FACT_CHARS`) and scratchpads (at most `MAX_WORKING_MEMORY_CHARS`). `DefaultConsolidator.distillThread` extracts facts only from what the user said — tool results are left out of its transcript — and caps resource facts at `maxResourceFacts` (default `DEFAULT_MAX_RESOURCE_FACTS`, 50), evicting only the oldest `model` facts.
 
@@ -663,13 +663,13 @@ A `Retriever` answers `retrieve({ query, topK?, filter?, maxChunkCharacters? })`
 scored, source-bearing chunks (`{ chunk: { id, text, index, source: { id, title?, uri?, tags?, metadata? } }, score }`).
 Higher scores are more relevant; the scale is retriever-specific.
 
-| Export                                   | What it does                                                                                                                                           |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `FlatTextChunker`                        | Paragraph chunker (`maxSize` 1000, `overlap` 100 chars). Implements `KnowledgeChunker`.                                                                |
-| `InMemoryRetriever`                      | In-process store: cosine similarity with an `EmbeddingProvider`, keyword overlap without one. `addDocument`, `addChunks`, `deleteSource`.              |
-| `PgVectorRetriever` (`@promin/postgres`) | pgvector table: `ensureSchema({ createExtension?, index? })`, `addDocument`, `addChunks` (upsert by chunk id), `deleteSource`, cosine search.          |
-| `createRetrieverTool`                    | Wraps a retriever as an agent tool (default name `search_knowledge_base`). Sources land in the model text and in the tool result's `sources` metadata. |
-| `InMemoryRetrieverRegistry`              | `RetrieverRegistry` of live retrievers keyed by id (global, or within a namespace), with description / tags / metadata for catalogs.                   |
+| Export                                         | What it does                                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `FlatTextChunker`                              | Paragraph chunker (`maxSize` 1000, `overlap` 100 chars). Implements `KnowledgeChunker`.                                                                |
+| `InMemoryRetriever`                            | In-process store: cosine similarity with an `EmbeddingProvider`, keyword overlap without one. `addDocument`, `addChunks`, `deleteSource`.              |
+| `PgVectorRetriever` (`@promin/postgres/agent`) | pgvector table: `ensureSchema({ createExtension?, index? })`, `addDocument`, `addChunks` (upsert by chunk id), `deleteSource`, cosine search.          |
+| `createRetrieverTool`                          | Wraps a retriever as an agent tool (default name `search_knowledge_base`). Sources land in the model text and in the tool result's `sources` metadata. |
+| `InMemoryRetrieverRegistry`                    | `RetrieverRegistry` of live retrievers keyed by id (global, or within a namespace), with description / tags / metadata for catalogs.                   |
 
 ```ts
 import { InMemoryRetriever, LocalAgent } from "@promin/agent";

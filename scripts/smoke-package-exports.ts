@@ -1,7 +1,79 @@
-import { access, mkdir, readdir, symlink, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { packPackages } from "./pack-packages.ts";
+import { packPackages, type PackedPackage } from "./pack-packages.ts";
 import { ROOT, run } from "./workspace.ts";
+
+/** Packages that must also load under Node (the rest need Bun built-ins). */
+const nodeCompatible = (name: string): boolean =>
+  !["@promin/zorya", "@promin/sqlite"].includes(name);
+
+/**
+ * Install `entry` with only its hard `@promin/*` dependencies (copies, so
+ * Node and Bun cannot reach the full packed set through symlink real paths)
+ * and prove its root entrypoint loads while its optional `@promin/*` peers
+ * are absent.
+ */
+async function checkWithoutOptionalPeers(params: {
+  entry: PackedPackage;
+  packages: Map<string, PackedPackage>;
+}): Promise<string[]> {
+  const { entry, packages } = params;
+  const meta = entry.manifest.peerDependenciesMeta ?? {};
+  const absent = Object.keys(entry.manifest.peerDependencies ?? {}).filter(
+    (name) => packages.has(name) && meta[name]?.optional,
+  );
+  if (absent.length === 0) return [];
+  const installed = new Set<string>();
+  const visit = (name: string): void => {
+    if (installed.has(name)) return;
+    installed.add(name);
+    for (const dependency of Object.keys(packages.get(name)!.manifest.dependencies ?? {})) {
+      if (packages.has(dependency)) visit(dependency);
+    }
+  };
+  visit(entry.manifest.name);
+  const leaked = absent.filter((name) => installed.has(name));
+  if (leaked.length > 0) {
+    throw new Error(
+      `${entry.manifest.name}: optional peers ${leaked.join(", ")} are also hard dependencies`,
+    );
+  }
+  // Outside the packed directory: module resolution walks every ancestor
+  // node_modules, and the packed one holds every @promin package.
+  const directory = await mkdtemp(join(tmpdir(), "promin-optional-peers-"));
+  try {
+    const modules = join(directory, "node_modules");
+    await mkdir(join(modules, "@promin"), { recursive: true });
+    for (const name of await readdir(join(ROOT, "node_modules"))) {
+      if (name === "@promin" || name === ".bin") continue;
+      await symlink(join(ROOT, "node_modules", name), join(modules, name), "dir");
+    }
+    for (const name of installed) {
+      await cp(packages.get(name)!.unpacked, join(modules, name), { recursive: true });
+    }
+    await writeFile(
+      join(directory, "package.json"),
+      JSON.stringify({ private: true, type: "module" }),
+    );
+    await writeFile(
+      join(directory, "smoke.mjs"),
+      [
+        `await import(${JSON.stringify(entry.manifest.name)});`,
+        `for (const peer of ${JSON.stringify(absent)}) {`,
+        "  let present = true;",
+        "  try { await import(peer); } catch { present = false; }",
+        "  if (present) throw new Error(`${peer} must be absent for this check`);",
+        "}",
+      ].join("\n"),
+    );
+    await run(["bun", "smoke.mjs"], directory);
+    if (nodeCompatible(entry.manifest.name)) await run(["node", "smoke.mjs"], directory);
+    return absent;
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
 
 const packed = await packPackages();
 try {
@@ -31,7 +103,7 @@ try {
       }
       const specifier = manifest.name + (subpath === "." ? "" : subpath.slice(1));
       imports.push(`await import(${JSON.stringify(specifier)});`);
-      if (!["@promin/zorya", "@promin/sqlite"].includes(manifest.name) && subpath !== "./testing") {
+      if (nodeCompatible(manifest.name) && subpath !== "./testing") {
         nodeImports.push(`await import(${JSON.stringify(specifier)});`);
       }
     }
@@ -65,6 +137,21 @@ try {
     throw new Error("Remove @promin/source from NODE_OPTIONS for artifact smoke tests");
   await run(["bun", "smoke.mjs"], packed.directory);
   await run(["node", "node-smoke.mjs"], packed.directory);
+  const byName = new Map(packed.packages.map((p) => [p.manifest.name, p]));
+  let optionalPeerChecks = 0;
+  for (const entry of packed.packages) {
+    const absent = await checkWithoutOptionalPeers({ entry, packages: byName });
+    if (absent.length > 0) {
+      optionalPeerChecks += 1;
+      console.log(`${entry.manifest.name} root loads without ${absent.join(", ")}`);
+    }
+  }
+  // Workflow-only installs of the stores must not pull in the agent or eval stacks.
+  for (const name of ["@promin/postgres", "@promin/sqlite"]) {
+    const peers = byName.get(name)?.manifest.peerDependenciesMeta ?? {};
+    if (!peers["@promin/agent"]?.optional || !peers["@promin/evals"]?.optional)
+      throw new Error(`${name}: @promin/agent and @promin/evals must be optional peers`);
+  }
   await writeFile(
     join(packed.directory, "consumer.ts"),
     [
@@ -98,7 +185,7 @@ try {
     packed.directory,
   );
   console.log(
-    `Verified ${packed.packages.length} packed packages, ${imports.length} Bun exports and ${nodeImports.length} Node exports`,
+    `Verified ${packed.packages.length} packed packages, ${imports.length} Bun exports, ${nodeImports.length} Node exports and ${optionalPeerChecks} roots without optional peers`,
   );
 } finally {
   await packed.close();

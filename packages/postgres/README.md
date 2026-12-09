@@ -2,12 +2,24 @@
 
 Postgres backends for `@promin/workflow` — workflow storage, the distributed step queue, the durable scheduler and leader leases, the worker registry, workflow advertisements and the start queue, the version registry, state machines — plus agent and eval stores. Built on [`@spilne/perfect-postgres`](https://www.npmjs.com/package/@spilne/perfect-postgres), which supplies the generic Postgres building blocks (`DrizzleDb`, `createPostgresDb`, `ensureTable`, `PgQueue`, `PgChangeStream`, rate limiting and more).
 
-| Entrypoint                 | What                                                         |
-| -------------------------- | ------------------------------------------------------------ |
-| `@promin/postgres`         | the stores below, `migrate`, the Drizzle schema, lookups     |
-| `@promin/postgres/testing` | `PostgresTestContainer`, `postgresDescribe` (testcontainers) |
+| Entrypoint                 | What                                                           |
+| -------------------------- | -------------------------------------------------------------- |
+| `@promin/postgres`         | workflow stores, `migrate`, the Drizzle schema, lookups        |
+| `@promin/postgres/agent`   | agent stores and `PgVectorRetriever` (needs `@promin/agent`)   |
+| `@promin/postgres/evals`   | eval run/dataset stores and registries (needs `@promin/evals`) |
+| `@promin/postgres/testing` | `PostgresTestContainer`, `postgresDescribe` (testcontainers)   |
 
 Every store takes a `DrizzleDb`, so any Postgres driver Drizzle supports works (postgres-js, `bun:sql`, node-postgres).
+
+```sh
+bun add @promin/postgres @promin/workflow                 # workflow storage only
+bun add @promin/postgres @promin/agent                    # + @promin/postgres/agent
+bun add @promin/postgres @promin/agent @promin/evals      # + @promin/postgres/evals
+```
+
+`@promin/agent` and `@promin/evals` are optional peer dependencies: the
+package root never loads them, so a workflow-only install stays free of the
+agent and eval stacks. The migration set still creates every table.
 
 ## What it implements
 
@@ -24,7 +36,7 @@ Every store takes a `DrizzleDb`, so any Postgres driver Drizzle supports works (
 | `WorkflowStartQueue`            | `PgWorkflowStartQueue`                            |
 | `StateMachineStorage`           | `PgStateMachineStorage`                           |
 
-Agent stores (`@promin/agent` contracts) include `PostgresMemoryStore`
+Agent stores (`@promin/agent` contracts, from `@promin/postgres/agent`) include `PostgresMemoryStore`
 (`appendMessages` takes an `idempotencyKey`, so a re-run thread turn never
 duplicates history), `PostgresLeaseStore` and `PostgresPendingApprovalStore`
 — the durable index of tool-call approvals thread turns are suspended on,
@@ -255,7 +267,7 @@ because it needs the `vector` extension and a fixed embedding dimension;
 `ensureSchema()` creates it (idempotently) instead.
 
 ```typescript
-import { PgVectorRetriever } from "@promin/postgres";
+import { PgVectorRetriever } from "@promin/postgres/agent";
 
 const docs = new PgVectorRetriever({
   db,

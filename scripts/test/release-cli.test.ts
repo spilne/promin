@@ -28,6 +28,8 @@ async function command(cwd: string, args: string[], version = "", ref = "") {
   return { code, output: stdout + stderr };
 }
 
+const SEEDED_CHANGELOG = "## 0.1.0 (2026-01-01)\n\n### Features\n\n- seeded entry\n";
+
 async function fixture(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "promin-release-cli-"));
   await mkdir(join(dir, "scripts"));
@@ -56,6 +58,7 @@ async function fixture(): Promise<string> {
     }),
   );
   await writeFile(join(dir, ".gitignore"), "node_modules/\n.nx/\n.bun-cache/\n");
+  await writeFile(join(dir, "CHANGELOG.md"), SEEDED_CHANGELOG);
   for (const name of ["base", "app"]) {
     await mkdir(join(dir, "packages", name), { recursive: true });
     await writeFile(
@@ -77,7 +80,10 @@ async function fixture(): Promise<string> {
     ["git", "config", "user.name", "Release test"],
     ["git", "config", "user.email", "test@example.com"],
     ["git", "add", "."],
-    ["git", "commit", "-m", "feat: fixture"],
+    ["git", "commit", "-m", "chore: fixture"],
+    ["git", "commit", "--allow-empty", "-m", "feat(app): add the fixture feature"],
+    ["git", "commit", "--allow-empty", "-m", "fix: repair the fixture"],
+    ["git", "commit", "--allow-empty", "-m", "chore: housekeeping stays out"],
   ]) {
     const result = await command(dir, args);
     if (result.code !== 0) throw new Error(result.output);
@@ -85,7 +91,7 @@ async function fixture(): Promise<string> {
   return dir;
 }
 
-test("Nx release commits versions, all dependency ranges and a frozen lockfile; tag verification fails closed", async () => {
+test("Nx release commits versions, all dependency ranges, the changelog and a frozen lockfile; tag verification fails closed", async () => {
   const dir = await fixture();
   try {
     const release = await command(dir, ["bun", "scripts/release.ts"], "0.2.0");
@@ -94,6 +100,15 @@ test("Nx release commits versions, all dependency ranges and a frozen lockfile; 
     expect(app.version).toBe("0.2.0");
     expect(app.dependencies["@promin/base"]).toBe("^0.2.0");
     expect(app.peerDependencies["@promin/base"]).toBe("^0.2.0");
+    const changelog = await Bun.file(join(dir, "CHANGELOG.md")).text();
+    expect(changelog.startsWith("## 0.2.0")).toBe(true);
+    expect(changelog).toContain("### Features\n\n- **app:** add the fixture feature");
+    expect(changelog).toContain("### Fixes\n\n- repair the fixture");
+    expect(changelog).not.toContain("housekeeping");
+    expect(changelog.trimEnd().endsWith(SEEDED_CHANGELOG.trimEnd())).toBe(true);
+    expect((await command(dir, ["git", "show", "--name-only", "HEAD"])).output).toContain(
+      "CHANGELOG.md",
+    );
     expect((await command(dir, ["git", "status", "--porcelain"])).output).toBe("");
     const frozen = await command(dir, ["bun", "install", "--frozen-lockfile", "--lockfile-only"]);
     expect(frozen.code, frozen.output).toBe(0);

@@ -14,32 +14,36 @@ import {
 } from "@promin/workflow";
 import {
   type SqliteDatabase,
-  SqliteAgentInstanceRegistry,
-  SqliteAgentRegistry,
-  SqliteDagRegistry,
-  SqliteEvalDatasetStore,
-  SqliteEvalGateRegistry,
-  SqliteEvalRunStore,
-  SqliteEvalSuiteRegistry,
-  SqliteFragmentRegistry,
-  SqliteKnowledgeBaseStore,
-  SqliteMcpEndpointRegistry,
-  SqliteMemoryStore,
   SqliteNamespaceRegistry,
-  SqlitePendingApprovalStore,
-  SqliteRemoteDeploymentRegistry,
-  SqliteRoleRegistry,
   SqliteSchedulerStorage,
-  SqliteSecretsStorage,
-  SqliteSkillRegistry,
-  SqliteLeaseStore,
-  SqliteUsageLedger,
   SqliteWorkerRegistry,
   SqliteWorkflowAdvertisementRegistry,
   SqliteWorkflowSchemaStore,
   SqliteWorkflowStartQueue,
   SqliteWorkflowStorage,
 } from "@promin/sqlite";
+import {
+  SqliteAgentInstanceRegistry,
+  SqliteAgentRegistry,
+  SqliteDagRegistry,
+  SqliteFragmentRegistry,
+  SqliteKnowledgeBaseStore,
+  SqliteMcpEndpointRegistry,
+  SqliteMemoryStore,
+  SqlitePendingApprovalStore,
+  SqliteRemoteDeploymentRegistry,
+  SqliteRoleRegistry,
+  SqliteSecretsStorage,
+  SqliteSkillRegistry,
+  SqliteLeaseStore,
+  SqliteUsageLedger,
+} from "@promin/sqlite/agent";
+import {
+  SqliteEvalDatasetStore,
+  SqliteEvalGateRegistry,
+  SqliteEvalRunStore,
+  SqliteEvalSuiteRegistry,
+} from "@promin/sqlite/evals";
 
 export interface SqliteZoryaStackConfig {
   /**

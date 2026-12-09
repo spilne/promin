@@ -782,7 +782,7 @@ in. Each base is a retriever registered under its namespace and id in a
 
 ```ts
 import { ZoryaKnowledgeBases, createUrlKnowledgeSourceAdapter } from "@promin/zorya";
-import { SqliteKnowledgeBaseStore } from "@promin/sqlite";
+import { SqliteKnowledgeBaseStore } from "@promin/sqlite/agent";
 
 const knowledgeBases = new ZoryaKnowledgeBases({
   store: SqliteKnowledgeBaseStore.make({ db }), // or PostgresKnowledgeBaseStore

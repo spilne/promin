@@ -1,6 +1,6 @@
 {
   "name": "@promin/evals",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Agent evaluation framework for promin — pluggable datasets, targets, scorers and reporters.",
   "keywords": [
     "agent",

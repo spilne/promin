@@ -1,6 +1,6 @@
 {
   "name": "@promin/zorya-client",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zorya client SDK — connect worker processes + admin tools to a remote Zorya server.",
   "keywords": [
     "client",

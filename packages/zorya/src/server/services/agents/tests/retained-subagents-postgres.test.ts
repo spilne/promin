@@ -6,7 +6,8 @@
 // ---------------------------------------------------------------------------
 
 import { expect, it } from "bun:test";
-import { PostgresMemoryStore, PostgresWorkflowStorage, migrate } from "@promin/postgres";
+import { PostgresWorkflowStorage, migrate } from "@promin/postgres";
+import { PostgresMemoryStore } from "@promin/postgres/agent";
 import { postgresDescribe } from "@promin/postgres/testing";
 import { harness, parent, waitFor } from "./retained-harness.ts";
 

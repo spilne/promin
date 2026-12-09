@@ -1,6 +1,6 @@
 {
   "name": "@promin/sqlite",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "SQLite backends for promin — persistent RateLimiter, Throttle, and Queue via a driver-agnostic interface.",
   "keywords": [
     "queue",
@@ -34,19 +34,43 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./agent": {
+      "types": "./dist/agent.d.ts",
+      "@promin/source": "./src/agent.ts",
+      "import": "./dist/agent.js",
+      "default": "./dist/agent.js"
+    },
+    "./evals": {
+      "types": "./dist/evals.d.ts",
+      "@promin/source": "./src/evals.ts",
+      "import": "./dist/evals.js",
+      "default": "./dist/evals.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
     "access": "public"
   },
   "dependencies": {
-    "@promin/agent": "workspace:*",
-    "@promin/evals": "workspace:*",
     "@promin/workflow": "workspace:*",
     "@spilne/perfect-core": "catalog:"
   },
   "devDependencies": {
+    "@promin/agent": "workspace:*",
+    "@promin/evals": "workspace:*",
     "@types/bun": "catalog:"
+  },
+  "peerDependencies": {
+    "@promin/agent": "workspace:*",
+    "@promin/evals": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@promin/agent": {
+      "optional": true
+    },
+    "@promin/evals": {
+      "optional": true
+    }
   },
   "nx": {
     "targets": {

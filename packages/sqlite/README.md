@@ -39,7 +39,23 @@ await runner.run({ workflow: hello, workflowId: "hello-1", input: { name: "ada" 
 There is no SQLite state-machine storage or version registry; use the
 in-memory ones or Postgres / Redis.
 
-Agent stores (`@promin/agent` contracts) include `SqliteMemoryStore`
+| Entrypoint             | What                                                           |
+| ---------------------- | -------------------------------------------------------------- |
+| `@promin/sqlite`       | workflow stores and the local primitives                       |
+| `@promin/sqlite/agent` | agent stores (needs `@promin/agent`)                           |
+| `@promin/sqlite/evals` | eval run/dataset stores and registries (needs `@promin/evals`) |
+
+```sh
+bun add @promin/sqlite @promin/workflow                 # workflow storage only
+bun add @promin/sqlite @promin/agent                    # + @promin/sqlite/agent
+bun add @promin/sqlite @promin/agent @promin/evals      # + @promin/sqlite/evals
+```
+
+`@promin/agent` and `@promin/evals` are optional peer dependencies: the
+package root never loads them, so a workflow-only install stays free of the
+agent and eval stacks.
+
+Agent stores (`@promin/agent` contracts, from `@promin/sqlite/agent`) include `SqliteMemoryStore`
 (`appendMessages` takes an `idempotencyKey`, so a re-run thread turn never
 duplicates history) and `SqlitePendingApprovalStore`, the durable index of
 tool-call approvals thread turns are suspended on, keyed by

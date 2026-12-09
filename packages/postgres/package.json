@@ -1,6 +1,6 @@
 {
   "name": "@promin/postgres",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Postgres stores for promin — workflow storage, step queue, scheduling, agent and eval stores.",
   "keywords": [
     "postgres",
@@ -35,6 +35,18 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./agent": {
+      "types": "./dist/agent.d.ts",
+      "@promin/source": "./src/agent.ts",
+      "import": "./dist/agent.js",
+      "default": "./dist/agent.js"
+    },
+    "./evals": {
+      "types": "./dist/evals.d.ts",
+      "@promin/source": "./src/evals.ts",
+      "import": "./dist/evals.js",
+      "default": "./dist/evals.js"
+    },
     "./testing": {
       "types": "./dist/testing.d.ts",
       "@promin/source": "./src/testing.ts",
@@ -47,8 +59,6 @@
     "access": "public"
   },
   "dependencies": {
-    "@promin/agent": "workspace:*",
-    "@promin/evals": "workspace:*",
     "@promin/workflow": "workspace:*",
     "@spilne/perfect-core": "catalog:",
     "@spilne/perfect-postgres": "catalog:",
@@ -57,8 +67,22 @@
     "rrule": "^2.8.1"
   },
   "devDependencies": {
+    "@promin/agent": "workspace:*",
+    "@promin/evals": "workspace:*",
     "@types/bun": "catalog:",
     "testcontainers": "^11.13.0"
+  },
+  "peerDependencies": {
+    "@promin/agent": "workspace:*",
+    "@promin/evals": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@promin/agent": {
+      "optional": true
+    },
+    "@promin/evals": {
+      "optional": true
+    }
   },
   "nx": {
     "targets": {

@@ -86,7 +86,7 @@ Pass `persist: { store, runId?, suiteId?, suiteVersion? }` and the run is
 written as it happens: `start` (status `running`), `recordCase` as each case
 finishes, `finish` with the totals (`completed`, or `cancelled` / `failed`).
 `EvalRunStore` backends: `InMemoryEvalRunStore`, `SqliteEvalRunStore`
-(`@promin/sqlite`), `PostgresEvalRunStore` (`@promin/postgres`). The first
+(`@promin/sqlite/evals`), `PostgresEvalRunStore` (`@promin/postgres/evals`). The first
 ending wins: a cancelled run is never overwritten by a late completion.
 `compareRuns({ store, baselineRunId, candidateRunId })` diffs two stored
 runs.

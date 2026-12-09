@@ -1,6 +1,6 @@
 {
   "name": "@promin/workflow-remote",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "HTTP/RPC adapters for running promin workflow storage and workers over the wire — centralized storage service + remote worker protocol.",
   "keywords": [
     "http",

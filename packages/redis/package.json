@@ -1,6 +1,6 @@
 {
   "name": "@promin/redis",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Redis backends for promin workflows — workflow storage, step queue, scheduler and state machine storage.",
   "keywords": [
     "distributed",

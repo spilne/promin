@@ -1,6 +1,6 @@
 {
   "name": "@promin/zorya",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zorya — self-hostable workflow platform server + dashboard for promin.",
   "keywords": [
     "dashboard",

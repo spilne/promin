@@ -35,7 +35,7 @@
     },
     "packages/agent": {
       "name": "@promin/agent",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.0.0",
         "@promin/workflow": "workspace:*",
@@ -51,7 +51,7 @@
     },
     "packages/container": {
       "name": "@promin/container",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@kubernetes/client-node": "^1.4.0",
         "@promin/workflow": "workspace:*",
@@ -63,7 +63,7 @@
     },
     "packages/data": {
       "name": "@promin/data",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@spilne/perfect-core": "catalog:",
         "hyparquet": "^1.25.5",
@@ -74,7 +74,7 @@
     },
     "packages/duckdb": {
       "name": "@promin/duckdb",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@promin/data": "workspace:*",
         "apache-arrow": "^21.1.0",
@@ -86,7 +86,7 @@
     },
     "packages/evals": {
       "name": "@promin/evals",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@promin/agent": "workspace:*",
         "@promin/workflow": "workspace:*",
@@ -99,10 +99,8 @@
     },
     "packages/postgres": {
       "name": "@promin/postgres",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
-        "@promin/agent": "workspace:*",
-        "@promin/evals": "workspace:*",
         "@promin/workflow": "workspace:*",
         "@spilne/perfect-core": "catalog:",
         "@spilne/perfect-postgres": "catalog:",
@@ -111,13 +109,23 @@
         "rrule": "^2.8.1",
       },
       "devDependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/evals": "workspace:*",
         "@types/bun": "catalog:",
         "testcontainers": "^11.13.0",
       },
+      "peerDependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/evals": "workspace:*",
+      },
+      "optionalPeers": [
+        "@promin/agent",
+        "@promin/evals",
+      ],
     },
     "packages/redis": {
       "name": "@promin/redis",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@promin/workflow": "workspace:*",
         "@spilne/perfect-redis": "catalog:",
@@ -136,20 +144,28 @@
     },
     "packages/sqlite": {
       "name": "@promin/sqlite",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
-        "@promin/agent": "workspace:*",
-        "@promin/evals": "workspace:*",
         "@promin/workflow": "workspace:*",
         "@spilne/perfect-core": "catalog:",
       },
       "devDependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/evals": "workspace:*",
         "@types/bun": "catalog:",
       },
+      "peerDependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/evals": "workspace:*",
+      },
+      "optionalPeers": [
+        "@promin/agent",
+        "@promin/evals",
+      ],
     },
     "packages/workflow": {
       "name": "@promin/workflow",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@spilne/perfect-core": "catalog:",
         "croner": "^10.0.1",
@@ -163,7 +179,7 @@
     },
     "packages/workflow-remote": {
       "name": "@promin/workflow-remote",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@promin/workflow": "workspace:*",
         "@spilne/perfect-core": "catalog:",
@@ -174,7 +190,7 @@
     },
     "packages/zorya": {
       "name": "@promin/zorya",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "bin": {
         "zorya-break-glass": "./dist/security-break-glass-cli.js",
       },
@@ -218,7 +234,7 @@
     },
     "packages/zorya-client": {
       "name": "@promin/zorya-client",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "dependencies": {
         "@promin/agent": "workspace:*",
         "@promin/workflow": "workspace:*",

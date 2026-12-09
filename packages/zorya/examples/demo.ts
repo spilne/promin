@@ -54,8 +54,8 @@ import { MapActivityCatalog } from "@promin/workflow";
 import { ZoryaWorkflowBuilder } from "../src/index.ts";
 import { demoActivities } from "./workflow-steps/index.ts";
 import { createPostgresDb } from "@spilne/perfect-postgres";
+import { migrate as migratePostgres } from "@promin/postgres";
 import {
-  migrate as migratePostgres,
   PostgresAgentRegistry,
   PostgresSkillRegistry,
   PostgresFragmentRegistry,
@@ -64,7 +64,7 @@ import {
   PostgresLeaseStore,
   PostgresPendingApprovalStore,
   PostgresUsageLedger,
-} from "@promin/postgres";
+} from "@promin/postgres/agent";
 import {
   anthropic,
   ollama,

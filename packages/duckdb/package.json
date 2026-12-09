@@ -1,6 +1,6 @@
 {
   "name": "@promin/duckdb",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "DuckDB executor for promin DataFrame — SQL compilation, Arrow IPC, and auto-routing.",
   "keywords": [
     "analytics",

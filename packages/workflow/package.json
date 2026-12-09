@@ -1,6 +1,6 @@
 {
   "name": "@promin/workflow",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Durable workflow execution with DAG steps, compensation, distributed workers, and state machines.",
   "keywords": [
     "distributed",
