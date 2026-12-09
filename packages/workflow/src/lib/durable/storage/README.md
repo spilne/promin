@@ -131,7 +131,7 @@ heartbeats the lock, and every write it makes carries the token in `guard`.
   (remote). A takeover cannot land between the check and the write.
 - **Mismatch.** A fenced write whose token is not the current one rejects
   with `FenceTokenMismatchError` and writes nothing.
-- **Expired locks fence nothing.** A lock past its expiry rejects every
+- **Expired locks admit no write.** A lock past its expiry rejects every
   fenced write carrying its token, `heartbeat` included, whether or not
   another driver has taken it over yet. A stale `releaseLock` never frees a
   newer holder's lock. So a driver that stalled past its lease learns it lost

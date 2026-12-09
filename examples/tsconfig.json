@@ -7,6 +7,9 @@
   "include": ["**/*.ts", "../benchmarks/**/*.ts"],
   "references": [
     {
+      "path": "../packages/sqlite"
+    },
+    {
       "path": "../packages/redis"
     },
     {
@@ -22,6 +25,9 @@
       "path": "../packages/evals"
     },
     {
+      "path": "../packages/data-agent-tools"
+    },
+    {
       "path": "../packages/agent"
     },
     {
@@ -29,9 +35,6 @@
     },
     {
       "path": "../packages/data"
-    },
-    {
-      "path": "../packages/data-agent-tools"
     },
     {
       "path": "../packages/postgres"

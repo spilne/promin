@@ -264,8 +264,12 @@ imports a Node built-in or `bun:test`.
 - **[Scheduler](https://github.com/spilne/promin/blob/main/packages/workflow/src/lib/scheduler/README.md)** — cron / RRULE / interval schedules, at-least-once ticks, fenced leader leases, partitions.
 - **[SQL models](https://github.com/spilne/promin/blob/main/packages/workflow/src/lib/sql-models/README.md)** — SQL transformation DAGs.
 - **[Versioning](https://github.com/spilne/promin/blob/main/packages/workflow/versioning.md)** — strict / drain / `ctx.patched()` / rolling worker deploys, with runnable examples in [`examples/versioning/`](https://github.com/spilne/promin/blob/main/packages/workflow/examples/versioning).
+- **[Durability contract](https://github.com/spilne/promin/blob/main/packages/workflow/durability.md)** — what is guaranteed, and what is not, when a process dies, stalls or is redeployed: every case where a step body runs twice, agent crash recovery, missed ticks, deploys, suspended runs, retention.
 
 ## Guarantees in one place
+
+The full statement, failure by failure, with links to the code and tests:
+[Durability contract](https://github.com/spilne/promin/blob/main/packages/workflow/durability.md).
 
 - **Steps are at-least-once.** A step body whose result was not checkpointed
   (crash, `CheckpointError`, lost lock, redelivered queue task) runs again.
@@ -275,12 +279,15 @@ imports a Node built-in or `bun:test`.
   interrupted mid-flight fails with `AmbiguousActivityOutcome` unless it is
   marked `idempotent`.
 - **Writes are fenced.** Every write a run's driver makes carries its lock's
-  fence token and is checked atomically with the write; an expired lock
-  fences nothing.
+  fence token and is checked atomically with the write; a lock past its
+  lease admits no write, even before another driver takes the run. Fencing
+  rejects a stale driver's writes; it does not stop its code or its external
+  side effects.
 - **Cancel wins** over a late completion; an ended run is never executed
   again unless `force: true`.
 - **Schedule ticks are at-least-once** with a stable `tickNumber`, so run ids
-  derived from the tick deduplicate.
+  derived from the tick deduplicate. After downtime only the newest
+  `max(1, maxCatchUp)` missed occurrences fire; older ones are skipped.
 - **All time goes through `WallClock`** (`SystemWallClock` by default,
   `FakeWallClock` in tests).
 

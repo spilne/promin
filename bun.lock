@@ -28,13 +28,18 @@
         "@promin/evals": "workspace:*",
         "@promin/postgres": "workspace:*",
         "@promin/redis": "workspace:*",
+        "@promin/sqlite": "workspace:*",
         "@promin/workflow": "workspace:*",
         "@spilne/perfect-core": "catalog:",
         "@spilne/perfect-postgres": "catalog:",
+        "drizzle-orm": "0.45.2",
+        "ioredis": "^5.6.1",
+        "postgres": "^3.4.5",
         "zod": "catalog:",
       },
       "devDependencies": {
         "@types/bun": "catalog:",
+        "testcontainers": "^11.13.0",
       },
     },
     "packages/agent": {

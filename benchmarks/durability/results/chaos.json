@@ -1,0 +1,163 @@
+{
+  "date": "2026-12-09T08:15:16.020Z",
+  "environment": {
+    "cpu": "Apple M2 Max",
+    "cores": 12,
+    "bun": "1.4.4",
+    "postgres": "PostgreSQL 17.11",
+    "postgresSource": "testcontainer postgres:17-alpine (fsync off)"
+  },
+  "topology": "1 Zorya host (Postgres stores) + 2 worker processes, 20 runs in flight per worker",
+  "runsStarted": 200,
+  "runsByKind": {
+    "slow": 50,
+    "sleeper": 50,
+    "waiter": 50,
+    "parent": 50
+  },
+  "processesKilled": [
+    {
+      "process": "worker chaos-w1",
+      "signal": "SIGKILL",
+      "afterTriggers": 101
+    },
+    {
+      "process": "zorya host",
+      "signal": "SIGKILL",
+      "afterTriggers": 151
+    }
+  ],
+  "completed": 200,
+  "lostRuns": [],
+  "failed": [],
+  "wrongResult": [],
+  "duplicateStepExecutions": 12,
+  "stepsReExecuted": [
+    {
+      "id": "cmxfurnha-4",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-20",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-24",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-32",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-40",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-48",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-60",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-68",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-76",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-80",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-88",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    },
+    {
+      "id": "cmxfurnha-96",
+      "step": "second",
+      "executions": 2,
+      "pids": [
+        24299,
+        24300
+      ]
+    }
+  ],
+  "runsRestartedFresh": [],
+  "runsTakenOver": 26,
+  "stepsByWorker": {
+    "chaos-w1": 54,
+    "chaos-w2": 196
+  },
+  "consistency": {
+    "ok": true,
+    "checks": [
+      "every run completed",
+      "every result matches its input",
+      "every step of every completed run is completed",
+      "no run was restarted as a fresh run"
+    ],
+    "incompleteSteps": []
+  },
+  "triggerSeconds": 4.8,
+  "totalSeconds": 13.5
+}

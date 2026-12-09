@@ -26,7 +26,7 @@ const redis = new Redis("redis://localhost:6379") as unknown as RedisStoreClient
 
 ## RedisWorkflowStorage
 
-Full `WorkflowStorage` for the `@promin/workflow` engine. Workflow state, step results, the activity journal, signals, sleeps and fenced locks live in hashes and sorted sets; every fenced write is one Lua script that compares the fence token before writing, and a lock is a key with a `PX` expiry, so an expired lock fences nothing.
+Full `WorkflowStorage` for the `@promin/workflow` engine. Workflow state, step results, the activity journal, signals, sleeps and fenced locks live in hashes and sorted sets; every fenced write is one Lua script that compares the fence token before writing, and a lock is a key with a `PX` expiry, so a lock past its lease admits no write.
 
 | Capability                                                  |     | Capability                                     |                      |
 | ----------------------------------------------------------- | :-: | ---------------------------------------------- | :------------------: |

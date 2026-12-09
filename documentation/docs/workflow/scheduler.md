@@ -143,8 +143,10 @@ ticks were all acknowledged and leaves the rest due, so the next poll —
 here or on another instance — emits them again **with the same
 `tickNumber`**.
 
-So a tick may be delivered more than once, never skipped while a scheduler
-is running. Make the consumer idempotent by deriving the run id from the tick
+So a planned tick may be delivered more than once and is never lost.
+Occurrences that no poll planned in time — the scheduler was down, or a
+schedule fires faster than the poll interval — follow the catch-up rule
+below: beyond the newest `max(1, maxCatchUp)`, they are skipped. Make the consumer idempotent by deriving the run id from the tick
 only: `scheduleTickRunId(tick)`, or a `toWorkflowId` built from
 `scheduleId`, `incarnation` and `tickNumber` / `scheduledAt`, with
 `trigger({ onDuplicate: "skip" })` or the runner's terminal gate (a

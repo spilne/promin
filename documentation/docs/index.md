@@ -112,3 +112,4 @@ const result = await DataFrame.fromArray(sales)
 | [Scheduler](/docs/workflow/scheduler)   | Cron / RRULE / interval schedules, at-least-once ticks, fenced leader leases |
 | [Storage](/docs/workflow/storage)       | The storage contract, capabilities per backend, fencing                      |
 | [Versioning](/docs/workflow/versioning) | Strict / drain / `ctx.patched()` / rolling worker deploys                    |
+| [Durability contract](/docs/workflow/durability) | Crash semantics with evidence: chaos run, benchmarks per backend, database sizing |

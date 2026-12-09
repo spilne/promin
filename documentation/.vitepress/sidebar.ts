@@ -74,6 +74,10 @@ export const sidebar = [
         link: "/docs/workflow/versioning",
       },
       {
+        text: "Durability contract",
+        link: "/docs/workflow/durability",
+      },
+      {
         text: "SQL Models",
         link: "/docs/workflow/sql-models",
       },

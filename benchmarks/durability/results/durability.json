@@ -1,0 +1,640 @@
+{
+  "environment": {
+    "date": "2026-12-09T08:12:46.429Z",
+    "gitCommit": "33dd92cd",
+    "os": "Darwin 23.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M2 Max",
+    "cores": 12,
+    "memoryGb": 96,
+    "bun": "1.4.4",
+    "docker": "27.4.0"
+  },
+  "mode": "full",
+  "sizes": {
+    "samples": 300,
+    "warmup": 20,
+    "throughputRuns": 2000,
+    "throughputConcurrency": 50
+  },
+  "backends": [
+    {
+      "name": "memory",
+      "version": "Bun 1.4.4",
+      "settings": "InMemoryWorkflowStorage, single process",
+      "results": {
+        "latency": {
+          "linear3": {
+            "n": 300,
+            "p50": 0.042,
+            "p95": 0.074,
+            "p99": 0.116,
+            "mean": 0.046,
+            "min": 0.025,
+            "max": 0.224
+          },
+          "linear3NoAttempts": {
+            "n": 300,
+            "p50": 0.029,
+            "p95": 0.041,
+            "p99": 0.093,
+            "mean": 0.032,
+            "min": 0.024,
+            "max": 0.311
+          },
+          "wide10": {
+            "n": 300,
+            "p50": 0.072,
+            "p95": 0.102,
+            "p99": 0.167,
+            "mean": 0.077,
+            "min": 0.058,
+            "max": 0.314
+          },
+          "mapOver100": {
+            "n": 300,
+            "p50": 0.276,
+            "p95": 0.404,
+            "p99": 1.698,
+            "mean": 0.322,
+            "min": 0.2,
+            "max": 5.791
+          },
+          "journaled0": {
+            "n": 300,
+            "p50": 0.019,
+            "p95": 0.031,
+            "p99": 0.071,
+            "mean": 0.022,
+            "min": 0.014,
+            "max": 0.087
+          },
+          "journaled10": {
+            "n": 300,
+            "p50": 0.035,
+            "p95": 0.054,
+            "p99": 0.097,
+            "mean": 0.038,
+            "min": 0.03,
+            "max": 0.131
+          },
+          "signalResume": {
+            "n": 300,
+            "p50": 0.029,
+            "p95": 0.045,
+            "p99": 0.099,
+            "mean": 0.032,
+            "min": 0.023,
+            "max": 0.109
+          },
+          "sleepResume": {
+            "n": 300,
+            "p50": 0.054,
+            "p95": 0.225,
+            "p99": 0.348,
+            "mean": 0.078,
+            "min": 0.023,
+            "max": 0.802
+          }
+        },
+        "journaledActivityOverheadMs": 0.002,
+        "throughput": {
+          "runs": 2000,
+          "concurrency": 50,
+          "seconds": 0.05,
+          "runsPerSec": 42183
+        }
+      }
+    },
+    {
+      "name": "sqlite",
+      "version": "SQLite 3.43.2 (bun:sqlite)",
+      "settings": "file on local disk, journal_mode=WAL, synchronous=NORMAL",
+      "results": {
+        "latency": {
+          "linear3": {
+            "n": 300,
+            "p50": 0.466,
+            "p95": 1.601,
+            "p99": 5.298,
+            "mean": 0.733,
+            "min": 0.395,
+            "max": 19.947
+          },
+          "linear3NoAttempts": {
+            "n": 300,
+            "p50": 0.496,
+            "p95": 1.672,
+            "p99": 4.427,
+            "mean": 0.672,
+            "min": 0.426,
+            "max": 4.774
+          },
+          "wide10": {
+            "n": 300,
+            "p50": 1.107,
+            "p95": 5.011,
+            "p99": 7.508,
+            "mean": 1.615,
+            "min": 0.946,
+            "max": 21.619
+          },
+          "mapOver100": {
+            "n": 300,
+            "p50": 6.539,
+            "p95": 11.269,
+            "p99": 14.232,
+            "mean": 7.715,
+            "min": 5.356,
+            "max": 18.994
+          },
+          "journaled0": {
+            "n": 300,
+            "p50": 0.288,
+            "p95": 0.883,
+            "p99": 4.092,
+            "mean": 0.455,
+            "min": 0.245,
+            "max": 4.902
+          },
+          "journaled10": {
+            "n": 300,
+            "p50": 0.714,
+            "p95": 3.864,
+            "p99": 4.644,
+            "mean": 1.042,
+            "min": 0.626,
+            "max": 5.197
+          },
+          "signalResume": {
+            "n": 300,
+            "p50": 0.255,
+            "p95": 0.445,
+            "p99": 4.367,
+            "mean": 0.373,
+            "min": 0.217,
+            "max": 6.69
+          },
+          "sleepResume": {
+            "n": 300,
+            "p50": 0.312,
+            "p95": 1.242,
+            "p99": 4.074,
+            "mean": 0.53,
+            "min": 0.211,
+            "max": 7.521
+          }
+        },
+        "journaledActivityOverheadMs": 0.043,
+        "throughput": {
+          "runs": 2000,
+          "concurrency": 50,
+          "seconds": 1.04,
+          "runsPerSec": 1927
+        }
+      }
+    },
+    {
+      "name": "postgres",
+      "version": "PostgreSQL 17.11",
+      "settings": "postgres:17-alpine in Docker, default fsync/synchronous_commit, pool 20",
+      "results": {
+        "latency": {
+          "linear3": {
+            "n": 300,
+            "p50": 11.768,
+            "p95": 15.176,
+            "p99": 21.35,
+            "mean": 12.289,
+            "min": 9.17,
+            "max": 40.709
+          },
+          "linear3NoAttempts": {
+            "n": 300,
+            "p50": 11.767,
+            "p95": 15.455,
+            "p99": 21.324,
+            "mean": 12.258,
+            "min": 9.646,
+            "max": 34.087
+          },
+          "wide10": {
+            "n": 300,
+            "p50": 14.693,
+            "p95": 19.916,
+            "p99": 26.067,
+            "mean": 15.332,
+            "min": 12.237,
+            "max": 35.936
+          },
+          "mapOver100": {
+            "n": 300,
+            "p50": 25.735,
+            "p95": 36.595,
+            "p99": 45.126,
+            "mean": 27.481,
+            "min": 21.587,
+            "max": 119.981
+          },
+          "journaled0": {
+            "n": 300,
+            "p50": 10.079,
+            "p95": 13.863,
+            "p99": 17.034,
+            "mean": 10.504,
+            "min": 7.88,
+            "max": 22.19
+          },
+          "journaled10": {
+            "n": 300,
+            "p50": 33.353,
+            "p95": 47.787,
+            "p99": 56.842,
+            "mean": 33.99,
+            "min": 24.059,
+            "max": 67.759
+          },
+          "signalResume": {
+            "n": 300,
+            "p50": 9.812,
+            "p95": 13.625,
+            "p99": 19.888,
+            "mean": 10.348,
+            "min": 7.812,
+            "max": 30.441
+          },
+          "sleepResume": {
+            "n": 300,
+            "p50": 8.612,
+            "p95": 15.044,
+            "p99": 25.316,
+            "mean": 9.555,
+            "min": 6.573,
+            "max": 31.167
+          }
+        },
+        "journaledActivityOverheadMs": 2.327,
+        "throughput": {
+          "runs": 2000,
+          "concurrency": 50,
+          "seconds": 3.18,
+          "runsPerSec": 630
+        }
+      }
+    },
+    {
+      "name": "redis",
+      "version": "Redis 7.4.12",
+      "settings": "redis:7-alpine in Docker, image defaults (RDB snapshots, no AOF), one connection",
+      "results": {
+        "latency": {
+          "linear3": {
+            "n": 300,
+            "p50": 3.859,
+            "p95": 5.513,
+            "p99": 7.158,
+            "mean": 4.026,
+            "min": 2.704,
+            "max": 9.834
+          },
+          "linear3NoAttempts": {
+            "n": 300,
+            "p50": 4.053,
+            "p95": 7.085,
+            "p99": 8.961,
+            "mean": 4.417,
+            "min": 2.697,
+            "max": 11.558
+          },
+          "wide10": {
+            "n": 300,
+            "p50": 5.178,
+            "p95": 8.095,
+            "p99": 12.615,
+            "mean": 5.597,
+            "min": 3.63,
+            "max": 21.154
+          },
+          "mapOver100": {
+            "n": 300,
+            "p50": 8.406,
+            "p95": 14.376,
+            "p99": 19.486,
+            "mean": 9.149,
+            "min": 6.232,
+            "max": 30.686
+          },
+          "journaled0": {
+            "n": 300,
+            "p50": 3.449,
+            "p95": 5.949,
+            "p99": 7.809,
+            "mean": 3.789,
+            "min": 2.465,
+            "max": 12.701
+          },
+          "journaled10": {
+            "n": 300,
+            "p50": 10.368,
+            "p95": 14.755,
+            "p99": 20.667,
+            "mean": 10.978,
+            "min": 7.352,
+            "max": 27.042
+          },
+          "signalResume": {
+            "n": 300,
+            "p50": 3.508,
+            "p95": 5.649,
+            "p99": 7.049,
+            "mean": 3.774,
+            "min": 2.373,
+            "max": 12.024
+          },
+          "sleepResume": {
+            "n": 300,
+            "p50": 2.927,
+            "p95": 4.615,
+            "p99": 5.942,
+            "mean": 3.129,
+            "min": 2.099,
+            "max": 9.229
+          }
+        },
+        "journaledActivityOverheadMs": 0.692,
+        "throughput": {
+          "runs": 2000,
+          "concurrency": 50,
+          "seconds": 0.62,
+          "runsPerSec": 3238
+        }
+      }
+    }
+  ],
+  "workers": [
+    {
+      "scenario": {
+        "name": "small fleet",
+        "workers": 4,
+        "concurrency": 10,
+        "latencyRuns": 200,
+        "gapMs": 20,
+        "burstRuns": 1000
+      },
+      "results": [
+        {
+          "mode": "polling",
+          "p50": 533.1129999999998,
+          "p99": 989.5139589999999,
+          "runsPerSec": 3183.232007079506,
+          "claimsPerTrigger": 0.46,
+          "wakeupsPerTrigger": 0
+        },
+        {
+          "mode": "wakeups",
+          "p50": 0.8400419999998121,
+          "p99": 2.5993339999986347,
+          "runsPerSec": 3359.0858658968064,
+          "claimsPerTrigger": 3,
+          "wakeupsPerTrigger": 2
+        }
+      ]
+    }
+  ],
+  "sizing": [
+    {
+      "backend": "postgres",
+      "workloads": [
+        {
+          "workload": "linear3",
+          "runs": 1000,
+          "tables": [
+            {
+              "table": "wf_step_attempts",
+              "rows": 3000,
+              "bytes": 753664
+            },
+            {
+              "table": "wf_workflows",
+              "rows": 1000,
+              "bytes": 745472
+            },
+            {
+              "table": "wf_workflow_steps",
+              "rows": 3000,
+              "bytes": 622592
+            },
+            {
+              "table": "wf_workflow_locks",
+              "rows": 0,
+              "bytes": 172032
+            }
+          ],
+          "rowsPerRun": 7,
+          "bytesPerRun": 2294,
+          "compactBytesPerRun": 1524,
+          "rowsAfterRetention": 0
+        },
+        {
+          "workload": "journaled0",
+          "runs": 1000,
+          "tables": [
+            {
+              "table": "wf_workflows",
+              "rows": 1000,
+              "bytes": 745472
+            },
+            {
+              "table": "wf_step_attempts",
+              "rows": 1000,
+              "bytes": 344064
+            },
+            {
+              "table": "wf_workflow_steps",
+              "rows": 1000,
+              "bytes": 270336
+            },
+            {
+              "table": "wf_workflow_locks",
+              "rows": 0,
+              "bytes": 147456
+            }
+          ],
+          "rowsPerRun": 3,
+          "bytesPerRun": 1507,
+          "compactBytesPerRun": 852,
+          "rowsAfterRetention": 0
+        },
+        {
+          "workload": "journaled10",
+          "runs": 1000,
+          "tables": [
+            {
+              "table": "wf_activity_journal",
+              "rows": 10000,
+              "bytes": 2916352
+            },
+            {
+              "table": "wf_workflows",
+              "rows": 1000,
+              "bytes": 720896
+            },
+            {
+              "table": "wf_step_attempts",
+              "rows": 1000,
+              "bytes": 352256
+            },
+            {
+              "table": "wf_workflow_steps",
+              "rows": 1000,
+              "bytes": 286720
+            },
+            {
+              "table": "wf_workflow_locks",
+              "rows": 0,
+              "bytes": 122880
+            }
+          ],
+          "rowsPerRun": 13,
+          "bytesPerRun": 4399,
+          "compactBytesPerRun": 2875,
+          "rowsAfterRetention": 0
+        },
+        {
+          "workload": "agentTurn",
+          "runs": 200,
+          "tables": [
+            {
+              "table": "wf_activity_journal",
+              "rows": 1600,
+              "bytes": 860160
+            },
+            {
+              "table": "wf_workflows",
+              "rows": 200,
+              "bytes": 385024
+            },
+            {
+              "table": "wf_step_attempts",
+              "rows": 200,
+              "bytes": 327680
+            },
+            {
+              "table": "wf_workflow_steps",
+              "rows": 200,
+              "bytes": 294912
+            },
+            {
+              "table": "wf_workflow_locks",
+              "rows": 0,
+              "bytes": 16384
+            }
+          ],
+          "rowsPerRun": 11,
+          "bytesPerRun": 9421,
+          "compactBytesPerRun": 7455,
+          "rowsAfterRetention": 0
+        }
+      ],
+      "bytesPerJournaledActivity": 289,
+      "compactBytesPerJournaledActivity": 202
+    },
+    {
+      "backend": "sqlite",
+      "workloads": [
+        {
+          "workload": "linear3",
+          "runs": 1000,
+          "tables": [
+            {
+              "table": "promin_wf",
+              "rows": 1000,
+              "bytes": 1093632
+            },
+            {
+              "table": "promin_wf_attempts",
+              "rows": 3000,
+              "bytes": 364544
+            }
+          ],
+          "rowsPerRun": 4,
+          "bytesPerRun": 1458,
+          "compactBytesPerRun": 1413,
+          "rowsAfterRetention": 0
+        },
+        {
+          "workload": "journaled0",
+          "runs": 1000,
+          "tables": [
+            {
+              "table": "promin_wf",
+              "rows": 1000,
+              "bytes": 634880
+            },
+            {
+              "table": "promin_wf_attempts",
+              "rows": 1000,
+              "bytes": 147456
+            }
+          ],
+          "rowsPerRun": 2,
+          "bytesPerRun": 782,
+          "compactBytesPerRun": 717,
+          "rowsAfterRetention": 0
+        },
+        {
+          "workload": "journaled10",
+          "runs": 1000,
+          "tables": [
+            {
+              "table": "promin_wf_journal",
+              "rows": 10000,
+              "bytes": 1806336
+            },
+            {
+              "table": "promin_wf",
+              "rows": 1000,
+              "bytes": 634880
+            },
+            {
+              "table": "promin_wf_attempts",
+              "rows": 1000,
+              "bytes": 151552
+            }
+          ],
+          "rowsPerRun": 12,
+          "bytesPerRun": 2593,
+          "compactBytesPerRun": 2208,
+          "rowsAfterRetention": 0
+        },
+        {
+          "workload": "agentTurn",
+          "runs": 200,
+          "tables": [
+            {
+              "table": "promin_wf",
+              "rows": 200,
+              "bytes": 843776
+            },
+            {
+              "table": "promin_wf_journal",
+              "rows": 1600,
+              "bytes": 565248
+            },
+            {
+              "table": "promin_wf_attempts",
+              "rows": 200,
+              "bytes": 425984
+            }
+          ],
+          "rowsPerRun": 10,
+          "bytesPerRun": 9175,
+          "compactBytesPerRun": 8888,
+          "rowsAfterRetention": 0
+        }
+      ],
+      "bytesPerJournaledActivity": 181,
+      "compactBytesPerJournaledActivity": 149
+    }
+  ]
+}

@@ -14,6 +14,10 @@
 //   - large fleet (FLEET_WORKERS=50 × FLEET_CONCURRENCY=4) at a low rate
 //     (FLEET_RUNS runs, one every FLEET_GAP_MS): start latency and claim
 //     requests per trigger (idle polls included) over the same window
+//
+// A scenario with 0 latency runs (LATENCY_RUNS=0, FLEET_RUNS=0) is skipped.
+// BENCH_JSON=<file> also writes the results as JSON (`bun run
+// bench:durability` reads it).
 // ---------------------------------------------------------------------------
 
 import { succeed } from "@spilne/perfect-core";
@@ -198,7 +202,9 @@ async function run(params: { scenario: Scenario; mode: Mode }): Promise<Result> 
 }
 
 const fmt = (n: number | undefined) => (n === undefined ? "-" : n.toFixed(1));
+const report: Array<{ scenario: Scenario; results: Result[] }> = [];
 for (const scenario of SCENARIOS) {
+  if (scenario.latencyRuns === 0) continue;
   const results: Result[] = [];
   for (const mode of ["polling", "wakeups"] as const) results.push(await run({ scenario, mode }));
   console.log(
@@ -215,5 +221,8 @@ for (const scenario of SCENARIOS) {
         `${fmt(r.wakeupsPerTrigger).padStart(16)}`,
     );
   }
+  report.push({ scenario, results });
 }
+if (process.env.BENCH_JSON)
+  await Bun.write(process.env.BENCH_JSON, JSON.stringify(report, null, 2));
 process.exit(0);

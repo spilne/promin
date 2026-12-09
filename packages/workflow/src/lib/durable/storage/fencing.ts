@@ -29,8 +29,8 @@ export type FenceToken = string;
  * `FenceTokenMismatchError` and changes nothing, so the lock cannot move
  * between the check and the write.
  *
- * **Expired locks.** A lock past its expiry fences nothing, whether or not
- * another worker has taken it over yet. Every fenced write carrying its
+ * **Expired locks.** A lock past its expiry admits no write, whether or not
+ * another worker has taken it over yet: every fenced write carrying its
  * token is rejected, `heartbeat` included, so a holder that stalled past
  * its lease learns it lost the run at its next write. A `releaseLock` with
  * a stale token never frees a newer holder's lock.

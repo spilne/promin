@@ -267,9 +267,11 @@ honour is a compile error.
 | `needs`, `priority`, `queue` | yes                   | yes                 | default + per branch         | yes       | yes         | yes   | –        |
 | `cache`                      | yes                   | yes                 | default + per branch         | –         | –           | –     | –        |
 
-- `timeoutMs` is per attempt: the attempt is interrupted and fails with the
-  typed `StepTimeoutError`, so `retry` / `onFailure` see it. The timer runs on
-  the runner's `WallClock`.
+- `timeoutMs` is per attempt: the attempt fails with the typed
+  `StepTimeoutError`, so `retry` / `onFailure` see it, and its `ctx.signal`
+  aborts. An effect body is interrupted; a Promise body that ignores the
+  signal keeps running in the background, so with `retry` the next attempt
+  can run alongside it. The timer runs on the runner's `WallClock`.
 - **Hung handlers.** A step without `timeoutMs` that never settles keeps the
   run locked and heartbeating forever, so recovery never reclaims it. Set
   `defaultStepTimeoutMs` on `workflow({ ... })` or on the runner to time out
