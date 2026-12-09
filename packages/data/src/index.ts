@@ -41,6 +41,8 @@ export {
   when,
   isCompilable,
   astToSql,
+  quoteSqlIdentifier,
+  sqlLiteral,
   type ExprAst,
   type DataFrameSink,
   CsvSink,

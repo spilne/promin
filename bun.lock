@@ -23,6 +23,7 @@
         "@promin/agent": "workspace:*",
         "@promin/container": "workspace:*",
         "@promin/data": "workspace:*",
+        "@promin/data-agent-tools": "workspace:*",
         "@promin/duckdb": "workspace:*",
         "@promin/evals": "workspace:*",
         "@promin/postgres": "workspace:*",
@@ -120,6 +121,26 @@
       "devDependencies": {
         "@types/bun": "catalog:",
       },
+    },
+    "packages/data-agent-tools": {
+      "name": "@promin/data-agent-tools",
+      "version": "0.1.1",
+      "dependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/data": "workspace:*",
+        "@promin/workflow": "workspace:*",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@promin/duckdb": "workspace:*",
+        "@types/bun": "catalog:",
+      },
+      "peerDependencies": {
+        "@promin/duckdb": "workspace:*",
+      },
+      "optionalPeers": [
+        "@promin/duckdb",
+      ],
     },
     "packages/duckdb": {
       "name": "@promin/duckdb",
@@ -264,6 +285,8 @@
         "@opentelemetry/resources": "^2.12.0",
         "@opentelemetry/sdk-metrics": "^2.12.1",
         "@opentelemetry/sdk-trace-base": "^2.12.0",
+        "@promin/data": "workspace:*",
+        "@promin/data-agent-tools": "workspace:*",
         "@promin/postgres": "workspace:*",
         "@promin/sqlite": "workspace:*",
         "@promin/zorya-client": "workspace:*",
@@ -791,6 +814,8 @@
     "@promin/container": ["@promin/container@workspace:packages/container"],
 
     "@promin/data": ["@promin/data@workspace:packages/data"],
+
+    "@promin/data-agent-tools": ["@promin/data-agent-tools@workspace:packages/data-agent-tools"],
 
     "@promin/duckdb": ["@promin/duckdb@workspace:packages/duckdb"],
 

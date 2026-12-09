@@ -127,6 +127,7 @@ const topRegions = await DataFrame.fromArray(sales)
 | **[@promin/workflow-remote](./packages/workflow-remote/)** | Workflow storage and worker RPC over HTTP                                                         |
 | **[@promin/container](./packages/container/)**             | Container step executor (Docker, K8s, local process)                                              |
 | **[@promin/data](./packages/data/)**                       | DataFrame, data quality, profiling, diff, contracts                                               |
+| **[@promin/data-agent-tools](./packages/data-agent-tools/)** | Agent tools over DataFrames and DuckDB: datasets by reference, read-only SQL |
 | **[@promin/duckdb](./packages/duckdb/)**                   | DuckDB executor for DataFrame: SQL compilation, file sources                                      |
 
 The effect runtime, streams and concurrency primitives come from [perfect](https://github.com/spilne/perfect) (`@spilne/perfect-core`). Its HTTP client, Kafka transport and stateful stream topology are `@spilne/perfect-http`, `@spilne/perfect-kafka` and `@spilne/perfect-topology`.

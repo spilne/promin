@@ -64,6 +64,8 @@ RUN bun install --ignore-scripts
 FROM ${BUN_IMAGE} AS sources
 WORKDIR /app
 COPY packages/agent/src packages/agent/src
+COPY packages/data/src packages/data/src
+COPY packages/data-agent-tools/src packages/data-agent-tools/src
 COPY packages/evals/src packages/evals/src
 COPY packages/postgres/src packages/postgres/src
 COPY packages/postgres/drizzle packages/postgres/drizzle

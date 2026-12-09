@@ -372,6 +372,17 @@ and a write to a file that changed meanwhile returns a result starting with
 this shrinks the window for a lost update from the time an edit takes to
 the moment between two system calls, it does not close it.
 
+#### Data-analysis tools
+
+`@promin/data-agent-tools` adds a pack for analytical questions over
+DataFrames, CSV / Parquet / JSON files and DuckDB tables:
+`createDataTools({ workspace: createDataWorkspace({ datasets, dataRoot }) })`
+gives `list_datasets`, `describe_dataset`, `query_dataset`, `sql_query`
+(read-only, DuckDB engine), `data_quality_check`, `diff_datasets` and an
+approval-gated `export_dataset`. Results are dataset handles with a schema,
+row count and bounded preview, never the rows; handles chain across calls
+and are rebuilt from recorded recipes on replay. See its README.
+
 `createFileToolRegistry({ dir })` (and `createFileModelCatalog`) follow
 their directory with a file watcher and a poll (`pollIntervalMs`, default
 5 s; `0`/`false` turns it off, and `watch: false` alone loads once). The poll

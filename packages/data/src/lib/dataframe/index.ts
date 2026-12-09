@@ -11,6 +11,8 @@ export {
   when,
   isCompilable,
   astToSql,
+  quoteSqlIdentifier,
+  sqlLiteral,
   type ExprAst,
 } from "./expr.ts";
 export { type DataFrameExecutor, type ExecutionCost } from "./executor.ts";

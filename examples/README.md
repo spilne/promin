@@ -23,11 +23,12 @@ Resilient async actions (retry, timeout, circuit breaker, race, cache), stream c
 
 ## 03-data — DataFrame and data quality
 
-| File               | Scenario                                  |
-| ------------------ | ----------------------------------------- |
-| 01-analytics-query | Filter, group, aggregate sales data       |
-| 02-data-quality    | Profile dataset, check for anomalies      |
-| 03-sql-models      | dbt-style SQL pipeline with quality tests |
+| File                | Scenario                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------ |
+| 01-analytics-query  | Filter, group, aggregate sales data                                                                    |
+| 02-data-quality     | Profile dataset, check for anomalies                                                                   |
+| 03-sql-models       | dbt-style SQL pipeline with quality tests                                                              |
+| 07-agent-data-tools | Agent answers questions over 250k rows with the data tool pack (offline scripted model, or a real one) |
 
 ## 05-distributed — Multi-machine workers
 

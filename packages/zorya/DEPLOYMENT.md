@@ -467,6 +467,42 @@ The image runs the demo host (`examples/demo.ts`) on SQLite. For a
 Postgres cluster, build your own host module (as above) and use the same
 Dockerfile stages with a different `ENTRYPOINT`.
 
+## Shared tool packs
+
+A tool pack is a map of tools the host builds once and shares with every
+agent. Put it in the `tools` map `agents.resolve` passes to
+`resolveLocalAgent`, which each recipe's `tools` list narrows, and in the
+catalog's `inProcess` map so the agent editor lists the tools:
+
+```ts
+import { createDataTools, createDataWorkspace } from "@promin/data-agent-tools";
+
+const dataTools = createDataTools({
+  workspace: createDataWorkspace({
+    dataRoot: "/data/datasets",
+    outputRoot: "/data/exports",
+    datasets: [{ kind: "file", name: "events", path: "events.parquet" }],
+  }),
+});
+
+const agents = new ZoryaAgents({
+  // ...
+  toolCatalog: new DefaultAgentToolCatalog({ inProcess: { ...dataTools } }),
+  resolve: (recipe) => resolveLocalAgent(recipe, { runner, memory, llm, tools: { ...dataTools } }),
+});
+```
+
+The demo registers the data-analysis pack (`list_datasets`,
+`describe_dataset`, `query_dataset`, `data_quality_check`,
+`diff_datasets`) over a generated `demo_sales` frame on the in-memory
+engine, so the image carries no native DuckDB module. A host that installs
+`@promin/duckdb` keeps the default engine and also gets `sql_query`, files
+read in place and DuckDB-table datasets. With several instances, keep
+`dataRoot` on a [shared volume](#shared-files) and pass the workspace a
+durable `DerivedDatasetStore`: a turn that resumes on another instance
+rebuilds the result handles it already returned from their recorded
+recipes.
+
 ## MCP servers
 
 Agents reach MCP servers only through the operator's allowlist

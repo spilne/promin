@@ -1,0 +1,72 @@
+{
+  "name": "@promin/data-agent-tools",
+  "version": "0.1.1",
+  "description": "Agent tools for data analysis over promin DataFrames and DuckDB — datasets by reference, bounded previews, read-only SQL.",
+  "keywords": [
+    "agent",
+    "analytics",
+    "dataframe",
+    "duckdb",
+    "llm",
+    "tools",
+    "typescript"
+  ],
+  "homepage": "https://github.com/spilne/promin/tree/main/packages/data-agent-tools",
+  "bugs": {
+    "url": "https://github.com/spilne/promin/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/spilne/promin.git",
+    "directory": "packages/data-agent-tools"
+  },
+  "files": [
+    "dist",
+    "package.json"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "@promin/source": "./src/index.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@promin/agent": "workspace:*",
+    "@promin/data": "workspace:*",
+    "@promin/workflow": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@promin/duckdb": "workspace:*",
+    "@types/bun": "catalog:"
+  },
+  "peerDependencies": {
+    "@promin/duckdb": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@promin/duckdb": {
+      "optional": true
+    }
+  },
+  "nx": {
+    "targets": {
+      "typecheck": {},
+      "test": {},
+      "lint": {},
+      "format": {},
+      "format-check": {},
+      "ci": {}
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "files": [],
+  "include": [],
+  "references": [
+    {
+      "path": "../agent"
+    },
+    {
+      "path": "../data"
+    },
+    {
+      "path": "../duckdb"
+    },
+    {
+      "path": "../workflow"
+    },
+    {
+      "path": "./tsconfig.lib.json"
+    },
+    {
+      "path": "./tsconfig.spec.json"
+    }
+  ]
+}

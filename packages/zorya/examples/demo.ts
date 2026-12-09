@@ -111,6 +111,8 @@ import {
   AgentScanner,
 } from "@promin/agent";
 import { WorkflowScanner } from "@promin/workflow/discovery";
+import { DataFrame } from "@promin/data";
+import { createDataTools, createDataWorkspace } from "@promin/data-agent-tools";
 import { echoLLM } from "@promin/agent/testing";
 import { z } from "zod";
 import { ZoryaServer } from "../src/index.ts";
@@ -504,6 +506,34 @@ const schedulerTools = createDurableSchedulerTools({
   getClient: (scope) => inProcessSchedulerClient({ storage: schedulerStorage, scope }),
 });
 
+// Data-analysis tool pack — list_datasets, describe_dataset, query_dataset,
+// data_quality_check, diff_datasets over a generated sales frame. Recipes
+// pick the tools by name like any other host tool. The demo uses the
+// in-memory engine so the image needs no native DuckDB module; a host with
+// @promin/duckdb installed drops `engine` to get sql_query and file /
+// DuckDB-table datasets read in place (see packages/data-agent-tools).
+const DEMO_REGIONS = ["north", "south", "east", "west"];
+const dataWorkspace = createDataWorkspace({
+  engine: "memory",
+  datasets: [
+    {
+      kind: "frame",
+      name: "demo_sales",
+      description: "Generated sales orders: order_id, region, product, amount, year",
+      frame: DataFrame.fromArray(
+        Array.from({ length: 50_000 }, (_, i) => ({
+          order_id: i + 1,
+          region: DEMO_REGIONS[(i * 7) % DEMO_REGIONS.length]!,
+          product: `p${(i * 13) % 12}`,
+          amount: ((i * 37) % 500) + 10,
+          year: i % 3 === 0 ? 2023 : 2024,
+        })),
+      ),
+    },
+  ],
+});
+const dataTools = createDataTools({ workspace: dataWorkspace });
+
 // Ollama config. Shared by `ollama-bot` (chat) and the consolidator
 // (compaction / distillation across every agent).
 //
@@ -732,6 +762,7 @@ async function resolveAgent(
       ...toolRegistry.getTools(),
       listWorkflows: listWorkflowsTool,
       ...schedulerTools,
+      ...dataTools,
     },
     // Compaction + distillation is summarisation work — route it to
     // local Ollama by default (free, private, no API roundtrip). Falls
@@ -1172,6 +1203,7 @@ const agentToolCatalog = new DefaultAgentToolCatalog({
   inProcess: {
     listWorkflows: listWorkflowsTool,
     ...schedulerTools,
+    ...dataTools,
   },
   file: toolRegistry.getTools(),
 });

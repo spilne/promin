@@ -23,6 +23,8 @@ import path from "node:path";
 /** Workspaces the server and the demo load at run time (transitively closed). */
 const IMAGE_WORKSPACES = [
   "agent",
+  "data",
+  "data-agent-tools",
   "evals",
   "postgres",
   "sqlite",
@@ -56,6 +58,8 @@ await writeJson(path.join(outDir, "package.json"), {
   // The demo imports these directly; for @promin/zorya they are dev
   // dependencies, which are dropped below.
   dependencies: {
+    "@promin/data": "workspace:*",
+    "@promin/data-agent-tools": "workspace:*",
     "@promin/postgres": "workspace:*",
     "@promin/sqlite": "workspace:*",
     "@promin/zorya": "workspace:*",
@@ -67,7 +71,28 @@ await writeJson(path.join(outDir, "package.json"), {
 for (const name of IMAGE_WORKSPACES) {
   const manifest = await readJson(path.join(repoRoot, "packages", name, "package.json"));
   delete manifest.devDependencies;
+  dropOptionalPeersOutsideImage(manifest);
   delete manifest.scripts;
   delete manifest.nx;
   await writeJson(path.join(outDir, "packages", name, "package.json"), manifest);
+}
+
+/**
+ * Optional peers on workspaces the image leaves out (`@promin/duckdb` for
+ * the data tools, which the demo runs on the in-memory engine) would make
+ * the pruned install fail, so they are dropped from the copied manifest.
+ */
+function dropOptionalPeersOutsideImage(manifest: Record<string, unknown>): void {
+  const peers = manifest["peerDependencies"] as Record<string, string> | undefined;
+  const meta = manifest["peerDependenciesMeta"] as
+    | Record<string, { optional?: boolean }>
+    | undefined;
+  if (!peers) return;
+  const inImage = new Set<string>(IMAGE_WORKSPACES.map((name) => `@promin/${name}`));
+  for (const name of Object.keys(peers)) {
+    if (!peers[name]?.startsWith("workspace:") || inImage.has(name)) continue;
+    if (meta?.[name]?.optional !== true) continue;
+    delete peers[name];
+    delete meta[name];
+  }
 }

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { DataFrame } from "../dataframe.ts";
-import { col, lit, when, astToSql, isCompilable } from "../expr.ts";
+import { col, lit, when, astToSql, isCompilable, quoteSqlIdentifier, sqlLiteral } from "../expr.ts";
 
 describe("Expression builder", () => {
   const data = [
@@ -422,6 +422,24 @@ describe("Expression builder", () => {
     it("astToSql composes list lengths with comparison", () => {
       const sql = astToSql(col("tags").list().lengths().gt(2).ast);
       expect(sql).toBe(`(array_length("tags") > 2)`);
+    });
+
+    it("astToSql escapes quotes in string literals and identifiers", () => {
+      expect(astToSql(col("name").eq("O'Brien").ast)).toBe(`("name" = 'O''Brien')`);
+      expect(astToSql(col('we"ird').isIn(["a'b", 1, true]).ast)).toBe(
+        `("we""ird" IN ('a''b', 1, TRUE))`,
+      );
+      expect(astToSql(col("s").contains("x' OR 1=1 --").ast)).toBe(
+        `CONTAINS("s", 'x'' OR 1=1 --')`,
+      );
+      expect(astToSql(col("a").field("b c").ast)).toBe(`("a")."b c"`);
+    });
+
+    it("sqlLiteral and quoteSqlIdentifier render safe SQL tokens", () => {
+      expect(sqlLiteral(null)).toBe("NULL");
+      expect(sqlLiteral(false)).toBe("FALSE");
+      expect(sqlLiteral(Number.NaN)).toBe("CAST('NaN' AS DOUBLE)");
+      expect(quoteSqlIdentifier('a"b')).toBe('"a""b"');
     });
   });
 });

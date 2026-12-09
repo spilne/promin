@@ -25,6 +25,7 @@ New here? Start with [Getting started](/docs/getting-started/), then [Concepts](
 | [`@promin/workflow-remote`](/docs/integrations/workflow-remote) | Workflow storage and worker RPC over HTTP                                           |
 | [`@promin/container`](/docs/workflow/workflows)                 | Container step executor (Docker, Kubernetes, local process)                         |
 | [`@promin/data`](/docs/data/dataframe)                          | DataFrame, data quality, profiling, diff                                            |
+| [`@promin/data-agent-tools`](/docs/data/agent-tools) | Agent tools over DataFrames and DuckDB — datasets by reference, read-only SQL |
 | [`@promin/duckdb`](/docs/data/dataframe)                        | DuckDB executor for DataFrame: SQL, Arrow IPC                                       |
 
 The effect runtime, streams, retry/timeout, and concurrency primitives (semaphore, queue, circuit breaker, rate limiter, cache) come from [perfect](https://github.com/spilne/perfect) — `@spilne/perfect-core`. HTTP client, Kafka transport, and stateful stream topology live there too: `@spilne/perfect-http`, `@spilne/perfect-kafka`, `@spilne/perfect-topology`.

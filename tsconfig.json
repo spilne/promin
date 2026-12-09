@@ -30,6 +30,9 @@
       "path": "./packages/data"
     },
     {
+      "path": "./packages/data-agent-tools"
+    },
+    {
       "path": "./packages/workflow-remote"
     },
     {

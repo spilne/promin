@@ -23,22 +23,28 @@
       "path": "../workflow-remote/tsconfig.lib.json"
     },
     {
-      "path": "../zorya-client/tsconfig.lib.json"
-    },
-    {
-      "path": "../postgres/tsconfig.lib.json"
-    },
-    {
       "path": "../sqlite/tsconfig.lib.json"
+    },
+    {
+      "path": "../evals/tsconfig.lib.json"
+    },
+    {
+      "path": "../data-agent-tools/tsconfig.lib.json"
+    },
+    {
+      "path": "../data/tsconfig.lib.json"
+    },
+    {
+      "path": "../zorya-client/tsconfig.lib.json"
     },
     {
       "path": "../workflow/tsconfig.lib.json"
     },
     {
-      "path": "../agent/tsconfig.lib.json"
+      "path": "../postgres/tsconfig.lib.json"
     },
     {
-      "path": "../evals/tsconfig.lib.json"
+      "path": "../agent/tsconfig.lib.json"
     }
   ]
 }

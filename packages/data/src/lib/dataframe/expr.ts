@@ -507,13 +507,35 @@ export function isCompilable(ast: ExprAst): boolean {
   }
 }
 
+/** Quote a SQL identifier (column, table or view name), doubling embedded quotes. */
+export function quoteSqlIdentifier(name: string): string {
+  return `"${name.replaceAll('"', '""')}"`;
+}
+
+/**
+ * Render a value as a SQL literal: strings are single-quoted with embedded
+ * quotes doubled, `null` / `undefined` become `NULL`, booleans `TRUE` /
+ * `FALSE`. A non-finite number becomes a quoted `DOUBLE` cast.
+ */
+export function sqlLiteral(value: unknown): string {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : `CAST('${String(value)}' AS DOUBLE)`;
+  }
+  if (typeof value === "bigint") return value.toString();
+  return `'${String(value).replaceAll("'", "''")}'`;
+}
+
+const PLAIN_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /** Compile an AST node to a DuckDB SQL expression. */
 export function astToSql(ast: ExprAst): string {
   switch (ast.type) {
     case "col":
-      return `"${ast.name}"`;
+      return quoteSqlIdentifier(ast.name);
     case "lit":
-      return typeof ast.value === "string" ? `'${ast.value}'` : String(ast.value);
+      return sqlLiteral(ast.value);
     case "binary":
       return `(${astToSql(ast.left)} ${ast.op} ${astToSql(ast.right)})`;
     case "unary":
@@ -524,9 +546,9 @@ export function astToSql(ast: ExprAst): string {
     case "call":
       return `${ast.name}(${ast.args.map(astToSql).join(", ")})`;
     case "between":
-      return `(${astToSql(ast.operand)} BETWEEN ${ast.low} AND ${ast.high})`;
+      return `(${astToSql(ast.operand)} BETWEEN ${sqlLiteral(ast.low)} AND ${sqlLiteral(ast.high)})`;
     case "in": {
-      const vals = ast.values.map((v) => (typeof v === "string" ? `'${v}'` : String(v))).join(", ");
+      const vals = ast.values.map(sqlLiteral).join(", ");
       return `(${astToSql(ast.operand)} IN (${vals}))`;
     }
     case "cast":
@@ -537,8 +559,10 @@ export function astToSql(ast: ExprAst): string {
         .join(" ");
       return `(CASE ${branches} ELSE ${astToSql(ast.otherwise)} END)`;
     }
-    case "field":
-      return `(${astToSql(ast.operand)}).${ast.name}`;
+    case "field": {
+      const field = PLAIN_IDENTIFIER.test(ast.name) ? ast.name : quoteSqlIdentifier(ast.name);
+      return `(${astToSql(ast.operand)}).${field}`;
+    }
     case "listOp": {
       const operand = astToSql(ast.operand);
       switch (ast.op) {
@@ -547,13 +571,13 @@ export function astToSql(ast: ExprAst): string {
         case "get":
           return `${operand}[${(ast.args?.[0] as number) + 1}]`;
         case "contains":
-          return `array_contains(${operand}, ${typeof ast.args?.[0] === "string" ? `'${ast.args[0]}'` : ast.args?.[0]})`;
+          return `array_contains(${operand}, ${sqlLiteral(ast.args?.[0])})`;
         case "unique":
           return `array_distinct(${operand})`;
         case "sort":
           return `array_sort(${operand})`;
         case "join":
-          return `array_to_string(${operand}, '${ast.args?.[0] ?? ","}')`;
+          return `array_to_string(${operand}, ${sqlLiteral(ast.args?.[0] ?? ",")})`;
         default:
           return `list_${ast.op}(${operand})`;
       }

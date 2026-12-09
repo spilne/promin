@@ -134,6 +134,10 @@ export const sidebar = [
         link: "/docs/data/quality",
       },
       {
+        text: "Agent Data Tools",
+        link: "/docs/data/agent-tools",
+      },
+      {
         text: "Examples",
         collapsed: true,
         items: [
@@ -160,6 +164,10 @@ export const sidebar = [
           {
             text: "SQL queries — run raw SQL against DataFrames",
             link: "/docs/data/examples/06-sql-queries",
+          },
+          {
+            text: "Agent data tools \u2014 an agent analyzes 250k rows through previews",
+            link: "/docs/data/examples/07-agent-data-tools",
           },
         ],
       },

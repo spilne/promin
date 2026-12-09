@@ -11,22 +11,28 @@
       "path": "../workflow-remote"
     },
     {
-      "path": "../zorya-client"
-    },
-    {
-      "path": "../postgres"
-    },
-    {
       "path": "../sqlite"
+    },
+    {
+      "path": "../evals"
+    },
+    {
+      "path": "../data-agent-tools"
+    },
+    {
+      "path": "../data"
+    },
+    {
+      "path": "../zorya-client"
     },
     {
       "path": "../workflow"
     },
     {
-      "path": "../agent"
+      "path": "../postgres"
     },
     {
-      "path": "../evals"
+      "path": "../agent"
     },
     {
       "path": "./tsconfig.lib.json"

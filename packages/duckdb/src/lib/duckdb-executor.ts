@@ -43,7 +43,8 @@ import { writeFileSync, unlinkSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import type { DataFrameExecutor, ExecutionCost, LogicalPlan, AggFn, WindowFn } from "@promin/data";
-import { isCompilable, astToSql } from "@promin/data";
+import { DataFrame } from "@promin/data";
+import { isCompilable, astToSql, quoteSqlIdentifier, sqlLiteral } from "@promin/data";
 import {
   rowsToArrow,
   ensureArrowExtension,
@@ -101,9 +102,9 @@ export class DuckDBExecutor implements DataFrameExecutor {
     this.tmpDir = mkdtempSync(join(tmpdir(), "duckdb-df-"));
 
     // Built-in loaders for common formats
-    this.registerLoader("csv", (path) => `read_csv_auto('${path}')`);
-    this.registerLoader("parquet", (path) => `read_parquet('${path}')`);
-    this.registerLoader("json", (path) => `read_json_auto('${path}')`);
+    this.registerLoader("csv", (path) => `read_csv_auto(${sqlLiteral(path)})`);
+    this.registerLoader("parquet", (path) => `read_parquet(${sqlLiteral(path)})`);
+    this.registerLoader("json", (path) => `read_json_auto(${sqlLiteral(path)})`);
 
     // Auto-close on process exit to avoid NAPI segfault
     if (typeof process !== "undefined") {
@@ -221,10 +222,12 @@ export class DuckDBExecutor implements DataFrameExecutor {
     const db = await this.getDb();
     const tableName = `_file${this.cacheCounter++}`;
     const opts: string[] = [];
-    if (params?.delimiter) opts.push(`delim='${params.delimiter}'`);
+    if (params?.delimiter) opts.push(`delim=${sqlLiteral(params.delimiter)}`);
     if (params?.header === false) opts.push("header=false");
     const optsStr = opts.length > 0 ? `, ${opts.join(", ")}` : "";
-    await db.run(`CREATE TABLE "${tableName}" AS SELECT * FROM read_csv_auto('${path}'${optsStr})`);
+    await db.run(
+      `CREATE TABLE "${tableName}" AS SELECT * FROM read_csv_auto(${sqlLiteral(path)}${optsStr})`,
+    );
 
     // Create a DataFrame with a sentinel source that the compiler recognizes
     const { DataFrame } = await import("@promin/data");
@@ -248,7 +251,7 @@ export class DuckDBExecutor implements DataFrameExecutor {
   async fromParquet<T>(path: string): Promise<import("@promin/data").DataFrame<T>> {
     const db = await this.getDb();
     const tableName = `_file${this.cacheCounter++}`;
-    await db.run(`CREATE TABLE "${tableName}" AS SELECT * FROM read_parquet('${path}')`);
+    await db.run(`CREATE TABLE "${tableName}" AS SELECT * FROM read_parquet(${sqlLiteral(path)})`);
 
     const { DataFrame } = await import("@promin/data");
     return DataFrame._fromPlan<T>(
@@ -268,7 +271,9 @@ export class DuckDBExecutor implements DataFrameExecutor {
   async fromJson<T>(path: string): Promise<import("@promin/data").DataFrame<T>> {
     const db = await this.getDb();
     const tableName = `_file${this.cacheCounter++}`;
-    await db.run(`CREATE TABLE "${tableName}" AS SELECT * FROM read_json_auto('${path}')`);
+    await db.run(
+      `CREATE TABLE "${tableName}" AS SELECT * FROM read_json_auto(${sqlLiteral(path)})`,
+    );
 
     const { DataFrame } = await import("@promin/data");
     return DataFrame._fromPlan<T>(
@@ -332,31 +337,10 @@ export class DuckDBExecutor implements DataFrameExecutor {
       // Register each DataFrame as a named temp table
       for (const [name, dataframe] of Object.entries(tables)) {
         const rows = await dataframe.collect();
-        if (rows.length === 0) {
-          await db.run(`CREATE TEMP TABLE "${name}" AS SELECT 1 WHERE FALSE`);
-          registeredTables.push(name);
-          continue;
-        }
-
-        if (this.arrowAvailable) {
-          try {
-            const buffers = rowsToArrow(rows as Record<string, unknown>[]);
-            const bufferName = `_arrowbuf_${name}_${this.cacheCounter++}`;
-            await db.register_buffer(bufferName, buffers, true);
-            arrowBufferNames.push(bufferName);
-            await db.run(`CREATE TEMP TABLE "${name}" AS SELECT * FROM "${bufferName}"`);
-            registeredTables.push(name);
-            continue;
-          } catch {
-            // Fall through to JSON path
-          }
-        }
-
-        const filePath = join(this.tmpDir, `_sql_${name}_${this.cacheCounter++}.json`);
-        writeFileSync(filePath, JSON.stringify(rows));
-        tempFiles.push(filePath);
-        await db.run(`CREATE TEMP TABLE "${name}" AS SELECT * FROM read_json_auto('${filePath}')`);
+        const loaded = await this.loadRows({ db, name, rows: rows as Record<string, unknown>[] });
         registeredTables.push(name);
+        if (loaded.arrowBuffer) arrowBufferNames.push(loaded.arrowBuffer);
+        if (loaded.file) tempFiles.push(loaded.file);
       }
 
       // Execute the user's SQL
@@ -366,7 +350,7 @@ export class DuckDBExecutor implements DataFrameExecutor {
       // Clean up temp tables, arrow buffers, and files
       for (const name of registeredTables) {
         try {
-          await db.run(`DROP TABLE IF EXISTS "${name}"`);
+          await db.run(`DROP TABLE IF EXISTS ${quoteSqlIdentifier(name)}`);
         } catch {
           /* ignore */
         }
@@ -386,6 +370,111 @@ export class DuckDBExecutor implements DataFrameExecutor {
         }
       }
     }
+  }
+
+  /**
+   * Run one or more statements that return nothing (DDL, `SET`, `ATTACH`)
+   * on this executor's database. The SQL runs as given: never pass text
+   * that came from an untrusted caller.
+   */
+  async exec(sql: string): Promise<void> {
+    const db = await this.getDb();
+    await db.exec(sql);
+  }
+
+  /**
+   * Run one statement and return its rows, with DuckDB integers converted
+   * to numbers. `params` bind to `?` placeholders in order.
+   */
+  async query<T = Record<string, unknown>>(params: {
+    sql: string;
+    params?: ReadonlyArray<unknown>;
+  }): Promise<T[]> {
+    const db = await this.getDb();
+    const rows = await db.all(params.sql, ...(params.params ?? []));
+    return convertBigInts(rows) as T[];
+  }
+
+  /**
+   * A DataFrame over a table or view that already exists in this
+   * executor's database (created with `exec`, `registerTable` or an
+   * attached database). Nothing is copied: plans built on it compile to
+   * SQL that reads the table in place.
+   *
+   * @example
+   * ```ts
+   * await executor.exec(`CREATE VIEW sales AS SELECT * FROM read_parquet('sales.parquet')`);
+   * const top = await executor.table("sales").sort("amount", "desc").limit(5).collect();
+   * ```
+   */
+  table<T = Record<string, unknown>>(name: string): DataFrame<T> {
+    const source: Extract<LogicalPlan, { _tag: "Source" }> & { readonly _duckdbTable: string } = {
+      _tag: "Source",
+      data: [],
+      _duckdbTable: name,
+    };
+    return DataFrame._fromPlan<T>(source, this);
+  }
+
+  /**
+   * Load rows into a temporary table named `name`, replacing one of that
+   * name. Uses Arrow IPC when available, a JSON file in
+   * `tempDirectory` otherwise.
+   */
+  async registerTable(params: {
+    name: string;
+    rows: ReadonlyArray<Record<string, unknown>>;
+  }): Promise<void> {
+    const db = await this.getDb();
+    await db.run(`DROP TABLE IF EXISTS ${quoteSqlIdentifier(params.name)}`);
+    const loaded = await this.loadRows({ db, name: params.name, rows: params.rows });
+    if (loaded.arrowBuffer) await db.unregister_buffer(loaded.arrowBuffer);
+    if (loaded.file) {
+      try {
+        unlinkSync(loaded.file);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /**
+   * Directory this executor writes intermediate JSON files to (when Arrow
+   * is unavailable). A host that disables DuckDB's external access must
+   * keep it in `allowed_directories`.
+   */
+  get tempDirectory(): string {
+    return this.tmpDir;
+  }
+
+  private async loadRows(params: {
+    db: Database;
+    name: string;
+    rows: ReadonlyArray<Record<string, unknown>>;
+  }): Promise<{ arrowBuffer?: string; file?: string }> {
+    const { db, name, rows } = params;
+    const table = quoteSqlIdentifier(name);
+    if (rows.length === 0) {
+      await db.run(`CREATE TEMP TABLE ${table} AS SELECT 1 WHERE FALSE`);
+      return {};
+    }
+    if (this.arrowAvailable) {
+      try {
+        const buffers = rowsToArrow(rows as Record<string, unknown>[]);
+        const bufferName = `_arrowbuf_${this.cacheCounter++}`;
+        await db.register_buffer(bufferName, buffers, true);
+        await db.run(`CREATE TEMP TABLE ${table} AS SELECT * FROM "${bufferName}"`);
+        return { arrowBuffer: bufferName };
+      } catch {
+        // Fall through to JSON path
+      }
+    }
+    const filePath = join(this.tmpDir, `_sql_${this.cacheCounter++}.json`);
+    writeFileSync(filePath, JSON.stringify(rows));
+    await db.run(
+      `CREATE TEMP TABLE ${table} AS SELECT * FROM read_json_auto(${sqlLiteral(filePath)})`,
+    );
+    return { file: filePath };
   }
 
   supports(_plan: LogicalPlan): boolean {
@@ -571,7 +660,7 @@ class CompilationContext {
         // Check if pre-loaded from executor.fromCsv/fromParquet/fromJson
         const preloaded = (plan as any)._duckdbTable as string | undefined;
         if (preloaded) {
-          return `SELECT * FROM "${preloaded}"`;
+          return `SELECT * FROM ${quoteTableName(preloaded)}`;
         }
 
         // Check if source has a hint — look up registered native loader
@@ -618,19 +707,19 @@ class CompilationContext {
 
       case "Select": {
         const input = await this.compile(plan.input);
-        const cols = plan.columns.map((c) => `"${c}"`).join(", ");
+        const cols = plan.columns.map(quoteSqlIdentifier).join(", ");
         return `SELECT ${cols} FROM (${input})`;
       }
 
       case "Drop": {
         const input = await this.compile(plan.input);
-        return `SELECT * EXCLUDE (${plan.columns.map((c) => `"${c}"`).join(", ")}) FROM (${input})`;
+        return `SELECT * EXCLUDE (${plan.columns.map(quoteSqlIdentifier).join(", ")}) FROM (${input})`;
       }
 
       case "Rename": {
         const input = await this.compile(plan.input);
         const renames = Object.entries(plan.mapping)
-          .map(([from, to]) => `"${from}" AS "${to}"`)
+          .map(([from, to]) => `${quoteSqlIdentifier(from)} AS ${quoteSqlIdentifier(to)}`)
           .join(", ");
         return `SELECT * REPLACE (${renames}) FROM (${input})`;
       }
@@ -638,14 +727,18 @@ class CompilationContext {
       case "WithColumn": {
         const input = await this.compile(plan.input);
         if (plan.expr && isCompilable(plan.expr)) {
-          return `SELECT *, ${astToSql(plan.expr)} AS "${plan.name}" FROM (${input})`;
+          return `SELECT *, ${astToSql(plan.expr)} AS ${quoteSqlIdentifier(plan.name)} FROM (${input})`;
         }
         return this.applyJsWithColumn(input, plan.name, plan.fn);
       }
 
       case "Sort": {
         const input = await this.compile(plan.input);
-        return `SELECT * FROM (${input}) ORDER BY "${plan.by}" ${plan.order === "desc" ? "DESC" : "ASC"}`;
+        const keys = Array.isArray(plan.by) ? plan.by : [{ column: plan.by, order: plan.order }];
+        const orderBy = keys
+          .map((k) => `${quoteSqlIdentifier(k.column)} ${k.order === "desc" ? "DESC" : "ASC"}`)
+          .join(", ");
+        return `SELECT * FROM (${input}) ORDER BY ${orderBy}`;
       }
 
       case "Limit": {
@@ -667,17 +760,19 @@ class CompilationContext {
       case "Distinct": {
         const input = await this.compile(plan.input);
         if (plan.by) {
-          return `SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY "${plan.by}" ORDER BY ROWID) as _rn FROM (${input})) WHERE _rn = 1`;
+          return `SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY ${quoteSqlIdentifier(plan.by)} ORDER BY ROWID) as _rn FROM (${input})) WHERE _rn = 1`;
         }
         return `SELECT DISTINCT * FROM (${input})`;
       }
 
       case "GroupBy": {
         const input = await this.compile(plan.input);
-        const groupCols = plan.columns.map((c) => `"${c}"`).join(", ");
+        const groupCols = plan.columns.map(quoteSqlIdentifier).join(", ");
         const aggExprs = Object.entries(plan.aggs)
-          .map(([col, fn]) => `${aggFnToExpr(fn, col)} AS "${col}"`)
+          .map(([col, fn]) => `${aggFnToExpr(fn, col)} AS ${quoteSqlIdentifier(col)}`)
           .join(", ");
+        // No group columns: one row aggregating the whole input.
+        if (plan.columns.length === 0) return `SELECT ${aggExprs} FROM (${input})`;
         return `SELECT ${groupCols}, ${aggExprs} FROM (${input}) GROUP BY ${groupCols}`;
       }
 
@@ -685,23 +780,27 @@ class CompilationContext {
         const left = await this.compile(plan.left);
         const right = await this.compile(plan.right);
 
-        if (plan.type === "semi") {
-          return `SELECT __left.* FROM (${left}) AS __left WHERE __left."${plan.on}" IN (SELECT "${plan.on}" FROM (${right}))`;
-        }
-        if (plan.type === "anti") {
-          return `SELECT __left.* FROM (${left}) AS __left WHERE __left."${plan.on}" NOT IN (SELECT "${plan.on}" FROM (${right}))`;
+        const on = Array.isArray(plan.on) ? plan.on : [plan.on];
+        if (plan.type === "semi" || plan.type === "anti") {
+          const match = on
+            .map((c) => `__right.${quoteSqlIdentifier(c)} = __left.${quoteSqlIdentifier(c)}`)
+            .join(" AND ");
+          const exists = `EXISTS (SELECT 1 FROM (${right}) AS __right WHERE ${match})`;
+          return `SELECT __left.* FROM (${left}) AS __left WHERE ${plan.type === "anti" ? "NOT " : ""}${exists}`;
         }
 
         const joinType = joinTypeToSql(plan.type);
-        return `SELECT * FROM (${left}) AS __left ${joinType} (${right}) AS __right USING ("${plan.on}")`;
+        return `SELECT * FROM (${left}) AS __left ${joinType} (${right}) AS __right USING (${on.map(quoteSqlIdentifier).join(", ")})`;
       }
 
       case "Window": {
         const input = await this.compile(plan.input);
-        const partitionClause = plan.partitionBy ? `PARTITION BY "${plan.partitionBy}"` : "";
-        const orderClause = `ORDER BY "${plan.orderBy}"`;
+        const partitionClause = plan.partitionBy
+          ? `PARTITION BY ${quoteSqlIdentifier(plan.partitionBy)}`
+          : "";
+        const orderClause = `ORDER BY ${quoteSqlIdentifier(plan.orderBy)}`;
         const windowFn = windowFnToSql(plan.fn, plan.args);
-        return `SELECT *, ${windowFn} OVER (${partitionClause} ${orderClause}) AS "${plan.name}" FROM (${input})`;
+        return `SELECT *, ${windowFn} OVER (${partitionClause} ${orderClause}) AS ${quoteSqlIdentifier(plan.name)} FROM (${input})`;
       }
 
       case "Concat": {
@@ -771,36 +870,44 @@ class CompilationContext {
 
 /** Build a full SQL aggregate expression like `SUM("col")` or `COUNT(DISTINCT "col")`. */
 function aggFnToExpr(fn: AggFn, col: string): string {
+  if (typeof fn === "object" && fn._tag === "expr") {
+    if (!isCompilable(fn.expr.ast) || (fn.filter && !isCompilable(fn.filter.ast))) {
+      throw new Error(`Aggregate "${col}" uses an expression that cannot be compiled to SQL`);
+    }
+    const inner = aggFnToExpr(fn.agg, "__expr__").replace('"__expr__"', astToSql(fn.expr.ast));
+    return fn.filter ? `${inner} FILTER (WHERE ${astToSql(fn.filter.ast)})` : inner;
+  }
   if (typeof fn === "object") {
     throw new Error("Custom aggregation functions are not supported in DuckDB executor");
   }
+  const c = quoteSqlIdentifier(col);
   switch (fn) {
     case "sum":
-      return `SUM("${col}")`;
+      return `SUM(${c})`;
     case "count":
-      return `COUNT("${col}")`;
+      return `COUNT(${c})`;
     case "avg":
-      return `AVG("${col}")`;
+      return `AVG(${c})`;
     case "min":
-      return `MIN("${col}")`;
+      return `MIN(${c})`;
     case "max":
-      return `MAX("${col}")`;
+      return `MAX(${c})`;
     case "first":
-      return `FIRST("${col}")`;
+      return `FIRST(${c})`;
     case "last":
-      return `LAST("${col}")`;
+      return `LAST(${c})`;
     case "collect":
-      return `LIST("${col}")`;
+      return `LIST(${c})`;
     case "median":
-      return `MEDIAN("${col}")`;
+      return `MEDIAN(${c})`;
     case "stddev":
-      return `STDDEV_SAMP("${col}")`;
+      return `STDDEV_SAMP(${c})`;
     case "variance":
-      return `VAR_SAMP("${col}")`;
+      return `VAR_SAMP(${c})`;
     case "mode":
-      return `MODE("${col}")`;
+      return `MODE(${c})`;
     case "countDistinct":
-      return `COUNT(DISTINCT "${col}")`;
+      return `COUNT(DISTINCT ${c})`;
   }
 }
 
@@ -868,4 +975,15 @@ function estimateRows(plan: LogicalPlan): number {
     default:
       return "input" in plan ? estimateRows((plan as any).input) : 1000;
   }
+}
+
+/**
+ * Quote a possibly qualified table name (`orders`, `db.main.orders`) part
+ * by part. Names that are not plain dotted identifiers are quoted whole.
+ */
+function quoteTableName(name: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*){0,2}$/.test(name)) {
+    return name.split(".").map(quoteSqlIdentifier).join(".");
+  }
+  return quoteSqlIdentifier(name);
 }
