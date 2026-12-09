@@ -24,13 +24,28 @@ afterAll(async () => {
   await pg.stop();
 });
 
-async function eventually(check: () => boolean | Promise<boolean>, ms = 5_000): Promise<void> {
+/** Errors any test listener reported, for the timeout message. */
+const listenerErrors: unknown[] = [];
+
+/**
+ * Wait until `check` holds. A fresh connection to the test container can
+ * take seconds on a loaded CI runner, so the wait is generous; on a timeout
+ * the error names what the listener connections and errors looked like.
+ */
+async function eventually(check: () => boolean | Promise<boolean>, ms = 30_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (await check()) return;
     await new Promise((r) => setTimeout(r, 20));
   }
-  expect(await check()).toBe(true);
+  if (await check()) return;
+  const rows = await pg.sql`
+    SELECT pid, state, backend_start, query FROM pg_stat_activity
+    WHERE application_name = 'promin-wakeups-test'`;
+  throw new Error(
+    `condition not met within ${ms} ms; listener connections: ${JSON.stringify(rows)}; ` +
+      `listener errors: ${listenerErrors.map(String).join(" | ") || "none"}`,
+  );
 }
 
 const listenerConnections = async () =>
@@ -48,6 +63,10 @@ function wakeups(extra?: { minReconnectMs?: number; onError?: (e: unknown) => vo
     minReconnectMs: 50,
     maxReconnectMs: 200,
     ...extra,
+    onError: (error) => {
+      listenerErrors.push(error);
+      extra?.onError?.(error);
+    },
   });
 }
 

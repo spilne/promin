@@ -54,7 +54,9 @@ export class PostgresTestContainer {
 
     const connectionString = `postgres://${this.user}:${this.password}@${this.container.getHost()}:${this.container.getMappedPort(5432)}/${this.database}`;
     this._url = connectionString;
-    this._sql = postgres(connectionString);
+    // Idempotent migrations re-run per suite answer with a NOTICE per object
+    // that already exists; printed, they bury the test output (and CI logs).
+    this._sql = postgres(connectionString, { onnotice: () => {} });
     this._db = drizzle(this._sql);
   }
 
