@@ -8,6 +8,7 @@ import { DEFAULT_MAX_RESOURCE_FACTS, DefaultConsolidator } from "../consolidator
 import { MAX_FACT_CHARS } from "../types.ts";
 import type { LLMProvider, LLMResponse } from "../../llm-provider.ts";
 import type { Message } from "../../message.ts";
+import { filePart, imagePart, textPart } from "../../content-text.ts";
 
 /** An LLM that returns `envelope` and records the transcript message it was sent. */
 function sniffingLLM(envelope: object): { llm: LLMProvider; transcripts: string[] } {
@@ -521,6 +522,33 @@ describe("DefaultConsolidator", () => {
       expect(await store.listResourceFacts({ namespaceId: "acme", resourceId: "alice" })).toEqual(
         [],
       );
+    });
+
+    it("compactThread shows images and files as placeholders, never their bytes", async () => {
+      const store = new InMemoryMemoryStore();
+      const key = { namespaceId: "acme", resourceId: "alice", threadId: "t1" };
+      const bytes = "QUJDRA==".repeat(50);
+      await store.appendMessages(key, [
+        {
+          role: "user",
+          content: [
+            textPart("What does this receipt total?"),
+            imagePart({ data: bytes, mediaType: "image/png", alt: "receipt" }),
+            filePart({ url: "https://example.com/terms.pdf", filename: "terms.pdf" }),
+          ],
+        },
+        { role: "assistant", content: "42 EUR." },
+        { role: "user", content: "thanks" },
+        { role: "assistant", content: "Any time." },
+      ]);
+      const { llm, transcripts } = sniffingLLM({ summary: "s", outcome: null, salience: 0.5 });
+
+      await new DefaultConsolidator({ store, llm }).compactThread(key, { keepRecent: 2 });
+
+      expect(transcripts[0]).toContain(
+        "[user] What does this receipt total?\n[image: receipt]\n[file: terms.pdf]",
+      );
+      expect(transcripts[0]).not.toContain(bytes);
     });
 
     it("drops distilled facts longer than MAX_FACT_CHARS", async () => {

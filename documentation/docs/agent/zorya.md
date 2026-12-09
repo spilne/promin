@@ -381,14 +381,15 @@ const server = ZoryaServer.builder()
 
 `server.listen(options: ListenOptions)`:
 
-| Field                | Default   | Meaning                                                           |
-| -------------------- | --------- | ----------------------------------------------------------------- |
-| `port`               | 4000      | Port. `0` picks a free one.                                       |
-| `hostname`           | `0.0.0.0` | Interface to bind.                                                |
-| `maxRequestBodySize` | 1 MiB     | Largest body outside `/webhooks/*`. Larger bodies get a JSON 413. |
-| `maxWebhookBodySize` | 25 MiB    | Largest `/webhooks/*` body.                                       |
-| `idleTimeout`        | 60 s      | Idle connection timeout (max 255).                                |
-| `development`        | `false`   | Bun's development error pages.                                    |
+| Field                  | Default   | Meaning                                                                                    |
+| ---------------------- | --------- | ------------------------------------------------------------------------------------------ |
+| `port`                 | 4000      | Port. `0` picks a free one.                                                                |
+| `hostname`             | `0.0.0.0` | Interface to bind.                                                                         |
+| `maxRequestBodySize`   | 1 MiB     | Largest body outside `/webhooks/*`. Larger bodies get a JSON 413.                          |
+| `maxWebhookBodySize`   | 25 MiB    | Largest `/webhooks/*` body.                                                                |
+| `maxAgentTaskBodySize` | 16 MiB    | Largest agent turn body (invoke, stream, thread send): room for attached images and files. |
+| `idleTimeout`          | 60 s      | Idle connection timeout (max 255).                                                         |
+| `development`          | `false`   | Bun's development error pages.                                                             |
 
 The workflows layers have their own options (scan intervals, orphan grace,
 maintenance cadence, `cluster`, `clock`, `onError`). See
@@ -550,9 +551,36 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   turns go first; an unavailable cursor answers `replay_unavailable`, a
   local client behind the buffer `slow_consumer`). A single instance may
   set `persist: true` to make reattach survive its own restart.
-- **Input caps.** A `task` longer than 100,000 characters answers 413
+- **Images and files.** `task` is a string or a list of up to 16 content
+  parts: `{ type: "text", text }`, `{ type: "image", source, alt? }` and
+  `{ type: "file", source, filename? }`, where `source` is
+  `{ type: "base64", mediaType, data }` or `{ type: "url", url, mediaType? }`
+  (`ContentPartSchema` from `@promin/agent`). Malformed parts answer 400
+  `invalid_task`. The parts are stored in the thread and returned by
+  `GET .../messages` as sent; the dashboard chat attaches images and PDFs
+  and shows them in the history. Whether the agent's model accepts a part
+  is up to its adapter, which fails the turn with `UnsupportedContentError`
+  rather than drop it.
+
+  ```json
+  {
+    "namespaceId": "acme",
+    "resourceId": "alice",
+    "task": [
+      { "type": "text", "text": "What does this receipt total?" },
+      {
+        "type": "image",
+        "source": { "type": "base64", "mediaType": "image/png", "data": "iVBORw0KGgo..." }
+      }
+    ]
+  }
+  ```
+
+- **Input caps.** A `task` with more than 100,000 characters of text, or
+  more than 10 MiB of inline image and file bytes, answers 413
   `task_too_large`; a thread title longer than 200 characters 400
-  `title_too_long`.
+  `title_too_long`. The turn routes accept bodies up to
+  `maxAgentTaskBodySize` (16 MiB) to leave room for the base64.
 - **Trace.** `GET .../trace` shows each turn the engine ran with its timing:
   think, approval and tool spans with durations, token usage and the finish
   reason (stamped on the turn's final assistant message). The response also

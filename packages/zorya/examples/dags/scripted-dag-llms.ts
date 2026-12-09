@@ -1,4 +1,5 @@
 import {
+  contentText,
   DECIDE_TOOL_NAME,
   RESPOND_TOOL_NAME,
   type LLMChatParams,
@@ -10,10 +11,11 @@ function inputOf(params: LLMChatParams): Record<string, unknown> {
   for (let index = params.messages.length - 1; index >= 0; index--) {
     const message = params.messages[index]!;
     if (message.role !== "user") continue;
+    const text = contentText(message.content);
     try {
-      return JSON.parse(message.content) as Record<string, unknown>;
+      return JSON.parse(text) as Record<string, unknown>;
     } catch {
-      return { topic: message.content };
+      return { topic: text };
     }
   }
   return {};

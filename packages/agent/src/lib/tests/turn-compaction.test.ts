@@ -24,7 +24,8 @@ import { z } from "zod";
 import { agentAction } from "../agent-action.ts";
 import { LocalAgent } from "../agent/local-agent.ts";
 import type { LLMChatParams, LLMProvider, LLMResponse } from "../llm-provider.ts";
-import type { Message } from "../message.ts";
+import type { Message, UserMessage } from "../message.ts";
+import { contentText } from "../content-text.ts";
 import { InMemoryAgentMetrics } from "../metrics/types.ts";
 import { isReferenceDataMessage } from "../reference-data.ts";
 import { tool } from "../tool.ts";
@@ -83,12 +84,12 @@ function summaryLLM(usage?: LLMResponse["usage"]): LLMProvider & { calls: LLMCha
   };
 }
 
-function summaryMessages(messages: ReadonlyArray<Message>): Message[] {
+function summaryMessages(messages: ReadonlyArray<Message>): UserMessage[] {
   return messages.filter(
-    (m) =>
+    (m): m is UserMessage =>
       m.role === "user" &&
       isReferenceDataMessage(m) &&
-      m.content.includes(`source="${TURN_SUMMARY_SOURCE}"`),
+      contentText(m.content).includes(`source="${TURN_SUMMARY_SOURCE}"`),
   );
 }
 
@@ -291,7 +292,7 @@ describe("agentAction — in-turn compaction", () => {
 
     for (const run of [digest, llm]) {
       const last = run.llm.calls[run.llm.calls.length - 1]!.messages;
-      const fenced = summaryMessages(last)[0]!.content ?? "";
+      const fenced = contentText(summaryMessages(last)[0]!.content);
       const body = fenced.slice(fenced.indexOf("## Summary"), fenced.indexOf("</reference-data>"));
       expect(body.length).toBeLessThanOrEqual(400 + 60);
       expect(body).toContain("… (earlier steps omitted)");

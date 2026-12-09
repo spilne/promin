@@ -298,6 +298,13 @@ export interface ListenOptions {
   maxRequestBodySize?: number;
   /** Largest `/webhooks/*` request body, in bytes. Default: 25 MiB. */
   maxWebhookBodySize?: number;
+  /**
+   * Largest agent turn request body (`POST /api/agents/:id/invoke`,
+   * `/stream`, `/threads/:threadId`, `/threads/:threadId/stream`), in
+   * bytes — tasks carry inline images and files. Default: 16 MiB. Never
+   * below `maxRequestBodySize`.
+   */
+  maxAgentTaskBodySize?: number;
   /** Seconds a connection may sit idle before Bun closes it. Default: 60 (max 255). */
   idleTimeout?: number;
   /**

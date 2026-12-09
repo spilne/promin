@@ -27,6 +27,7 @@ import type { WallClock } from "@promin/workflow";
 import { callLlmWithRetry, type LlmRetryOptions, type RateLimiter } from "./agent-shared.ts";
 import type { LLMProvider, LLMUsage } from "./llm-provider.ts";
 import type { Message } from "./message.ts";
+import { describeContent, estimateContentTokens } from "./content-text.ts";
 import { fenceReferenceData, referenceDataMessage } from "./reference-data.ts";
 
 export interface TurnCompactionConfig {
@@ -127,19 +128,26 @@ export function summaryTokenCap(config: TurnCompactionConfig): number {
 
 /**
  * chars / 4 token estimate of `messages`: text, tool-call inputs and
- * thinking blocks. Over-estimates for most prose, which only compacts a
- * little early.
+ * thinking blocks, plus a flat estimate per image or file part
+ * (`estimateContentTokens`). Over-estimates for most prose, which only
+ * compacts a little early.
  */
 export function estimateMessageTokens(messages: ReadonlyArray<Message>): number {
   let chars = 0;
+  let mediaTokens = 0;
   for (const m of messages) {
-    chars += MESSAGE_OVERHEAD_CHARS + (m.content?.length ?? 0);
+    chars += MESSAGE_OVERHEAD_CHARS;
+    if (m.role === "user" && typeof m.content !== "string") {
+      mediaTokens += estimateContentTokens(m.content);
+    } else {
+      chars += m.content?.length ?? 0;
+    }
     if (m.role === "assistant") {
       for (const call of m.toolCalls ?? []) chars += call.name.length + jsonLength(call.input);
       for (const block of m.thinkingBlocks ?? []) chars += block.thinking.length;
     }
   }
-  return Math.ceil(chars / 4);
+  return Math.ceil(chars / 4) + mediaTokens;
 }
 
 /** Prompt size of a think step as the provider reported it. */
@@ -358,7 +366,8 @@ function renderSteps(params: {
       case "system":
         break;
       case "user":
-        lines.push(`User: ${m.content}`);
+        // Images and files are kept as placeholders: the summary is text.
+        lines.push(`User: ${describeContent(m.content)}`);
         break;
       case "assistant":
         if (m.content?.trim()) lines.push(`Assistant: ${m.content}`);

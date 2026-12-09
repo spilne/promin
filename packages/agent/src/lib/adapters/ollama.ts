@@ -6,6 +6,12 @@ import type {
   LLMFinishReason,
 } from "../llm-provider.ts";
 import type { Message, ToolCall } from "../message.ts";
+import type { MessageContent } from "../content-part.ts";
+import {
+  assertMediaSupported,
+  UnsupportedContentError,
+  type ContentSupport,
+} from "./content-support.ts";
 import {
   LLMHttpError,
   httpErrorFromResponse,
@@ -24,6 +30,8 @@ interface OllamaMessage {
   content?: string | null;
   tool_calls?: Array<{ function: { name: string; arguments: unknown } }>;
   tool_call_id?: string;
+  /** User messages: inline images, raw base64 (no `data:` prefix). */
+  images?: string[];
 }
 
 interface OllamaChunk {
@@ -53,8 +61,27 @@ export interface OllamaOptions extends LLMHttpOptions {
    */
   numCtx?: number;
   defaultHeaders?: Record<string, string>;
+  /**
+   * Image and file parts the model accepts. Default:
+   * {@link OLLAMA_CONTENT_SUPPORT}. Pass `{}` for a text-only model, so
+   * image parts fail before the call instead of being ignored by it.
+   */
+  contentSupport?: ContentSupport;
 }
 
+/**
+ * What Ollama's `/api/chat` takes: inline images, sent in the message's
+ * `images` array. It cannot fetch image URLs and has no file input, so
+ * those parts are refused with `UnsupportedContentError`.
+ */
+export const OLLAMA_CONTENT_SUPPORT: ContentSupport = {
+  image: { base64: true, url: false },
+};
+
+/**
+ * Create an `LLMProvider` backed by a local Ollama server's `/api/chat`.
+ * User image parts go in the message's `images` array, after its text.
+ */
 export function ollama(options: OllamaOptions): LLMProvider {
   const baseURL = (options.baseURL ?? "http://localhost:11434").replace(/\/$/, "");
   const http = resolveHttpOptions(options);
@@ -71,7 +98,10 @@ export function ollama(options: OllamaOptions): LLMProvider {
 
     return {
       model: options.model,
-      messages: toOllamaMessages(params.messages),
+      messages: toOllamaMessages({
+        messages: params.messages,
+        contentSupport: options.contentSupport ?? OLLAMA_CONTENT_SUPPORT,
+      }),
       stream,
       ...(tools.length > 0
         ? {
@@ -220,13 +250,48 @@ function mapFinishReason(reason?: string): LLMFinishReason {
   return "stop";
 }
 
-function toOllamaMessages(messages: Message[]): OllamaMessage[] {
+/** A user message as Ollama takes it: the text parts joined, the images in `images`. */
+function toOllamaUserMessage(params: {
+  content: MessageContent;
+  contentSupport: ContentSupport;
+}): OllamaMessage {
+  const { content, contentSupport } = params;
+  if (typeof content === "string") return { role: "user", content };
+  const texts: string[] = [];
+  const images: string[] = [];
+  for (const part of content) {
+    if (part.type === "text") {
+      texts.push(part.text);
+      continue;
+    }
+    assertMediaSupported({ provider: PROVIDER, support: contentSupport, part });
+    if (part.type === "file" || part.source.type === "url") {
+      // `/api/chat` has no file input and no image URLs, whatever `contentSupport` says.
+      throw new UnsupportedContentError({
+        provider: PROVIDER,
+        part,
+        reason:
+          part.type === "file"
+            ? "file input is not supported"
+            : "image URLs are not supported; pass the bytes inline (base64)",
+      });
+    }
+    images.push(part.source.data);
+  }
+  return { role: "user", content: texts.join("\n"), ...(images.length > 0 && { images }) };
+}
+
+function toOllamaMessages(params: {
+  messages: Message[];
+  contentSupport: ContentSupport;
+}): OllamaMessage[] {
+  const { messages, contentSupport } = params;
   const result: OllamaMessage[] = [];
   for (const msg of messages) {
     if (msg.role === "system") {
       result.push({ role: "system", content: msg.content });
     } else if (msg.role === "user") {
-      result.push({ role: "user", content: msg.content });
+      result.push(toOllamaUserMessage({ content: msg.content, contentSupport }));
     } else if (msg.role === "tool") {
       result.push({ role: "tool", tool_call_id: msg.toolCallId, content: msg.content });
     } else {

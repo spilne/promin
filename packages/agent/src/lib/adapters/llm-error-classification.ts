@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 
 import { LLMHttpError, LLMStreamInterruptedError, LLMTimeoutError } from "./llm-http.ts";
+import { UnsupportedContentError } from "./content-support.ts";
 
 export type LLMErrorClass = "transient" | "rate_limit" | "context_overflow" | "permanent";
 
@@ -37,6 +38,8 @@ export function classifyLLMError(err: unknown): LLMErrorClass {
     return "transient";
   }
   if (err instanceof LLMHttpError) return classifyHttpStatus(err);
+  // A part the provider can't take fails the same way on every retry.
+  if (err instanceof UnsupportedContentError) return "permanent";
 
   // Native fetch / undici / AbortError surfaces — these are typically
   // network-level and almost always recoverable.

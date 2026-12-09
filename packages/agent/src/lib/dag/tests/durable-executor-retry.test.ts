@@ -8,6 +8,7 @@ import { createDagWorkflow } from "../durable-executor.ts";
 import type { AgentRefusedError, AgenticDagRecipe, ForEach, Retry } from "../types.ts";
 import { AgentRefusedError as Refused } from "../types.ts";
 import { SCOPE, makeResolver, runDag, stubAgent, textOnly } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 function customAgent(invoke: Agent["invoke"]): Agent {
   return { ...stubAgent(), invoke };
@@ -230,7 +231,7 @@ describe("createDagWorkflow — per-node retry", () => {
   it("retries each fan-out item independently", async () => {
     const calls = new Map<number, number>();
     const worker = customAgent(async (input) => {
-      const item = (JSON.parse(input.task) as { item: number }).item;
+      const item = (JSON.parse(contentText(input.task)) as { item: number }).item;
       const count = (calls.get(item) ?? 0) + 1;
       calls.set(item, count);
       if (count === 1) throw new Error(`retry item ${item}`);

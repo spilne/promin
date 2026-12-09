@@ -29,6 +29,7 @@ import { SystemWallClock, type WallClock } from "@promin/workflow";
 import { callLlmWithRetry, type LlmRetryOptions, type RateLimiter } from "../agent-shared.ts";
 import type { LLMProvider, LLMResponse, LLMUsage } from "../llm-provider.ts";
 import type { Message } from "../message.ts";
+import { describeContent } from "../content-text.ts";
 import { recordChat } from "../metrics/instrument.ts";
 import type { AgentMetrics, ModelCostRegistry } from "../metrics/types.ts";
 import { fenceReferenceData, oneLine } from "../reference-data.ts";
@@ -1184,9 +1185,11 @@ class TranscriptFormatter {
     if (m.role === "system") return [];
 
     if (m.role === "user") {
+      // Images and files appear as placeholders: the transcript is text.
+      const text = describeContent(m.content);
       const srcKind = (m.metadata?.source as { kind?: string } | undefined)?.kind;
       if (srcKind && srcKind !== "user") {
-        const bareTask = m.content.replace(/^\[[^\]]+\]\s*/, "");
+        const bareTask = text.replace(/^\[[^\]]+\]\s*/, "");
         if (triggerHandling === "include") {
           this.inTriggerTurn = false;
           return [`[${srcKind}-trigger] ${bareTask}`];
@@ -1196,7 +1199,7 @@ class TranscriptFormatter {
         return [];
       }
       this.inTriggerTurn = false;
-      return [`[user] ${m.content}`];
+      return [`[user] ${text}`];
     }
 
     if (m.role === "assistant") {

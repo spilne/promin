@@ -1,3 +1,5 @@
+import type { MessageContent } from "./content-part.ts";
+
 export interface SystemMessage {
   role: "system";
   content: string;
@@ -5,7 +7,11 @@ export interface SystemMessage {
 
 export interface UserMessage {
   role: "user";
-  content: string;
+  /**
+   * A plain string, or a non-empty list of text / image / file parts
+   * (`content-part.ts`). Read the text of either with `contentText`.
+   */
+  content: MessageContent;
   /** Serialized source info stamped by the agent runtime for non-interactive triggers. */
   metadata?: Readonly<Record<string, unknown>>;
 }

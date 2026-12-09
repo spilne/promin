@@ -11,6 +11,7 @@ import {
   type SubDagNode,
 } from "../types.ts";
 import { invokeAgent, makeResolver, runDag, textOnly } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 function agentOutput(params: {
   readonly text: string;
@@ -95,7 +96,7 @@ function parentDag(
   };
 }
 
-const echo = invokeAgent(async (input) => textOnly(input.task));
+const echo = invokeAgent(async (input) => textOnly(contentText(input.task)));
 
 describe("createDagWorkflow — sub-DAG nodes", () => {
   it("uses a sub-DAG's terminal outputs as the node output", async () => {
@@ -117,8 +118,8 @@ describe("createDagWorkflow — sub-DAG nodes", () => {
     const seen: string[] = [];
     const resolver = makeResolver({
       echo: invokeAgent(async (input) => {
-        seen.push(input.task);
-        return textOnly(input.task);
+        seen.push(contentText(input.task));
+        return textOnly(contentText(input.task));
       }),
     });
     await runDag({
@@ -480,7 +481,7 @@ describe("createDagWorkflow — sub-DAG nodes", () => {
     });
     const resolver: AgentResolver = makeResolver({
       writer: invokeAgent(async (input: AgentInput) => {
-        const parsed = JSON.parse(input.task) as Record<string, unknown>;
+        const parsed = JSON.parse(contentText(input.task)) as Record<string, unknown>;
         writerInputs.push(parsed);
         return textOnly(`draft-${writerInputs.length}`);
       }),

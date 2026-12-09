@@ -32,6 +32,7 @@ import type {
   ThreadOptions,
 } from "../../agent/types.ts";
 import { AGENT_RUN_METADATA } from "../../agent/local-agent.ts";
+import { contentText } from "../../content-text.ts";
 
 const SCOPE = {
   namespaceId: "acme",
@@ -375,7 +376,7 @@ describe("dispatchAgentSchedule", () => {
       withScope: () => agent,
       invoke: async (input: AgentInput, opts?: AgentInvokeOpts) => {
         captures.push({
-          task: input.task,
+          task: contentText(input.task),
           source: input.source,
           securityContext: opts?.securityContext,
           runMetadata: opts?.runMetadata,
@@ -388,7 +389,7 @@ describe("dispatchAgentSchedule", () => {
         isNew: false,
         send: async (input: AgentInput, opts?: AgentInvokeOpts) => {
           captures.push({
-            task: input.task,
+            task: contentText(input.task),
             thread: id,
             source: input.source,
             securityContext: threadOpts?.securityContext,

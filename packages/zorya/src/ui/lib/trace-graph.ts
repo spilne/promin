@@ -20,6 +20,7 @@
 // on the peer's internals). `depth` marks the nesting tier.
 // ---------------------------------------------------------------------------
 
+import { describeContent } from "@promin/agent/browser";
 import type { AgentTraceDto, TraceChildDto } from "../api/client.ts";
 
 export type TraceGraphNodeKind = "user" | "assistant" | "tool-call" | "system";
@@ -80,7 +81,7 @@ export function buildTraceGraph(trace: AgentTraceDto): TraceGraphModel {
             kind: "user",
             turnIndex: turn.turnIndex,
             seq: child.seq,
-            label: oneLine(child.content),
+            label: oneLine(describeContent(child.content)),
             failed: false,
             orphan: false,
             depth,

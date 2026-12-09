@@ -4,6 +4,7 @@ import { EMPTY_USAGE } from "../../budget/budget.ts";
 import { createDagWorkflow } from "../durable-executor.ts";
 import type { AgenticDagRecipe, DagRegistry } from "../types.ts";
 import { SCOPE, invokeAgent, makeResolver, runDag, stubAgent, textOnly } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 const single: AgenticDagRecipe = {
   id: "single-stats",
@@ -49,7 +50,7 @@ describe("createDagWorkflow — node stats and settlement", () => {
     const clock = FakeWallClock.create(1_000);
     const slow = invokeAgent(async (input) => {
       clock.advance(250);
-      return textOnly(input.task);
+      return textOnly(contentText(input.task));
     });
     const first = await runDag({
       dag: single,

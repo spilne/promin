@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import {
+  contentText,
+  imagePart,
   InMemoryMemoryStore,
+  textPart,
+  type Message,
   resolveLocalAgent,
   type AgentRunOutput,
   type FinishReason,
@@ -9,7 +13,8 @@ import {
 } from "@promin/agent";
 import { mockLLM } from "@promin/agent/testing";
 import { FakeWallClock, InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
-import { agentTarget } from "../agent-target.ts";
+import { agentTarget, defaultAgentInput } from "../agent-target.ts";
+import { stringifyValue } from "../../scorers/stringify.ts";
 import { fnTarget } from "../fn-target.ts";
 import { recipeTarget } from "../recipe-target.ts";
 import { toEvalOutput } from "../to-eval-output.ts";
@@ -154,7 +159,7 @@ describe("agentTarget", () => {
   });
 
   it("replays metadata.messages before the task", async () => {
-    let seen: ReadonlyArray<{ role: string; content?: string | null }> = [];
+    let seen: ReadonlyArray<Message> = [];
     const target = agentTarget({
       id: "bot",
       agent: () =>
@@ -184,7 +189,9 @@ describe("agentTarget", () => {
     });
     expect(result.error).toBeUndefined();
     expect(
-      seen.map((m) => m.content).filter((c) => c?.includes("USD") || c?.includes("euros")),
+      seen
+        .map((m) => (m.content === null ? "" : contentText(m.content)))
+        .filter((c) => c.includes("USD") || c.includes("euros")),
     ).toEqual(["10 USD", "and in euros?"]);
   });
 
@@ -197,6 +204,19 @@ describe("agentTarget", () => {
     });
     const result = await target.run({ id: "c", input: "x" });
     expect(result.error).toBe("no such agent");
+  });
+
+  it("passes a case input of content parts through as the task", () => {
+    const parts = [
+      textPart("What is this?"),
+      imagePart({ data: "iVBORw0KGgo=", mediaType: "image/png", alt: "logo" }),
+    ];
+    expect(defaultAgentInput({ id: "c", input: parts }).task).toEqual(parts);
+    expect(defaultAgentInput({ id: "c", input: [{ not: "a part" }] }).task).toBe(
+      '[{"not":"a part"}]',
+    );
+    // Judges see the parts as text with placeholders, never the bytes.
+    expect(stringifyValue(parts)).toBe("What is this?\n[image: logo]");
   });
 });
 

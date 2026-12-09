@@ -154,7 +154,8 @@ export async function buildRetrieverContext(params: {
   /** Time source of the per-binding timeout. Default `SystemWallClock`. */
   clock?: WallClock;
 }): Promise<RetrieverContext> {
-  if (!params.retrievers) return { text: undefined, failures: [] };
+  // A task with no text (only images or files) has nothing to search with.
+  if (!params.retrievers || params.query.trim() === "") return { text: undefined, failures: [] };
   const contextBindings = retrieverBindings(params.retrievers).filter((b) => b.mode !== "tool");
   if (contextBindings.length === 0) return { text: undefined, failures: [] };
   const clock = params.clock ?? SystemWallClock;

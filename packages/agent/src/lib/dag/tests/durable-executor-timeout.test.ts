@@ -9,6 +9,7 @@ import { InMemoryDagRegistry } from "../../versioned-registry/in-memory-registri
 import { createDagWorkflow } from "../durable-executor.ts";
 import type { AgenticDagRecipe, ForEach } from "../types.ts";
 import { SCOPE, localAgents, makeResolver, runDag, stubAgent, textOnly } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 async function waitUntil(condition: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 1_000 && !condition(); attempt++) {
@@ -170,7 +171,7 @@ describe("createDagWorkflow — per-attempt timeout", () => {
     const clock = FakeWallClock.create(0);
     let starts = 0;
     const worker = customAgent(async (input, opts) => {
-      const parsed = JSON.parse(input.task) as { item: number };
+      const parsed = JSON.parse(contentText(input.task)) as { item: number };
       starts++;
       if (parsed.item === 1) {
         await new Promise<void>((resolve) => {

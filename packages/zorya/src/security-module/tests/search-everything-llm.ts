@@ -1,4 +1,4 @@
-import type { LLMChatParams, LLMProvider } from "@promin/agent";
+import { contentText, type LLMChatParams, type LLMProvider } from "@promin/agent";
 
 /**
  * Deterministic test LLM which searches every knowledge tool it is offered,
@@ -39,7 +39,7 @@ export function searchEverythingLlm(): LLMProvider {
 function lastUserText(params: LLMChatParams): string {
   for (let index = params.messages.length - 1; index >= 0; index -= 1) {
     const message = params.messages[index]!;
-    if (message.role === "user") return message.content;
+    if (message.role === "user") return contentText(message.content);
   }
   return "";
 }

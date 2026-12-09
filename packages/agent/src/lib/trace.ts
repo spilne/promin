@@ -17,6 +17,7 @@
 
 import type { BudgetOverrun, BudgetUsage, TurnBudget } from "./budget/budget.ts";
 import type { Message, ToolCall } from "./message.ts";
+import type { MessageContent } from "./content-part.ts";
 
 export type TraceNode =
   | TraceTurnNode
@@ -162,7 +163,8 @@ export function turnTraceOf(
 export interface TraceUserNode {
   readonly kind: "user";
   readonly seq: number;
-  readonly content: string;
+  /** The user message's content: a string, or text / image / file parts. */
+  readonly content: MessageContent;
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 

@@ -12,6 +12,7 @@
 import { beforeEach, describe, it, expect } from "bun:test";
 import { ThreadExistsError } from "../agent/errors.ts";
 import type { Message } from "../message.ts";
+import type { MessageContent } from "../content-part.ts";
 import { nextThreadCursor } from "./thread-cursor.ts";
 import {
   DEFAULT_THREAD_PAGE_SIZE,
@@ -1162,6 +1163,29 @@ export function memoryStoreTestSuite(factory: () => MemoryStore | Promise<Memory
         await s.appendMessages(key, [userMsg("a"), userMsg("b"), userMsg("c")]);
         const out = await s.getMessages(key);
         expect(out.map((m) => m.content)).toEqual(["a", "b", "c"]);
+      });
+
+      it("round-trips user messages with text, image and file parts", async () => {
+        const s = await make();
+        const key = { namespaceId: NS, threadId: T_DEFAULT };
+        await s.createThread(key);
+        const content: MessageContent = [
+          { type: "text", text: "What is on this receipt?" },
+          {
+            type: "image",
+            source: { type: "base64", mediaType: "image/png", data: "iVBORw0KGgo=" },
+            alt: "receipt",
+          },
+          { type: "image", source: { type: "url", url: "https://example.com/a.jpg" } },
+          {
+            type: "file",
+            source: { type: "url", url: "https://example.com/t.pdf", mediaType: "application/pdf" },
+            filename: "t.pdf",
+          },
+        ];
+        await s.appendMessages(key, [{ role: "user", content }, userMsg("plain")]);
+        const out = await s.getMessages(key);
+        expect(out.map((m) => m.content)).toEqual([content, "plain"]);
       });
 
       it("getMessages respects fromSeq + toSeq + limit + order", async () => {

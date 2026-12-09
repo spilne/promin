@@ -52,7 +52,9 @@ import {
   ApprovalNotReadyError,
   RemoteThreadSuspendedError,
   TurnKeyConflictError,
+  contentKey,
   type AgentRunOutput,
+  type MessageContent,
 } from "@promin/agent";
 import {
   SystemWallClock,
@@ -358,8 +360,9 @@ export class TurnFrameLog {
 
 const encoder = new TextEncoder();
 
-function digestOf(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
+/** Digest of a task (a string, or its parts in canonical form). */
+function digestOf(task: MessageContent): string {
+  return createHash("sha256").update(contentKey(task)).digest("hex");
 }
 
 const TURN_TASK_DIGEST_FIELD = "taskDigest";
@@ -388,7 +391,7 @@ export class TurnStream {
     readonly maxBufferBytes: number;
     readonly cancel: () => Promise<void>;
     /** The turn's task, compared (by digest) when a retry attaches. */
-    readonly task?: string;
+    readonly task?: MessageContent;
   }) {
     this.id = params.id;
     this.owner = params.owner;
@@ -403,7 +406,7 @@ export class TurnStream {
   }
 
   /** Whether `task` is the task this turn was started with (true when none was recorded). */
-  isTask(task: string): boolean {
+  isTask(task: MessageContent): boolean {
     return this.taskDigest === undefined || this.taskDigest === digestOf(task);
   }
 
@@ -662,7 +665,7 @@ export function serveDurableTurnStream(params: {
 export async function durableTurnMatchesTask(params: {
   readonly storage: TurnFrameStore;
   readonly runId: string;
-  readonly task: string;
+  readonly task: MessageContent;
 }): Promise<boolean> {
   let since: number | undefined;
   for (;;) {
@@ -768,7 +771,7 @@ export class TurnStreamHub {
     /** Open the stream with a `thread` frame carrying `meta`. */
     readonly announce: boolean;
     /** The turn's task, so a retry that attaches can be checked against it. */
-    readonly task?: string;
+    readonly task?: MessageContent;
     /**
      * The workflow run behind the turn. While the turn runs, a cancel of
      * that run recorded in storage (by another instance) cancels it here.

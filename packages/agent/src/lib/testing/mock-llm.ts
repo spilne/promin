@@ -17,6 +17,7 @@
 // ---------------------------------------------------------------------------
 
 import type { LLMChatParams, LLMProvider, LLMResponse, LLMStreamChunk } from "../llm-provider.ts";
+import { contentText } from "../content-text.ts";
 
 /**
  * Replay a scripted list of `LLMResponse`s. Each `chat()` call consumes
@@ -112,7 +113,7 @@ export function streamingMockLLM(
 function lastUserText(params: LLMChatParams): string {
   for (let i = params.messages.length - 1; i >= 0; i--) {
     const m = params.messages[i]!;
-    if (m.role === "user" && typeof m.content === "string") return m.content;
+    if (m.role === "user") return contentText(m.content);
   }
   return "(no user message)";
 }

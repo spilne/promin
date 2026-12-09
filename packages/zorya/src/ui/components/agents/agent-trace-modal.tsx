@@ -29,6 +29,8 @@ import {
 import { useFetch } from "../../hooks/use-fetch.ts";
 import { buildTraceGraph, type TraceGraphNode } from "../../lib/trace-graph.ts";
 import { TraceGraph } from "./trace-graph.tsx";
+import { MessageContentView } from "./message-content.tsx";
+import { describeContent } from "@promin/agent/browser";
 
 interface Props {
   agentId: string;
@@ -449,7 +451,9 @@ function ChildView({
     return (
       <div class="border-l-2 border-info pl-2">
         <div class="text-[10px] uppercase tracking-wider text-info/70 mb-0.5">User</div>
-        <pre class="whitespace-pre-wrap break-words">{child.content}</pre>
+        <pre class="whitespace-pre-wrap break-words">
+          <MessageContentView content={child.content} />
+        </pre>
       </div>
     );
   }
@@ -583,9 +587,8 @@ function TraceNodeDetail({ node, onClose }: { node: TraceGraphNode; onClose: () 
         </button>
       </div>
 
-      {(d.kind === "user" || d.kind === "system") && (
-        <DetailField label="content" value={d.content} />
-      )}
+      {d.kind === "user" && <DetailField label="content" value={describeContent(d.content)} />}
+      {d.kind === "system" && <DetailField label="content" value={d.content} />}
 
       {d.kind === "assistant" && (
         <>

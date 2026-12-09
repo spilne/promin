@@ -2,7 +2,8 @@
 // traceDataset — source eval cases from production threads in a MemoryStore.
 //
 // Each active thread becomes one case: `input` is the thread's first user
-// message, `id` is the thread id. Cases have no `expected` — production
+// message's content (a string, or its text / image / file parts), `id` is
+// the thread id. Cases have no `expected` — production
 // traffic has no ground truth — so pair this dataset with reference-free
 // scorers (llmJudge without a reference, toolTrajectory, budget).
 //
@@ -12,7 +13,12 @@
 // find its first user message.
 // ---------------------------------------------------------------------------
 
-import { nextThreadCursor, type MemoryStore, type ThreadKey } from "@promin/agent";
+import {
+  nextThreadCursor,
+  type MemoryStore,
+  type MessageContent,
+  type ThreadKey,
+} from "@promin/agent";
 import type { EvalCase, EvalDataset } from "../types.ts";
 
 /** Threads per `listThreads` page. */
@@ -89,7 +95,7 @@ export function traceDataset(config: TraceDatasetConfig): EvalDataset {
 async function firstUserMessage(params: {
   readonly memory: MemoryStore;
   readonly key: ThreadKey;
-}): Promise<string | undefined> {
+}): Promise<MessageContent | undefined> {
   let fromSeq: number | undefined;
   for (;;) {
     const head = await params.memory.getMessages(params.key, {

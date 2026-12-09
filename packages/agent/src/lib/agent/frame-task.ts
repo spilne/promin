@@ -9,15 +9,18 @@
 // webhook ingress + peer-agent delegation all funnel through this.
 // ---------------------------------------------------------------------------
 
+import type { MessageContent } from "../content-part.ts";
+import { prependText } from "../content-text.ts";
 import type { AgentInput, AgentInputSource } from "./types.ts";
 
 /**
- * Returns the framed task string for the model. Returns the bare task
- * unchanged when `input.source` is absent or `kind: "user"`.
+ * Returns the framed task for the model. Returns the bare task unchanged
+ * when `input.source` is absent or `kind: "user"`. A task given as
+ * parts gets the header as a leading text part.
  */
-export function frameTask(input: AgentInput): string {
+export function frameTask(input: AgentInput): MessageContent {
   if (!input.source || input.source.kind === "user") return input.task;
-  return `${headerFor(input.source)} ${input.task}`;
+  return prependText({ content: input.task, prefix: headerFor(input.source) });
 }
 
 function headerFor(source: Exclude<AgentInputSource, { kind: "user" }>): string {

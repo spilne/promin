@@ -8,7 +8,12 @@ export type LogUsage = {
 };
 
 type SessionEventBody =
-  | { type: "turn.start"; turn: number; task: string }
+  | {
+      type: "turn.start";
+      turn: number;
+      /** The task's text, with a placeholder for each image or file part (`describeContent`). */
+      task: string;
+    }
   | { type: "turn.end"; turn: number; answer: string; durationMs: number; tokens: LogUsage }
   | { type: "turn.aborted"; turn: number; reason: "signal" }
   | {

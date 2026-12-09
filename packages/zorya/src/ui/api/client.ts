@@ -14,7 +14,7 @@ import type {
   TriggerRunRequest,
   TriggerRunResponse,
 } from "../../server/api-types.ts";
-import type { DagNodeStats } from "@promin/agent";
+import type { DagNodeStats, MessageContent } from "@promin/agent";
 import type {
   ScheduleCreateRequest,
   ScheduleEmitResponse,
@@ -1589,7 +1589,7 @@ export const api = {
   sendAgentThreadMessage(
     id: string,
     threadId: string,
-    body: { task: string; namespaceId: string; resourceId?: string },
+    body: { task: MessageContent; namespaceId: string; resourceId?: string },
   ): Promise<ThreadInvokeResponse> {
     return req<ThreadInvokeResponse>(
       `/api/agents/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}`,
@@ -1613,7 +1613,7 @@ export const api = {
   streamAgentThread(
     id: string,
     threadId: string,
-    body: { task: string; namespaceId: string; resourceId?: string },
+    body: { task: MessageContent; namespaceId: string; resourceId?: string },
     handlers: AgentStreamHandlers,
   ): { abort: () => void; done: Promise<void> } {
     const url = `${BASE}/api/agents/${encodeURIComponent(id)}/threads/${encodeURIComponent(threadId)}/stream`;
@@ -1814,7 +1814,8 @@ export type TraceChildDto =
   | {
       kind: "user";
       seq: number;
-      content: string;
+      /** A string, or the message's text / image / file parts. */
+      content: MessageContent;
       metadata?: Record<string, unknown>;
     }
   | {

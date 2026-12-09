@@ -21,6 +21,7 @@ import { inProcessSchedulerClient } from "../scheduler-client.ts";
 import { dispatchAgentSchedule, isAgentSchedule } from "../dispatch-agent-schedule.ts";
 import type { AgentInput } from "../../agent/types.ts";
 import type { LLMResponse } from "../../llm-provider.ts";
+import { contentText } from "../../content-text.ts";
 
 function mockLLM(responses: LLMResponse[]) {
   let i = 0;
@@ -352,7 +353,7 @@ function makeCapturingAgent(
   const agent: any = {
     withScope: () => agent,
     invoke: async (input: AgentInput, opts?: { runId?: string }) => {
-      captures.push({ task: input.task, source: input.source, runId: opts?.runId });
+      captures.push({ task: contentText(input.task), source: input.source, runId: opts?.runId });
       return noopOutput;
     },
     thread: async (id: string) => ({
@@ -360,7 +361,7 @@ function makeCapturingAgent(
       isNew: false,
       send: async (input: AgentInput, opts?: { runId?: string }) => {
         captures.push({
-          task: input.task,
+          task: contentText(input.task),
           thread: id,
           source: input.source,
           runId: opts?.runId,

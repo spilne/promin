@@ -5,6 +5,8 @@
 // ---------------------------------------------------------------------------
 
 import type { WallClock } from "@promin/workflow";
+import { describeContent, estimateContentTokens } from "../content-text.ts";
+import type { Message } from "../message.ts";
 import { NothingToConsolidateError, type Consolidator } from "../memory/consolidator.ts";
 import { ConsolidatorRateLimitError } from "../memory/rate-limited-consolidator.ts";
 import {
@@ -332,8 +334,8 @@ export async function maybeAutoDistill(params: {
     let lastUserMessage: string | undefined;
     for (let i = newMessages.length - 1; i >= 0; i--) {
       const m = newMessages[i]!;
-      if (m.role === "user" && typeof m.content === "string") {
-        lastUserMessage = m.content.trim();
+      if (m.role === "user") {
+        lastUserMessage = describeContent(m.content).trim();
         break;
       }
     }
@@ -405,11 +407,10 @@ async function messagesAfter(params: {
 const SIGNAL_PAGE_SIZE = 200;
 
 /**
- * chars/4 token estimator — same heuristic resolveContext's default
- * uses. Good enough for trigger decisions; an over-estimate only
- * consolidates slightly early.
+ * chars/4 token estimator plus a flat estimate per image or file part —
+ * same heuristic resolveContext's default uses. Good enough for trigger
+ * decisions; an over-estimate only consolidates slightly early.
  */
-function estimateTokens(m: { content?: string | null }): number {
-  const len = typeof m.content === "string" ? m.content.length : 0;
-  return Math.ceil(len / 4);
+function estimateTokens(m: Message): number {
+  return estimateContentTokens(m.content);
 }

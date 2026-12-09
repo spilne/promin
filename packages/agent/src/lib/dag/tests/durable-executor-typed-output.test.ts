@@ -12,6 +12,7 @@ import {
   stubAgent,
   textOnly,
 } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 const outputSchema = {
   type: "object",
@@ -107,7 +108,7 @@ describe("createDagWorkflow — typed agent output", () => {
   it("an invoke agent is told the schema and its JSON answer is validated", async () => {
     let task = "";
     const agent = invokeAgent(async (input) => {
-      task = input.task;
+      task = contentText(input.task);
       return textOnly('```json\n{"questions":["a"]}\n```');
     });
     const { result } = await runDag({

@@ -51,6 +51,7 @@ import type {
 } from "../agent/types.ts";
 import type { EpisodicRecord } from "../memory/types.ts";
 import type { Message, ToolCall } from "../message.ts";
+import type { MessageContent } from "../content-part.ts";
 import type { PendingApproval } from "../approvals/pending-approval-store.ts";
 import type { CompactThreadOptions, DistillThreadOptions } from "../memory/consolidator.ts";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
@@ -286,7 +287,7 @@ export class RemoteAgent implements Agent {
 
   // --- one-shot ------------------------------------------------------------
 
-  async invoke(input: { task: string }, opts?: AgentInvokeOpts): Promise<AgentRunOutput> {
+  async invoke(input: { task: MessageContent }, opts?: AgentInvokeOpts): Promise<AgentRunOutput> {
     const res = await this.http.call({
       method: "POST",
       path: `/api/agents/${enc(this.cfg.remoteAgentId)}/invoke`,
@@ -300,7 +301,7 @@ export class RemoteAgent implements Agent {
     return buildStaticRunOutput(data);
   }
 
-  stream(input: { task: string }, opts?: AgentInvokeOpts): AgentRunOutput {
+  stream(input: { task: MessageContent }, opts?: AgentInvokeOpts): AgentRunOutput {
     return this.http.stream({
       path: `/api/agents/${enc(this.cfg.remoteAgentId)}/stream`,
       body: this.baseBody(input.task),
@@ -365,7 +366,7 @@ export class RemoteAgent implements Agent {
     });
   }
 
-  private baseBody(task: string): Record<string, unknown> {
+  private baseBody(task: MessageContent): Record<string, unknown> {
     const body: Record<string, unknown> = { task };
     if (this.cfg.namespaceId) body.namespaceId = this.cfg.namespaceId;
     if (this.cfg.resourceId) body.resourceId = this.cfg.resourceId;
@@ -395,7 +396,7 @@ class RemoteAgentThread implements AgentThread {
 
   // --- send / stream -------------------------------------------------------
 
-  async send(input: { task: string }, opts?: AgentInvokeOpts): Promise<AgentRunOutput> {
+  async send(input: { task: MessageContent }, opts?: AgentInvokeOpts): Promise<AgentRunOutput> {
     const res = await this.http.call({
       method: "POST",
       path: this.threadPath(),
@@ -420,7 +421,7 @@ class RemoteAgentThread implements AgentThread {
    * id the server named), then closes. `cancel()` rejects when the server
    * refuses the cancel; a turn that already ended (404) is not an error.
    */
-  stream(input: { task: string }, opts?: AgentInvokeOpts): AgentRunOutput {
+  stream(input: { task: MessageContent }, opts?: AgentInvokeOpts): AgentRunOutput {
     return this.http.stream({
       path: `${this.threadPath()}/stream`,
       body: this.scoped({ task: input.task }),

@@ -4,7 +4,17 @@
 // Agent, thread ownership checks, turn leases and the common error answers.
 // ---------------------------------------------------------------------------
 
-import type { Agent, AgentThread, RegisteredAgent, TurnFence } from "@promin/agent";
+import {
+  ContentPartSchema,
+  contentText,
+  hasMediaParts,
+  inlineMediaBytes,
+  type Agent,
+  type AgentThread,
+  type MessageContent,
+  type RegisteredAgent,
+  type TurnFence,
+} from "@promin/agent";
 import {
   composeAgentInstanceId,
   THREAD_AGENT_METADATA_KEY,
@@ -78,7 +88,7 @@ export interface InvokeRequest {
 }
 
 export interface ParsedInvoke extends ScopeFields {
-  readonly task: string;
+  readonly task: MessageContent;
 }
 
 export interface ScopeFields {
@@ -126,11 +136,48 @@ export function parseScopeFields(body: {
   };
 }
 
-/** Longest accepted invoke / send `task`, in characters. */
+/** Longest accepted invoke / send `task` text, in characters. */
 export const MAX_AGENT_TASK_CHARS = 100_000;
 
-/** An invoke / send `task`: non-empty, at most `MAX_AGENT_TASK_CHARS`. */
-export const AgentTaskSchema = z.string().min(1).max(MAX_AGENT_TASK_CHARS);
+/** Most content parts an invoke / send `task` may have. */
+export const MAX_AGENT_TASK_PARTS = 16;
+
+/**
+ * Most inline image / file bytes (decoded) one invoke / send `task` may
+ * carry: 10 MiB. The request body cap of the turn routes
+ * (`ListenOptions.maxAgentTaskBodySize`) leaves room for their base64.
+ */
+export const MAX_AGENT_TASK_MEDIA_BYTES = 10 * 1_048_576;
+
+const TaskPartsSchema = z
+  .array(ContentPartSchema)
+  .min(1)
+  .max(MAX_AGENT_TASK_PARTS)
+  .readonly()
+  .refine((parts) => hasMediaParts(parts) || contentText(parts).trim() !== "", {
+    message: "task parts carry no text, image or file",
+  });
+
+/**
+ * An invoke / send `task`: a non-empty string of at most
+ * `MAX_AGENT_TASK_CHARS`, or 1–`MAX_AGENT_TASK_PARTS` text / image / file
+ * parts (`ContentPartSchema`). Size limits are checked by `parseInvokeBody`.
+ */
+export const AgentTaskSchema = z.union([
+  z.string().min(1).max(MAX_AGENT_TASK_CHARS),
+  TaskPartsSchema,
+]);
+
+/** Why a valid task is over the size limits, or `undefined` when it is within them. */
+function taskSizeExcess(task: MessageContent): string | undefined {
+  if (contentText(task).length > MAX_AGENT_TASK_CHARS) {
+    return `task text exceeds ${MAX_AGENT_TASK_CHARS} characters.`;
+  }
+  if (inlineMediaBytes(task) > MAX_AGENT_TASK_MEDIA_BYTES) {
+    return `task images and files exceed ${MAX_AGENT_TASK_MEDIA_BYTES} bytes.`;
+  }
+  return undefined;
+}
 
 /** A rejected request: the status and error code to answer with. */
 export interface RequestRefusal {
@@ -176,8 +223,10 @@ export function refusalResponse(refusal: RequestRefusal): Response {
 }
 
 /**
- * Parse an invoke / send body. A missing task answers 400 `missing_task`,
- * one longer than `MAX_AGENT_TASK_CHARS` 413 `task_too_large`.
+ * Parse an invoke / send body. A missing or empty task answers 400
+ * `missing_task`, malformed parts 400 `invalid_task`, and a task over
+ * `MAX_AGENT_TASK_CHARS` of text or `MAX_AGENT_TASK_MEDIA_BYTES` of inline
+ * media 413 `task_too_large`.
  */
 export function parseInvokeBody(params: {
   readonly req: Request;
@@ -185,16 +234,21 @@ export function parseInvokeBody(params: {
 }): ParsedInvoke | RequestRefusal {
   const { req, body } = params;
   if (!body) return { error: "missing_body", status: 400 };
+  if (typeof body.task === "string" && body.task.length > MAX_AGENT_TASK_CHARS) {
+    return {
+      error: "task_too_large",
+      status: 413,
+      message: `task exceeds ${MAX_AGENT_TASK_CHARS} characters.`,
+    };
+  }
   const task = AgentTaskSchema.safeParse(body.task);
   if (!task.success) {
-    return typeof body.task === "string" && body.task.length > MAX_AGENT_TASK_CHARS
-      ? {
-          error: "task_too_large",
-          status: 413,
-          message: `task exceeds ${MAX_AGENT_TASK_CHARS} characters.`,
-        }
+    return Array.isArray(body.task) && body.task.length > 0
+      ? { error: "invalid_task", status: 400, message: z.prettifyError(task.error) }
       : { error: "missing_task", status: 400 };
   }
+  const excess = taskSizeExcess(task.data);
+  if (excess !== undefined) return { error: "task_too_large", status: 413, message: excess };
   const scope = deriveScope({ principal: requestPrincipal(req), requested: body });
   if ("error" in scope) return scope;
   return { task: task.data, ...scope };

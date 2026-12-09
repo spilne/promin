@@ -13,6 +13,7 @@ import {
   taskOf,
   textOnly,
 } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 const verdictSchema = {
   type: "object",
@@ -79,7 +80,7 @@ describe("createDagWorkflow — repeat", () => {
     const inputs: Array<Record<string, unknown>> = [];
     const verdicts = ["revise-0", "revise-1", "pass"];
     const reviewer = invokeAgent(async (input) => {
-      inputs.push(repeatInput(input.task));
+      inputs.push(repeatInput(contentText(input.task)));
       return textOnly(JSON.stringify({ verdict: verdicts[inputs.length - 1] }));
     });
     await runDag({

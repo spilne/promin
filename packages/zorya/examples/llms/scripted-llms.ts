@@ -3,13 +3,19 @@
 // with them, so CI scores the agents' real tool, retrieval and memory
 // paths without a network.
 
-import type { LLMChatParams, LLMProvider, LLMResponse, Message } from "@promin/agent";
+import {
+  contentText,
+  type LLMChatParams,
+  type LLMProvider,
+  type LLMResponse,
+  type Message,
+} from "@promin/agent";
 
 /** The text of the most recent user message. */
 export function lastUserText(params: { readonly messages: ReadonlyArray<Message> }): string {
   for (let i = params.messages.length - 1; i >= 0; i--) {
     const m = params.messages[i]!;
-    if (m.role === "user" && typeof m.content === "string") return m.content;
+    if (m.role === "user") return contentText(m.content);
   }
   return "";
 }

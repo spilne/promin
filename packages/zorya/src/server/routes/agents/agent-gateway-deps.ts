@@ -84,6 +84,7 @@ import type {
   PendingApprovalStore,
   BudgetUsage,
   Message,
+  MessageContent,
   RegisteredAgent,
   RoleRegistry,
   SecretsStorage,
@@ -382,14 +383,15 @@ export interface AgentGatewayDeps {
  */
 export type AgentInvokeBody =
   | {
-      readonly task: string;
+      /** A string, or text / image / file parts (`ContentPart`). */
+      readonly task: MessageContent;
       readonly namespaceId: string;
       readonly resourceId: string;
       readonly ownerId?: never;
       readonly metadata?: Record<string, unknown>;
     }
   | {
-      readonly task: string;
+      readonly task: MessageContent;
       readonly namespaceId: string;
       readonly resourceId?: never;
       readonly ownerId: string;

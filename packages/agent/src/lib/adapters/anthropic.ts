@@ -8,6 +8,12 @@ import type {
   RateLimitHint,
 } from "../llm-provider.ts";
 import type { Message, ToolCall, ThinkingBlock } from "../message.ts";
+import type { MediaPart, MessageContent } from "../content-part.ts";
+import {
+  assertMediaSupported,
+  COMMON_IMAGE_MEDIA_TYPES,
+  type ContentSupport,
+} from "./content-support.ts";
 import {
   LLMHttpError,
   LLMStreamInterruptedError,
@@ -30,7 +36,15 @@ interface AnthropicContentBlock {
   content?: string;
   is_error?: boolean;
   cache_control?: { type: "ephemeral" };
+  /** `image` / `document` blocks. */
+  source?: AnthropicMediaSource;
+  /** `document` blocks: the file name. */
+  title?: string;
 }
+
+type AnthropicMediaSource =
+  | { type: "base64"; media_type: string; data: string }
+  | { type: "url"; url: string };
 
 interface AnthropicResponse {
   content: AnthropicContentBlock[];
@@ -109,6 +123,15 @@ const PROVIDER = "anthropic";
 const DEFAULT_MAX_TOKENS = 4096;
 
 /**
+ * Parts the Messages API takes: images (base64 or URL) as `image` blocks,
+ * PDFs (base64 or URL) as `document` blocks.
+ */
+const ANTHROPIC_CONTENT_SUPPORT: ContentSupport = {
+  image: { base64: true, url: true, mediaTypes: COMMON_IMAGE_MEDIA_TYPES },
+  file: { base64: true, url: true, mediaTypes: ["application/pdf"] },
+};
+
+/**
  * Status Anthropic sends for each error type — streamed `error` events
  * carry only the type, so map it back for classification.
  */
@@ -131,6 +154,9 @@ const ERROR_TYPE_STATUS: Record<string, number> = {
  * the last system block and the last tool definition are marked `cache_control: ephemeral`
  * so the combined system + tools prefix is cached across turns.
  * Extended thinking is enabled when `params.thinkingBudgetTokens` is set.
+ * User image parts become `image` blocks and PDF file parts `document`
+ * blocks, inline or by URL; any other part throws `UnsupportedContentError`
+ * before the request is made.
  *
  * Failures throw `LLMHttpError` (HTTP errors and streamed `error` events),
  * `LLMTimeoutError` (after `timeoutMs`) or `LLMStreamInterruptedError`
@@ -509,7 +535,7 @@ function toAnthropicMessages(messages: Message[]): AnthropicMessage[] {
     if (msg.role === "system") continue;
 
     if (msg.role === "user") {
-      result.push({ role: "user", content: msg.content });
+      result.push({ role: "user", content: toAnthropicUserContent(msg.content) });
       continue;
     }
 
@@ -540,8 +566,14 @@ function toAnthropicMessages(messages: Message[]): AnthropicMessage[] {
         ...(msg.isError === true && { is_error: true }),
       };
 
-      if (last?.role === "user" && Array.isArray(last.content)) {
-        (last.content as AnthropicContentBlock[]).push(toolResult);
+      // Results of one assistant turn share a user message; a user
+      // message with its own content parts is never merged into.
+      if (
+        last?.role === "user" &&
+        Array.isArray(last.content) &&
+        last.content.every((b) => b.type === "tool_result")
+      ) {
+        last.content.push(toolResult);
       } else {
         result.push({ role: "user", content: [toolResult] });
       }
@@ -549,6 +581,27 @@ function toAnthropicMessages(messages: Message[]): AnthropicMessage[] {
   }
 
   return result;
+}
+
+/** A user message's content as Anthropic content: the string itself, or one block per part. */
+function toAnthropicUserContent(content: MessageContent): string | AnthropicContentBlock[] {
+  if (typeof content === "string") return content;
+  return content.map((part): AnthropicContentBlock => {
+    if (part.type === "text") return { type: "text", text: part.text };
+    assertMediaSupported({ provider: PROVIDER, support: ANTHROPIC_CONTENT_SUPPORT, part });
+    if (part.type === "image") return { type: "image", source: toAnthropicSource(part) };
+    return {
+      type: "document",
+      source: toAnthropicSource(part),
+      ...(part.filename !== undefined && { title: part.filename }),
+    };
+  });
+}
+
+function toAnthropicSource(part: MediaPart): AnthropicMediaSource {
+  const { source } = part;
+  if (source.type === "url") return { type: "url", url: source.url };
+  return { type: "base64", media_type: source.mediaType, data: source.data };
 }
 
 function parseAnthropicResponse(data: AnthropicResponse): LLMResponse {

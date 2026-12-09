@@ -10,6 +10,7 @@ import {
   stubAgent,
   textOnly,
 } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 function router(params: { joinAny: boolean }): AgenticDagRecipe {
   return {
@@ -79,7 +80,7 @@ describe("createDagWorkflow — routing and transforms", () => {
     const seen: Record<string, string> = {};
     const record = (id: string) =>
       invokeAgent(async (input) => {
-        seen[id] = input.task;
+        seen[id] = contentText(input.task);
         return textOnly(id);
       });
     const { result } = await runDag({

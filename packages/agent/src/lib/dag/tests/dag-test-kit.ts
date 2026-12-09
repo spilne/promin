@@ -20,6 +20,7 @@ import {
 } from "../durable-executor.ts";
 import { createRegistryAgentResolver } from "../registry-agent-resolver.ts";
 import type { AgentResolver, AgenticDagRecipe, DagRunScope } from "../types.ts";
+import { contentText } from "../../content-text.ts";
 
 export const SCOPE: DagRunScope = { namespaceId: "acme", resourceId: "r-1" };
 
@@ -43,8 +44,8 @@ export function textOnly(text: string): AgentRunOutput<unknown> {
 
 export function stubAgent(transform: (task: string) => string = (task) => task): Agent {
   const agent: Agent = {
-    invoke: async (input: AgentInput) => textOnly(transform(input.task)),
-    stream: (input: AgentInput) => textOnly(transform(input.task)),
+    invoke: async (input: AgentInput) => textOnly(transform(contentText(input.task))),
+    stream: (input: AgentInput) => textOnly(transform(contentText(input.task))),
     thread: async () => {
       throw new Error("stub: thread");
     },

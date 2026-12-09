@@ -8,6 +8,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 
 - [Core concepts](#core-concepts)
 - [LocalAgent — conversations](#localagent--conversations)
+  - [Images and files](#images-and-files)
 - [agentAction — the durable turn engine](#agentaction--the-durable-turn-engine)
   - [Engine contract](#engine-contract)
   - [Budgets](#budgets)
@@ -92,6 +93,27 @@ const answer = await (await thread.send({ task: "Summarise that." })).text;
 | `delete()`                               | Delete the thread, its messages and its approvals.                       |
 
 `agent.compactThread(id)` / `agent.distillThread(id)` roll a thread into episodes (`autoCompact` / `autoDistill` run them after turns). See `packages/agent/src/examples/console-chat.ts` for a REPL built on a thread.
+
+### Images and files
+
+A task is a string or a list of content parts: `textPart(text)`, `imagePart(...)` and `filePart(...)` (e.g. a PDF). An image or file gives its bytes inline (`data` base64 + `mediaType`) or by `url`. Plain text stays a plain string end to end; only messages that carry media become parts.
+
+```ts
+import { filePart, imagePart, textPart } from "@promin/agent";
+
+const run = await thread.send({
+  task: [
+    textPart("What does this receipt total, and does it match the contract?"),
+    imagePart({ data: receiptPngBase64, mediaType: "image/png", alt: "receipt" }),
+    filePart({ url: "https://example.com/contract.pdf", mediaType: "application/pdf" }),
+  ],
+});
+```
+
+- `UserMessage.content` is `MessageContent` (`string | readonly ContentPart[]`, validated by `MessageContentSchema`). `contentText(content)` reads the text; `describeContent(content)` renders text with a placeholder per part (`[image: receipt]`), which is what compaction, distillation, the `turn.start` event and retrieval queries see. Assistant output and tool results stay text.
+- Adapters send parts natively: Anthropic `image` / `document` blocks (base64 or URL; PDFs), OpenAI `image_url` and `file` parts (images inline or by URL, PDFs inline), Gemini inline images, llama.cpp images inline or by URL (a server with `--mmproj`), Ollama inline images in `images`. A part the provider can't take — a file to Ollama, a URL where only bytes are accepted, an unsupported media type — fails the call before the request with `UnsupportedContentError` (`provider`, `partType`, `sourceType`, `mediaType`), which `classifyLLMError` reports as `permanent`: never dropped, never retried. `openai`, `ollama` and `llamacpp` take `contentSupport` to declare what a compatible server or text-only model accepts (`{}` refuses every part).
+- Token estimates count text by characters and each image / file as a flat `IMAGE_TOKEN_ESTIMATE` (1 600) / `FILE_TOKEN_ESTIMATE` (4 000), never the base64; budgets, compaction and context trimming use them.
+- Size: inline bytes are stored wherever the message is — the thread's message row (every store keeps messages as JSON), the turn's workflow input, and the input of each later turn whose loaded history still holds the message. The engine's journal entries (think, tool and compaction results) don't repeat them. Prefer `url` sources for large or reused media.
 
 ### Side effects in hooks
 
@@ -775,7 +797,7 @@ const local = ollama({ model: "llama3", baseURL: "http://localhost:11434" });
 const cpp = llamacpp({ baseURL: "http://localhost:8080" });
 ```
 
-Every HTTP adapter accepts `timeoutMs` (default 10 minutes, covering the whole request including the stream), `clock` and `fetch`; the request also aborts on `LLMChatParams.signal`. Failures are typed: `LLMHttpError` (`status`, `retryAfterMs`, `provider`, `body` excerpt) for HTTP errors and errors streamed after a 200, `LLMTimeoutError`, and `LLMStreamInterruptedError` when a stream ends early. Tool arguments the model sent as malformed or truncated JSON arrive as `ToolCall.inputError`; the agent returns it to the model as the tool result instead of running the tool.
+Image and file parts map to each provider's native format; see [Images and files](#images-and-files). Every HTTP adapter accepts `timeoutMs` (default 10 minutes, covering the whole request including the stream), `clock` and `fetch`; the request also aborts on `LLMChatParams.signal`. Failures are typed: `LLMHttpError` (`status`, `retryAfterMs`, `provider`, `body` excerpt) for HTTP errors and errors streamed after a 200, `LLMTimeoutError`, and `LLMStreamInterruptedError` when a stream ends early. Tool arguments the model sent as malformed or truncated JSON arrive as `ToolCall.inputError`; the agent returns it to the model as the tool result instead of running the tool.
 
 ### routerLLM
 

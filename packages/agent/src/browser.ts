@@ -25,3 +25,23 @@ export type { AgentKnowledgeMode, AgentKnowledgeRecipe } from "./lib/registry/ty
 export { MCP_RECIPE_SERVER_NAME } from "./lib/mcp/types.ts";
 export type { McpHttpServerRecipe, McpServerRecipe, McpServerRefRecipe } from "./lib/mcp/types.ts";
 export type { BudgetDimension, BudgetUsage, TurnBudget } from "./lib/budget/budget.ts";
+export {
+  contentText,
+  describeContent,
+  filePart,
+  hasMediaParts,
+  imagePart,
+  inlineMediaBytes,
+  mediaParts,
+  mediaPlaceholder,
+  textPart,
+} from "./lib/content-text.ts";
+export type {
+  ContentPart,
+  FilePart,
+  ImagePart,
+  MediaPart,
+  MediaSource,
+  MessageContent,
+  TextPart,
+} from "./lib/content-part.ts";

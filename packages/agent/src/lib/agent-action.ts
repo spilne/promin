@@ -76,6 +76,8 @@ import {
 } from "./agent-shared.ts";
 import type { LLMProvider, LLMToolChoice, LLMToolDefinition } from "./llm-provider.ts";
 import type { Message, AssistantMessage, ToolResultMessage, ToolCall } from "./message.ts";
+import type { MessageContent } from "./content-part.ts";
+import { describeContent } from "./content-text.ts";
 import { recordApproval, recordChat, recordTool } from "./metrics/instrument.ts";
 import type { AgentMetrics, ModelCostRates, ModelCostRegistry } from "./metrics/types.ts";
 import {
@@ -125,7 +127,8 @@ import { compileOutputSchema } from "./dag/output-schema.ts";
 export const AGENT_TURN_WORKFLOW_TYPE = "agent-turn";
 
 export interface AgentInput {
-  task: string;
+  /** The user's message: a string, or text / image / file parts (`content-part.ts`). */
+  task: MessageContent;
   messages?: Message[];
   /** JSON Schema used for this turn's structured response, replacing the configured schema. */
   outputJsonSchema?: Record<string, unknown>;
@@ -242,7 +245,7 @@ export interface AgentTurnHooks {
    * except after a crash inside it, when it runs again (make it idempotent).
    */
   beforeTurn?: (params: {
-    task: string;
+    task: MessageContent;
     messages: Message[];
     workflowId: string;
   }) => Promise<Message[] | void>;
@@ -252,7 +255,7 @@ export interface AgentTurnHooks {
    * it runs again (make it idempotent). A throw fails the turn.
    */
   afterTurn?: (params: {
-    task: string;
+    task: MessageContent;
     answer: string;
     /** `AgentResult.messages`: compacted, with `compaction`. */
     messages: Message[];
@@ -669,7 +672,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         async () => {
           const ceiling = input.budget === undefined ? undefined : parseTurnBudget(input.budget);
           const effective = tightenBudget(configBudget, ceiling);
-          emit({ type: "turn.start", turn: 0, task: input.task });
+          emit({ type: "turn.start", turn: 0, task: describeContent(input.task) });
           lifecycle({ workflowId, event: "message", from: "idle", to: "thinking" });
           return {
             startedAt: clock.currentTimeMs(),

@@ -110,6 +110,30 @@ describe("request body limits", () => {
     } as RequestInit);
     expect(res.status).toBe(201);
   });
+
+  it("gives agent turn routes their own, larger cap for attachments", async () => {
+    const { base } = start({
+      listen: { maxRequestBodySize: 1_000, maxAgentTaskBodySize: 4_000 },
+    });
+    const post = (path: string, size: number) =>
+      fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ task: "x".repeat(size) }),
+      });
+    // Past the general cap but within the turn cap: the route answers
+    // (no agents are mounted here), not the body limit.
+    for (const path of [
+      "/api/agents/a/invoke",
+      "/api/agents/a/stream",
+      "/api/agents/a/threads/t",
+      "/api/agents/a/threads/t/stream",
+    ]) {
+      expect((await post(path, 2_000)).status).not.toBe(413);
+    }
+    expect((await post("/api/agents/a/threads/t/stream", 5_000)).status).toBe(413);
+    expect((await post("/api/agents/a/threads/t/compact", 2_000)).status).toBe(413);
+  });
 });
 
 describe("error responses", () => {

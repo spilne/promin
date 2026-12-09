@@ -7,6 +7,14 @@ import type {
   LLMToolChoice,
 } from "../llm-provider.ts";
 import type { Message, ToolCall } from "../message.ts";
+import type { MessageContent } from "../content-part.ts";
+import {
+  assertMediaSupported,
+  COMMON_IMAGE_MEDIA_TYPES,
+  dataUrl,
+  UnsupportedContentError,
+  type ContentSupport,
+} from "./content-support.ts";
 import {
   LLMHttpError,
   LLMStreamInterruptedError,
@@ -19,10 +27,15 @@ import {
 
 interface OpenAIMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content?: string | null;
+  content?: string | null | OpenAIContentPart[];
   tool_calls?: OpenAIToolCall[];
   tool_call_id?: string;
 }
+
+type OpenAIContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "file"; file: { filename: string; file_data: string } };
 
 interface OpenAIToolCall {
   id: string;
@@ -51,11 +64,31 @@ export interface OpenAIOptions extends LLMHttpOptions {
   defaultHeaders?: Record<string, string>;
   /** Provider name on errors and metrics. Default: `"openai"`. */
   providerName?: string;
+  /**
+   * Image and file parts the server accepts. Default:
+   * {@link OPENAI_CONTENT_SUPPORT} (OpenAI's own API). Set it for a
+   * compatible server with other limits; `{}` refuses every media part.
+   */
+  contentSupport?: ContentSupport;
 }
+
+/**
+ * What OpenAI Chat Completions accepts: images inline or by URL
+ * (`image_url` parts) and PDFs inline (`file` parts). File URLs are not
+ * accepted by the API.
+ */
+export const OPENAI_CONTENT_SUPPORT: ContentSupport = {
+  image: { base64: true, url: true, mediaTypes: COMMON_IMAGE_MEDIA_TYPES },
+  file: { base64: true, url: false, mediaTypes: ["application/pdf"] },
+};
 
 /**
  * Create an `LLMProvider` for the OpenAI Chat Completions API, or any
  * server compatible with it (`baseUrl`).
+ *
+ * User image parts become `image_url` parts (a `data:` URL for inline
+ * bytes) and file parts `file` parts; a part outside `contentSupport`
+ * throws `UnsupportedContentError` before the request is made.
  *
  * Failures throw `LLMHttpError` (HTTP errors and streamed error chunks),
  * `LLMTimeoutError` (after `timeoutMs`) or `LLMStreamInterruptedError`
@@ -67,12 +100,13 @@ export function openai(model: string, options: OpenAIOptions = {}): LLMProvider 
   const apiKey = options.apiKey ?? process.env["OPENAI_API_KEY"];
   const baseUrl = (options.baseUrl ?? "https://api.openai.com/v1").replace(/\/$/, "");
   const provider = options.providerName ?? "openai";
+  const contentSupport = options.contentSupport ?? OPENAI_CONTENT_SUPPORT;
   const http = resolveHttpOptions(options);
 
   function buildBody(params: LLMChatParams, stream?: boolean): Record<string, unknown> {
     return {
       model,
-      messages: toOpenAIMessages(params.messages),
+      messages: toOpenAIMessages({ messages: params.messages, provider, contentSupport }),
       ...(params.temperature !== undefined ? { temperature: params.temperature } : {}),
       ...(params.maxTokens !== undefined ? { max_tokens: params.maxTokens } : {}),
       ...(params.tools && params.tools.length > 0
@@ -291,13 +325,54 @@ async function* parseSSE(body: ReadableStream<Uint8Array>): AsyncIterable<Record
   }
 }
 
-function toOpenAIMessages(messages: Message[]): OpenAIMessage[] {
+/** A user message's content as OpenAI content: the string itself, or one part per part. */
+function toOpenAIUserContent(params: {
+  content: MessageContent;
+  provider: string;
+  contentSupport: ContentSupport;
+}): string | OpenAIContentPart[] {
+  const { content, provider, contentSupport } = params;
+  if (typeof content === "string") return content;
+  return content.map((part): OpenAIContentPart => {
+    if (part.type === "text") return { type: "text", text: part.text };
+    assertMediaSupported({ provider, support: contentSupport, part });
+    const { source } = part;
+    if (part.type === "image") {
+      return {
+        type: "image_url",
+        image_url: { url: source.type === "url" ? source.url : dataUrl(source) },
+      };
+    }
+    if (source.type === "url") {
+      // Chat Completions has no file-URL part, whatever `contentSupport` says.
+      throw new UnsupportedContentError({
+        provider,
+        part,
+        reason: "file URLs are not supported; pass the bytes inline (base64)",
+      });
+    }
+    return {
+      type: "file",
+      file: { filename: part.filename ?? "file", file_data: dataUrl(source) },
+    };
+  });
+}
+
+function toOpenAIMessages(params: {
+  messages: Message[];
+  provider: string;
+  contentSupport: ContentSupport;
+}): OpenAIMessage[] {
+  const { messages, provider, contentSupport } = params;
   const result: OpenAIMessage[] = [];
   for (const msg of messages) {
     if (msg.role === "system") {
       result.push({ role: "system", content: msg.content });
     } else if (msg.role === "user") {
-      result.push({ role: "user", content: msg.content });
+      result.push({
+        role: "user",
+        content: toOpenAIUserContent({ content: msg.content, provider, contentSupport }),
+      });
     } else if (msg.role === "tool") {
       result.push({ role: "tool", tool_call_id: msg.toolCallId, content: msg.content });
     } else {

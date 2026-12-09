@@ -1,4 +1,10 @@
-import { tool, type AgentTool, type Message, type ToolExecuteContext } from "@promin/agent";
+import {
+  describeContent,
+  tool,
+  type AgentTool,
+  type Message,
+  type ToolExecuteContext,
+} from "@promin/agent";
 import { z } from "zod";
 import {
   RetainedSubagentError,
@@ -37,8 +43,8 @@ function parentOf(ctx: ToolExecuteContext | undefined): RetainedParent {
 }
 
 function render(message: Message): { role: string; content: string } {
-  const raw =
-    typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+  // Images and files show as placeholders, never as their bytes.
+  const raw = message.role === "user" ? describeContent(message.content) : (message.content ?? "");
   const content =
     raw.length > MAX_READ_CHARS ? `${raw.slice(0, MAX_READ_CHARS)}... [truncated]` : raw;
   return { role: message.role, content };

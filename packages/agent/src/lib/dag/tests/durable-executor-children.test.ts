@@ -31,6 +31,7 @@ import { createRegistryAgentResolver } from "../registry-agent-resolver.ts";
 import type { AgentResolver, AgenticDagRecipe, DagRunScope } from "../types.ts";
 import { InMemoryDagRegistry } from "../../versioned-registry/in-memory-registries.ts";
 import { SCOPE, invokeAgent, taskOf, textOnly } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 /** DAGs run by reference: register `dag` and name it in the run input. */
 const dags = new InMemoryDagRegistry();
@@ -144,9 +145,9 @@ describe("createDagWorkflow — nodes as child runs", () => {
             sideStarted++;
             if (sideStarted === 2) bothStarted.resolve();
             await bothStarted.promise;
-            return textOnly(`side(${input.task})`);
+            return textOnly(`side(${contentText(input.task)})`);
           })
-        : invokeAgent(async (input) => textOnly(input.task));
+        : invokeAgent(async (input) => textOnly(contentText(input.task)));
 
     const result = await runner.run({
       workflow: createDagWorkflow({ registry: dags, resolver }),
@@ -285,8 +286,8 @@ describe("createDagWorkflow — scheduling and abort", () => {
             return textOnly("slow done");
           })
         : invokeAgent(async (input) => {
-            if (input.task === "go!") cStarted.resolve();
-            return textOnly(`${input.task}!`);
+            if (contentText(input.task) === "go!") cStarted.resolve();
+            return textOnly(`${contentText(input.task)}!`);
           });
 
     const result = await createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }).run({
@@ -364,7 +365,7 @@ describe("createDagWorkflow — scheduling and abort", () => {
       }
       return invokeAgent(async (input) => {
         echoes++;
-        return textOnly(input.task);
+        return textOnly(contentText(input.task));
       });
     };
     const storage = new InMemoryWorkflowStorage();

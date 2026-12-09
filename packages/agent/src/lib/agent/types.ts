@@ -24,6 +24,7 @@
 // ---------------------------------------------------------------------------
 
 import type { Message, ToolCall } from "../message.ts";
+import type { MessageContent } from "../content-part.ts";
 import type {
   PendingApproval,
   PendingApprovalBoundary,
@@ -377,7 +378,11 @@ export type AgentInputSource =
 
 /** Default model-facing input — most backends use this shape. */
 export interface AgentInput {
-  readonly task: string;
+  /**
+   * The user's message: a string, or a non-empty list of text / image /
+   * file parts (`textPart`, `imagePart`, `filePart`).
+   */
+  readonly task: MessageContent;
   /** Pre-existing messages to seed the thread / one-shot run. */
   readonly messages?: ReadonlyArray<Message>;
   /**

@@ -12,6 +12,7 @@ import {
   taskOf,
   textOnly,
 } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 const questionSchema = {
   type: "object",
@@ -83,7 +84,7 @@ describe("createDagWorkflow — forEach", () => {
     const allStarted = deferred();
     let started = 0;
     const researcher = invokeAgent(async (input) => {
-      const task = parsedTask(input.task);
+      const task = parsedTask(contentText(input.task));
       started++;
       if (started === 3) allStarted.resolve();
       if (task.index === 0) await allStarted.promise;
@@ -108,7 +109,7 @@ describe("createDagWorkflow — forEach", () => {
   it("passes each item and its index beside the node inputs", async () => {
     const tasks: Array<Record<string, unknown>> = [];
     const researcher = invokeAgent(async (input) => {
-      tasks.push(parsedTask(input.task));
+      tasks.push(parsedTask(contentText(input.task)));
       return textOnly("ok");
     });
     await runDag({
@@ -126,7 +127,7 @@ describe("createDagWorkflow — forEach", () => {
 
   it("uses null for a failed item and reports it", async () => {
     const researcher = invokeAgent(async (input) => {
-      const task = parsedTask(input.task);
+      const task = parsedTask(contentText(input.task));
       if (task.index === 1) throw new Error("item one failed");
       return textOnly(`R:${String(task.question)}`);
     });
@@ -159,7 +160,7 @@ describe("createDagWorkflow — forEach", () => {
   it("onItemError fail reports the lowest-index failure", async () => {
     const releaseOne = deferred();
     const researcher = invokeAgent(async (input) => {
-      const task = parsedTask(input.task);
+      const task = parsedTask(contentText(input.task));
       if (task.index === 2) {
         releaseOne.resolve();
         throw new Error("item two failed first");
@@ -236,7 +237,7 @@ describe("createDagWorkflow — forEach", () => {
     let highest = 0;
     let calls = 0;
     const researcher = invokeAgent(async (input) => {
-      const task = parsedTask(input.task);
+      const task = parsedTask(contentText(input.task));
       const index = Number(task.index);
       calls++;
       active++;

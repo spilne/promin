@@ -84,6 +84,8 @@ import { childToolCallId } from "../delegation/child-wiring.ts";
 import type { DelegableAgent, PreparedTurn } from "../delegation/types.ts";
 import type { ToolRegistry } from "../tool-registry.ts";
 import type { Message, ToolCall } from "../message.ts";
+import { MessageContentSchema, type MessageContent } from "../content-part.ts";
+import { contentEquals, contentText } from "../content-text.ts";
 import { SessionEventBus } from "../session-logger.ts";
 import type {
   EpisodicRecord,
@@ -1077,7 +1079,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   }> {
     const knowledge = await buildRetrieverContext({
       retrievers: this.config.retrievers,
-      query: input.task,
+      query: contentText(input.task),
       ...(securityContext !== undefined && { securityContext }),
       ...(this.config.agent.clock && { clock: this.config.agent.clock }),
     });
@@ -1865,7 +1867,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     const { persona, instructions, reference, messages: history } = await this.loadContext();
     const knowledge = await buildRetrieverContext({
       retrievers: this.deps.retrievers,
-      query: input.task,
+      query: contentText(input.task),
       ...(this.deps.securityContext !== undefined && {
         securityContext: this.deps.securityContext,
       }),
@@ -2253,7 +2255,7 @@ function sameApprovalBoundary(
  * What one turn's workflow runs on: the (framed) task, its seed and the
  * ceiling left by the thread's and namespace's budgets.
  */
-type AgentRunInput = { task: string; messages: Message[]; budget?: TurnBudget };
+type AgentRunInput = { task: MessageContent; messages: Message[]; budget?: TurnBudget };
 
 /** Report the context-mode retrievers a turn went on without, as `retriever.failed` events. */
 function emitRetrieverFailures(params: {
@@ -2375,9 +2377,15 @@ function waitingStep(params: { wf: WorkflowState; signalName: string }) {
 }
 
 /** A run id / turn key names one task: refuse a retry that carries another. */
-function assertSameTask(params: { workflowId: string; input: unknown; task: string }): void {
-  const stored = (params.input as { task?: unknown } | null)?.task;
-  if (stored !== params.task) throw new TurnKeyConflictError({ workflowId: params.workflowId });
+function assertSameTask(params: {
+  workflowId: string;
+  input: unknown;
+  task: MessageContent;
+}): void {
+  const parsed = MessageContentSchema.safeParse((params.input as { task?: unknown } | null)?.task);
+  if (!parsed.success || !contentEquals(parsed.data, params.task)) {
+    throw new TurnKeyConflictError({ workflowId: params.workflowId });
+  }
 }
 
 function errorTag(err: unknown): unknown {

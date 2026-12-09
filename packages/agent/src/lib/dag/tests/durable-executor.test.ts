@@ -22,6 +22,7 @@ import { createRegistryAgentResolver } from "../registry-agent-resolver.ts";
 import type { AgentResolver, AgenticDagRecipe, DagRunScope } from "../types.ts";
 import { InMemoryDagRegistry } from "../../versioned-registry/in-memory-registries.ts";
 import { SCOPE, makeResolver, runDag, stubAgent, textOnly } from "./dag-test-kit.ts";
+import { contentText } from "../../content-text.ts";
 
 /** DAGs run by reference: register `dag` and name it in the run input. */
 const dags = new InMemoryDagRegistry();
@@ -226,7 +227,7 @@ describe("createDagWorkflow — replay safety", () => {
           ...stubAgent((s) => s.toUpperCase()),
           invoke: async (input: AgentInput) => {
             callsN1 += 1;
-            return textOnly(input.task.toUpperCase());
+            return textOnly(contentText(input.task).toUpperCase());
           },
         } as unknown as Agent;
       }
@@ -235,7 +236,7 @@ describe("createDagWorkflow — replay safety", () => {
           ...stubAgent((s) => `${s}!`),
           invoke: async (input: AgentInput) => {
             callsN2 += 1;
-            return textOnly(`${input.task}!`);
+            return textOnly(`${contentText(input.task)}!`);
           },
         } as unknown as Agent;
       }
@@ -243,7 +244,7 @@ describe("createDagWorkflow — replay safety", () => {
         ...stubAgent((s) => `<<${s}>>`),
         invoke: async (input: AgentInput) => {
           callsN3 += 1;
-          return textOnly(`<<${input.task}>>`);
+          return textOnly(`<<${contentText(input.task)}>>`);
         },
       } as unknown as Agent;
     };
@@ -284,7 +285,7 @@ describe("createDagWorkflow — scope", () => {
         ...stubAgent(),
         invoke: async (input: { task: string }) => {
           bound.push(scope ?? {});
-          return textOnly(input.task);
+          return textOnly(contentText(input.task));
         },
         withScope: (next: AgentScope) => make(next),
       }) as unknown as Agent;

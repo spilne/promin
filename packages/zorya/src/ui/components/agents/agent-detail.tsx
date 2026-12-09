@@ -18,7 +18,21 @@ import { AgentConfigDrawer } from "./agent-config-drawer.tsx";
 import { AgentTraceModal } from "./agent-trace-modal.tsx";
 import { ThreadBudgetBadge } from "./thread-budget-badge.tsx";
 import { systemToolsFor, SystemToolChips } from "./system-tools.tsx";
-import { inlineRoleDefinition } from "@promin/agent/browser";
+import {
+  describeContent,
+  inlineRoleDefinition,
+  textPart,
+  type MediaPart,
+  type MessageContent,
+} from "@promin/agent/browser";
+import {
+  ATTACHMENT_ACCEPT,
+  AttachmentList,
+  MAX_ATTACHMENT_BYTES,
+  MessageContentView,
+  attachmentBytes,
+  readAttachment,
+} from "./message-content.tsx";
 
 interface AgentDetailProps {
   id: string;
@@ -661,13 +675,16 @@ export function ChatPane({
 
   const messages = (messagesResp?.messages ?? []) as Message[];
   const [draft, setDraft] = useState("");
+  // Images / files attached to the next message.
+  const [attachments, setAttachments] = useState<MediaPart[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<PendingAssistant | null>(null);
   // Optimistic user-message bubble — rendered the moment the user hits
   // Send, BEFORE the gateway has persisted it. Cleared as soon as the
   // refreshed history shows the same content as the last user message
   // (see useEffect below). This makes the UI feel responsive even
   // though the SSE round-trip takes a beat.
-  const [pendingUser, setPendingUser] = useState<string | null>(null);
+  const [pendingUser, setPendingUser] = useState<MessageContent | null>(null);
   // Inline approval state — set when the agent suspended on a tool call
   // that requires approval. The banner renders right inside the chat
   // scroll area; resolving it (Approve / Reject) re-opens the SSE
@@ -729,7 +746,7 @@ export function ChatPane({
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m?.role !== "user") continue;
-      if (m.content === pendingUser) setPendingUser(null);
+      if (describeContent(m.content) === describeContent(pendingUser)) setPendingUser(null);
       return;
     }
   }, [messages, pendingUser]);
@@ -783,10 +800,33 @@ export function ChatPane({
     },
   });
 
+  const attach = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    try {
+      const added = await Promise.all([...files].map((file) => readAttachment(file)));
+      const next = [...attachments, ...added];
+      if (attachmentBytes(next) > MAX_ATTACHMENT_BYTES) {
+        toast(`Attachments are limited to ${MAX_ATTACHMENT_BYTES / 1_048_576} MiB per message`, {
+          variant: "error",
+        });
+        return;
+      }
+      setAttachments(next);
+    } catch (err) {
+      toast(`Attach failed: ${err instanceof Error ? err.message : String(err)}`, {
+        variant: "error",
+      });
+    }
+  };
+
   const send = () => {
-    const task = draft.trim();
-    if (!task || pending) return;
+    const text = draft.trim();
+    if ((!text && attachments.length === 0) || pending) return;
+    // Plain text stays a string; with attachments the task is parts.
+    const task: MessageContent =
+      attachments.length === 0 ? text : [...(text ? [textPart(text)] : []), ...attachments];
     setDraft("");
+    setAttachments([]);
     streamedDeltasRef.current = [];
     setPendingUser(task);
     setPending({ text: "", done: false });
@@ -980,7 +1020,32 @@ export function ChatPane({
         )}
       </div>
 
+      <AttachmentList
+        parts={attachments}
+        onRemove={(index) => setAttachments(attachments.filter((_, i) => i !== index))}
+      />
       <div class="border-t border-base-content/10 px-3 py-2 flex gap-2">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={ATTACHMENT_ACCEPT}
+          multiple
+          class="hidden"
+          onChange={(e) => {
+            const input = e.target as HTMLInputElement;
+            void attach(input.files).finally(() => {
+              input.value = "";
+            });
+          }}
+        />
+        <button
+          class="btn btn-sm btn-ghost"
+          onClick={() => fileInputRef.current?.click()}
+          disabled={!!pending}
+          title="Attach images or PDFs to the next message"
+        >
+          Attach
+        </button>
         <textarea
           class="textarea textarea-bordered textarea-sm flex-1 resize-none"
           rows={2}
@@ -1000,7 +1065,11 @@ export function ChatPane({
             Cancel
           </button>
         ) : (
-          <button class="btn btn-sm btn-primary" onClick={send} disabled={!draft.trim()}>
+          <button
+            class="btn btn-sm btn-primary"
+            onClick={send}
+            disabled={!draft.trim() && attachments.length === 0}
+          >
             Send
           </button>
         )}
@@ -1042,7 +1111,7 @@ function renderConversation(messages: ReadonlyArray<Message>): preact.JSX.Elemen
       if (src && src.kind !== "user") {
         // Strip the `[Scheduled trigger …]` / `[Webhook event …]` prefix that
         // frameTask prepended — the metadata carries the structured info.
-        const content = m.content.replace(/^\[[^\]]+\]\s*/, "");
+        const content = describeContent(m.content).replace(/^\[[^\]]+\]\s*/, "");
         out.push(<TriggerEvent key={`u-${i}`} content={content} source={src} />);
       } else {
         out.push(<UserBubble key={`u-${i}`} content={m.content} />);
@@ -1070,11 +1139,13 @@ function renderConversation(messages: ReadonlyArray<Message>): preact.JSX.Elemen
   return out;
 }
 
-function UserBubble({ content }: { content: string }) {
+function UserBubble({ content }: { content: MessageContent }) {
   return (
     <div class="chat chat-end">
       <div class="chat-header text-xs text-base-content/50">you</div>
-      <div class="chat-bubble chat-bubble-primary whitespace-pre-wrap break-words">{content}</div>
+      <div class="chat-bubble chat-bubble-primary whitespace-pre-wrap break-words">
+        <MessageContentView content={content} />
+      </div>
     </div>
   );
 }

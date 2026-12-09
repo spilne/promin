@@ -58,8 +58,18 @@ function replayableHistory(params: { messages: ReadonlyArray<Message>; beforeSeq
         ...(message.toolCalls && { toolCalls: message.toolCalls }),
       };
     });
+  // Parts count at their stored (JSON) size, inline image / file bytes included.
   const size = (items: ReadonlyArray<Message>) =>
-    items.reduce((sum, item) => sum + (item.content?.length ?? 0), 0);
+    items.reduce(
+      (sum, item) =>
+        sum +
+        (item.content === null
+          ? 0
+          : typeof item.content === "string"
+            ? item.content.length
+            : JSON.stringify(item.content).length),
+      0,
+    );
   let start = Math.max(0, earlier.length - MAX_HISTORY_MESSAGES);
   const firstUserFrom = (from: number) => {
     const found = earlier.findIndex((item, index) => index >= from && item.role === "user");

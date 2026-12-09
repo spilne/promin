@@ -991,6 +991,46 @@ export type {
   RateLimitHint,
 } from "./llm-provider.ts";
 
+// Message content — text, image and file parts.
+export {
+  Base64MediaSourceSchema,
+  ContentPartSchema,
+  FilePartSchema,
+  ImagePartSchema,
+  MediaSourceSchema,
+  MessageContentSchema,
+  TextPartSchema,
+  UrlMediaSourceSchema,
+} from "./content-part.ts";
+export {
+  contentEquals,
+  contentKey,
+  contentText,
+  describeContent,
+  estimateContentTokens,
+  FILE_TOKEN_ESTIMATE,
+  filePart,
+  hasMediaParts,
+  IMAGE_TOKEN_ESTIMATE,
+  imagePart,
+  inlineMediaBytes,
+  mediaParts,
+  mediaPlaceholder,
+  prependText,
+  textPart,
+} from "./content-text.ts";
+export type {
+  Base64MediaSource,
+  ContentPart,
+  FilePart,
+  ImagePart,
+  MediaPart,
+  MediaSource,
+  MessageContent,
+  TextPart,
+  UrlMediaSource,
+} from "./content-part.ts";
+
 export type {
   Message,
   SystemMessage,
@@ -1004,10 +1044,10 @@ export type {
 export { anthropic } from "./adapters/anthropic.ts";
 export type { AnthropicOptions } from "./adapters/anthropic.ts";
 
-export { openai } from "./adapters/openai.ts";
+export { openai, OPENAI_CONTENT_SUPPORT } from "./adapters/openai.ts";
 export type { OpenAIOptions } from "./adapters/openai.ts";
 
-export { gemini } from "./adapters/gemini.ts";
+export { gemini, GEMINI_CONTENT_SUPPORT } from "./adapters/gemini.ts";
 export type { GeminiOptions } from "./adapters/gemini.ts";
 
 export { openaiEmbedding } from "./adapters/openai-embedding.ts";
@@ -1030,6 +1070,8 @@ export {
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
 } from "./adapters/llm-http.ts";
 export type { LLMHttpOptions, LLMFetch } from "./adapters/llm-http.ts";
+export { COMMON_IMAGE_MEDIA_TYPES, UnsupportedContentError } from "./adapters/content-support.ts";
+export type { ContentSupport, MediaSupport } from "./adapters/content-support.ts";
 
 export { rotatingLLM } from "./adapters/rotating-llm.ts";
 export type { RotatingLLMOptions, RotatingLLMStrategy } from "./adapters/rotating-llm.ts";
@@ -1037,10 +1079,10 @@ export type { RotatingLLMOptions, RotatingLLMStrategy } from "./adapters/rotatin
 export { InMemoryCapacityStore } from "./adapters/capacity-store.ts";
 export type { CapacityStore } from "./adapters/capacity-store.ts";
 
-export { ollama } from "./adapters/ollama.ts";
+export { ollama, OLLAMA_CONTENT_SUPPORT } from "./adapters/ollama.ts";
 export type { OllamaOptions } from "./adapters/ollama.ts";
 
-export { llamacpp } from "./adapters/llamacpp.ts";
+export { llamacpp, LLAMACPP_CONTENT_SUPPORT } from "./adapters/llamacpp.ts";
 export type { LlamaCppOptions } from "./adapters/llamacpp.ts";
 
 export { SystemWallClock, FakeWallClock } from "@promin/workflow";

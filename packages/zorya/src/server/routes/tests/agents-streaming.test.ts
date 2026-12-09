@@ -11,10 +11,15 @@ import {
   AGENT_TURN_WORKFLOW_TYPE,
   agentInvokeWorkflowId,
   threadTurnWorkflowId,
+  type ContentPart,
   type LLMChatParams,
   type LLMProvider,
 } from "@promin/agent";
-import { MAX_AGENT_TASK_CHARS } from "../agents/agent-scope.ts";
+import {
+  MAX_AGENT_TASK_CHARS,
+  MAX_AGENT_TASK_MEDIA_BYTES,
+  MAX_AGENT_TASK_PARTS,
+} from "../agents/agent-scope.ts";
 import { MAX_THREAD_TITLE_CHARS } from "../agents/agent-threads.ts";
 import { bootAgents, jsonOf, req } from "./agent-gateway-harness.ts";
 
@@ -418,6 +423,66 @@ describe("input caps", () => {
       }),
     );
     expect(atCap.status).toBe(200);
+  });
+
+  it("accepts a task of text / image / file parts and stores them in the thread", async () => {
+    const seen: LLMChatParams[] = [];
+    const llm: LLMProvider = {
+      chat: async (params) => {
+        seen.push(params);
+        return { content: "a receipt", finishReason: "stop" };
+      },
+    };
+    const { server } = await bootAgents({ llm });
+    const task: ContentPart[] = [
+      { type: "text", text: "What is this?" },
+      {
+        type: "image",
+        source: { type: "base64", mediaType: "image/png", data: "iVBORw0KGgo=" },
+        alt: "receipt",
+      },
+      { type: "file", source: { type: "url", url: "https://example.com/t.pdf" } },
+    ];
+    const res = await server.handle(
+      req("POST", "/api/agents/support/threads/t1", { task, ...scope }),
+    );
+    expect(res.status).toBe(200);
+    expect(seen[0]!.messages.at(-1)).toEqual({ role: "user", content: task });
+    const history = await server.handle(
+      req("GET", `/api/agents/support/threads/t1/messages?${query}`),
+    );
+    const { messages } = await jsonOf<{ messages: Array<{ role: string; content: unknown }> }>(
+      history,
+    );
+    expect(messages[0]).toMatchObject({ role: "user", content: task });
+  });
+
+  it("refuses malformed, empty and oversized task parts", async () => {
+    const { server } = await bootAgents({ reply: () => "ok" });
+    const send = (task: unknown) =>
+      server.handle(req("POST", "/api/agents/support/threads/t1", { task, ...scope }));
+
+    const malformed = await send([{ type: "image", source: { type: "url", url: "ftp://x" } }]);
+    expect(malformed.status).toBe(400);
+    expect(await jsonOf<{ error: string }>(malformed)).toMatchObject({ error: "invalid_task" });
+
+    const blank = await send([{ type: "text", text: "  " }]);
+    expect(blank.status).toBe(400);
+    expect(await jsonOf<{ error: string }>(blank)).toMatchObject({ error: "invalid_task" });
+
+    expect((await send([])).status).toBe(400);
+
+    const tooMany = await send(
+      Array.from({ length: MAX_AGENT_TASK_PARTS + 1 }, () => ({ type: "text", text: "x" })),
+    );
+    expect(tooMany.status).toBe(400);
+
+    const data = "A".repeat(Math.ceil(((MAX_AGENT_TASK_MEDIA_BYTES + 4) * 4) / 3 / 4) * 4);
+    const huge = await send([
+      { type: "image", source: { type: "base64", mediaType: "image/png", data } },
+    ]);
+    expect(huge.status).toBe(413);
+    expect(await jsonOf<{ error: string }>(huge)).toMatchObject({ error: "task_too_large" });
   });
 
   it("rejects a thread title over the cap with 400", async () => {

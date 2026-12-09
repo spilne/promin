@@ -15,18 +15,31 @@ export const DEFAULT_MAX_REQUEST_BODY_BYTES = 1_048_576;
 /** Default body cap for `/webhooks/*` (bytes); GitHub sends up to 25 MB. */
 export const DEFAULT_MAX_WEBHOOK_BODY_BYTES = 25 * 1_048_576;
 
+/**
+ * Default body cap for agent turn requests (invoke, stream, thread send)
+ * in bytes: room for a task's 10 MiB of inline images and files as base64.
+ */
+export const DEFAULT_MAX_AGENT_TASK_BODY_BYTES = 16 * 1_048_576;
+
+/** Agent turn routes: `/api/agents/:id/{invoke,stream}` and `/api/agents/:id/threads/:threadId[/stream]`. */
+const AGENT_TURN_PATH = /^\/api\/agents\/[^/]+\/(?:invoke|stream|threads\/[^/]+(?:\/stream)?)$/;
+
 /** Default seconds a connection may sit idle. SSE heartbeats every 15s. */
 export const DEFAULT_IDLE_TIMEOUT_SECONDS = 60;
 
-/** The body cap that applies to a request path. */
+/** The body cap that applies to a request. */
 export function bodyLimitFor(params: {
+  method: string;
   path: string;
   maxRequestBodySize: number;
   maxWebhookBodySize: number;
+  maxAgentTaskBodySize: number;
 }): number {
-  return params.path.startsWith("/webhooks/")
-    ? params.maxWebhookBodySize
-    : params.maxRequestBodySize;
+  if (params.path.startsWith("/webhooks/")) return params.maxWebhookBodySize;
+  if (params.method === "POST" && AGENT_TURN_PATH.test(params.path)) {
+    return Math.max(params.maxRequestBodySize, params.maxAgentTaskBodySize);
+  }
+  return params.maxRequestBodySize;
 }
 
 /**

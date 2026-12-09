@@ -32,6 +32,7 @@ import type {
 import type { ThreadSummary } from "../../../server/routes/agents/agent-gateway-deps.ts";
 import { Skeleton } from "../ui/skeleton.tsx";
 import { JsonBlock } from "../ui/json-block.tsx";
+import { MessageContentView } from "./message-content.tsx";
 import { formatRelative } from "../../lib/format.ts";
 
 interface Props {
@@ -745,7 +746,7 @@ function renderMessageContent(m: StoredMessage): preact.JSX.Element | string {
       </span>
     );
   }
-  return m.content;
+  return <MessageContentView content={m.content} />;
 }
 
 function SectionLabel({ children }: { children: preact.ComponentChildren }) {

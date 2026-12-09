@@ -1,5 +1,6 @@
 import type { Fact, MemoryStore, ThreadKey } from "../lib/memory/types.ts";
 import type { Message } from "../lib/message.ts";
+import { describeContent } from "../lib/content-text.ts";
 import type { CommandDef, TreeNode } from "../terminal.ts";
 import type { InMemoryWorkflowStorage, WorkflowRunner } from "@promin/workflow";
 import type { InMemoryScheduler } from "@promin/workflow/scheduler";
@@ -61,7 +62,7 @@ export function buildHistory(msgs: ReadonlyArray<Message>): string[] {
     if (m.role === "system") {
       lines.push("", "\x1b[2m[system]\x1b[0m", m.content ?? "");
     } else if (m.role === "user") {
-      lines.push("", "\x1b[2m[user]\x1b[0m", m.content ?? "");
+      lines.push("", "\x1b[2m[user]\x1b[0m", describeContent(m.content));
     } else if (m.role === "assistant") {
       if (m.content) lines.push("", "\x1b[2m[assistant]\x1b[0m", m.content);
       for (const tc of m.toolCalls ?? [])

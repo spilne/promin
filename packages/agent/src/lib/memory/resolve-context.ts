@@ -38,6 +38,7 @@
 // ---------------------------------------------------------------------------
 
 import type { Message } from "../message.ts";
+import { estimateContentTokens } from "../content-text.ts";
 import { fenceReferenceData, oneLine, type ReferenceSection } from "../reference-data.ts";
 import {
   MAX_STATIC_RULES_CHARS,
@@ -77,10 +78,12 @@ export interface ResolveContextInput {
   readonly budget: TokenBudget;
 }
 
-/** Default token estimator: chars/4 (rough heuristic, good enough for trim decisions). */
+/**
+ * Default token estimator: chars/4 of the text plus a flat estimate per
+ * image or file part (rough heuristic, good enough for trim decisions).
+ */
 export function defaultEstimate(m: StoredMessage | Message): number {
-  const len = typeof m.content === "string" ? m.content.length : 0;
-  return Math.ceil(len / 4);
+  return estimateContentTokens(m.content);
 }
 
 /** Default episode token estimator: chars/4 over `summary` + outcome. */
