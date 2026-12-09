@@ -1,5 +1,6 @@
 // ---------------------------------------------------------------------------
-// Evals API: suites, runs, comparison and promotion gates (`routes/evals.ts`).
+// Evals API: suites, runs, comparison and promotion gates (`routes/evals.ts`),
+// the scorer catalog and live scoring (`routes/evals-live.ts`).
 // The gate the agent promote route consults is wired in `mount-agents.ts`.
 // ---------------------------------------------------------------------------
 
@@ -25,6 +26,13 @@ import {
   updateSuite,
   type EvalsRouteDeps,
 } from "../routes/evals.ts";
+import {
+  getScorerCatalog,
+  listLiveScores,
+  liveAggregates,
+  liveSummary,
+  type EvalsLiveRouteDeps,
+} from "../routes/evals-live.ts";
 import type { ZoryaEvals } from "../services/evals/index.ts";
 import {
   bodyNamespaceTarget,
@@ -141,6 +149,35 @@ export function mountEvals(params: {
     access: protectedAccess({ resource: "eval", action: "read" }),
     handler: compareEvalRuns(deps),
   });
+  const liveDeps: EvalsLiveRouteDeps = {
+    evals: params.evals,
+    ...(params.authorizeScope !== undefined && { authorizeScope: params.authorizeScope }),
+  };
+  params.router.route({
+    method: "GET",
+    path: "/api/evals/scorers",
+    access: protectedAccess({ resource: "eval", action: "read" }),
+    handler: getScorerCatalog(liveDeps),
+  });
+  if (params.evals.live) {
+    const reads = [
+      { path: "/api/evals/live/scores", handler: listLiveScores(liveDeps) },
+      { path: "/api/evals/live/aggregates", handler: liveAggregates(liveDeps) },
+      { path: "/api/evals/live/summary", handler: liveSummary(liveDeps) },
+    ];
+    for (const read of reads) {
+      params.router.route({
+        method: "GET",
+        path: read.path,
+        access: protectedAccess({
+          resource: "eval",
+          action: "read",
+          target: queryNamespaceTarget({ kind: "eval" }),
+        }),
+        handler: read.handler,
+      });
+    }
+  }
   params.router.route({
     method: "GET",
     path: "/api/evals/gates",

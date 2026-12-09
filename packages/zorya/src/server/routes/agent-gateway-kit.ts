@@ -22,6 +22,7 @@ import {
   type RegisteredAgent,
   type RegisteredDeployment,
 } from "@promin/agent";
+import { MAX_LIVE_RECIPE_CONCURRENCY, MAX_LIVE_SCORER_REFS } from "@promin/evals";
 import { z } from "zod";
 import { json } from "../router.ts";
 
@@ -201,6 +202,17 @@ const LocalBackendSchema = z
       })
       .optional(),
     network: z.object({}).passthrough().optional(),
+    liveScoring: z
+      .object({
+        scorerRefs: z.array(NonEmptyString).min(1).max(MAX_LIVE_SCORER_REFS),
+        sampling: z
+          .object({ rate: z.number().min(0).max(1) })
+          .strict()
+          .optional(),
+        maxConcurrent: z.number().int().min(1).max(MAX_LIVE_RECIPE_CONCURRENCY).optional(),
+      })
+      .strict()
+      .optional(),
     requiredEnv: z.array(z.string()).optional(),
     extra: z.record(z.string(), z.unknown()).optional(),
   })
@@ -238,6 +250,11 @@ export interface McpRecipeChecker {
   recipeProblems(backend: AgentBackend): string | undefined;
 }
 
+/** Checks a backend's `liveScoring` against the host's live scorer catalog. */
+export interface LiveScoringRecipeChecker {
+  recipeProblems(backend: AgentBackend): string | undefined;
+}
+
 /**
  * Validate a submitted backend. Its MCP entries must be allowed by `mcp`;
  * without one, a backend that attaches MCP servers is refused.
@@ -245,6 +262,8 @@ export interface McpRecipeChecker {
 export function parseBackend(params: {
   readonly raw: unknown;
   readonly mcp?: McpRecipeChecker | undefined;
+  /** The host's live scorer catalog (`ZoryaLiveScoring`) `liveScoring.scorerRefs` must name. */
+  readonly live?: LiveScoringRecipeChecker | undefined;
 }): { backend: AgentBackend } | { error: string; message: string } {
   const parsed = AgentBackendSchema.safeParse(params.raw);
   if (!parsed.success) return { error: "invalid_backend", message: describeIssues(parsed.error) };
@@ -254,6 +273,12 @@ export function parseBackend(params: {
       ? params.mcp.recipeProblems(backend)
       : "This server has no MCP configuration, so a recipe cannot attach MCP servers.";
     if (problem !== undefined) return { error: "invalid_mcp_servers", message: problem };
+  }
+  if (backend.type === "local" && backend.liveScoring !== undefined) {
+    const problem = params.live
+      ? params.live.recipeProblems(backend)
+      : "This server does not score live turns, so a recipe cannot set liveScoring.";
+    if (problem !== undefined) return { error: "invalid_live_scoring", message: problem };
   }
   return { backend };
 }

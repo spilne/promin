@@ -1532,3 +1532,34 @@ export const evalDataset = pgTable("eval_dataset", {
   datasetId: text("dataset_id").primaryKey(),
   cases: jsonb("cases").notNull(),
 });
+
+// ---------------------------------------------------------------------------
+// Live score store — scores of sampled production runs, one row per
+// (run, scorer). `sampled_at` is the writer's clock, as are the windows and
+// retention cutoffs compared against it.
+// ---------------------------------------------------------------------------
+
+export const evalLiveScore = pgTable(
+  "eval_live_score",
+  {
+    scoreId: text("score_id").primaryKey(),
+    namespaceId: text("namespace_id").notNull(),
+    agentId: text("agent_id").notNull(),
+    agentVersion: text("agent_version"),
+    runId: text("run_id").notNull(),
+    threadId: text("thread_id"),
+    resourceId: text("resource_id"),
+    scorerId: text("scorer_id").notNull(),
+    value: doublePrecision("value").notNull(),
+    threshold: doublePrecision("threshold"),
+    passed: boolean("passed"),
+    reason: text("reason"),
+    label: text("label"),
+    metadata: jsonb("metadata"),
+    sampledAt: bigint("sampled_at", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    index("eval_live_score_ns_agent_sampled_idx").on(t.namespaceId, t.agentId, t.sampledAt),
+    index("eval_live_score_sampled_idx").on(t.sampledAt),
+  ],
+);

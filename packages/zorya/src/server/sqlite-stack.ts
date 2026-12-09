@@ -44,6 +44,7 @@ import {
   SqliteEvalGateRegistry,
   SqliteEvalRunStore,
   SqliteEvalSuiteRegistry,
+  SqliteLiveScoreStore,
 } from "@promin/sqlite/evals";
 
 export interface SqliteZoryaStackConfig {
@@ -108,6 +109,8 @@ export interface SqliteZoryaStack {
   readonly evalGateRegistry: SqliteEvalGateRegistry;
   readonly evalRunStore: SqliteEvalRunStore;
   readonly evalDatasetStore: SqliteEvalDatasetStore;
+  /** Live scores of production turns (`ZoryaEvals.live`). */
+  readonly liveScoreStore: SqliteLiveScoreStore;
   /** Remote deployments that self-registered (`ZoryaServerConfig.remoteDeployments`). */
   readonly remoteDeploymentRegistry: SqliteRemoteDeploymentRegistry;
   /** Drafts and published versions of builder workflows (`ZoryaWorkflowBuilder`). */
@@ -181,6 +184,7 @@ export function createSqliteZoryaStack(config: SqliteZoryaStackConfig): SqliteZo
     evalGateRegistry: new SqliteEvalGateRegistry({ db: sqlite, clock }),
     evalRunStore: SqliteEvalRunStore.make({ db: sqlite }),
     evalDatasetStore: SqliteEvalDatasetStore.make({ db: sqlite }),
+    liveScoreStore: SqliteLiveScoreStore.make({ db: sqlite }),
     remoteDeploymentRegistry: new SqliteRemoteDeploymentRegistry({ db: sqlite, clock }),
     workflowSchemaStore: SqliteWorkflowSchemaStore.make({ db: sqlite }),
     ...(config.secretsPassphrase !== undefined && {

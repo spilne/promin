@@ -3,110 +3,70 @@
 //
 // An explicit delegating wrapper (not a Proxy). Only `invoke` / `stream` and
 // thread `send` / `stream` get the scoring hook; the rest pass through and
-// `withScope` re-wraps (sharing the concurrency budget). After a run
-// resolves it samples, and on a hit runs the scorers off-thread against
-// `toEvalOutput(run)`, pushing a `LiveScore` to the sink.
-//
-// Load-bearing constraints: the response is never blocked; a throwing
-// scorer is swallowed via `onError`; a sampling miss skips `toEvalOutput`;
-// at most `maxConcurrent` runs are scored at once (the rest are dropped).
+// `withScope` re-wraps (sharing the concurrency budget). Every run is handed
+// to one `LiveScorer` (`createLiveScorer`), which samples it, scores it
+// off-thread and pushes a `LiveScore` to the sink — the response is never
+// blocked and a scoring fault never reaches the run.
 // ---------------------------------------------------------------------------
 
-import type { Agent, AgentInvokeOpts, AgentRunOutput, AgentThread } from "@promin/agent";
-import { SystemWallClock, type WallClock } from "@promin/workflow";
-import { toEvalOutput } from "../targets/to-eval-output.ts";
-import type { Score } from "../types.ts";
-import { DEFAULT_LIVE_MAX_CONCURRENT, type LiveScore, type LiveScoringConfig } from "./types.ts";
+import type {
+  Agent,
+  AgentInvokeOpts,
+  AgentRunOutput,
+  AgentScope,
+  AgentThread,
+} from "@promin/agent";
+import { SystemWallClock } from "@promin/workflow";
+import { createLiveScorer, type LiveScorer } from "./live-scorer.ts";
+import type { LiveScoringConfig } from "./types.ts";
 
 export interface LiveScoredParams<Input, Output> extends LiveScoringConfig {
   readonly agent: Agent<Input, Output>;
 }
 
-/** Scoring state shared by an agent and every `withScope` view of it. */
-interface ScoringState {
-  inFlight: number;
-}
-
 /**
- * Wrap an `Agent` so every sampled run is scored off-thread. Throws
- * `RangeError` for a sampling rate outside 0..1 or a non-positive
- * `maxConcurrent`.
+ * Wrap an `Agent` so every sampled run is scored off-thread. Sampling is
+ * deterministic on the run id (`opts.runId`). Throws `RangeError` for a
+ * sampling rate outside 0..1 or a non-positive `maxConcurrent`.
  */
 export function liveScored<Input, Output>(
   params: LiveScoredParams<Input, Output>,
 ): Agent<Input, Output> {
   const { agent, ...config } = params;
-  const rate = config.sampling?.rate ?? 1;
-  if (!Number.isFinite(rate) || rate < 0 || rate > 1) {
-    throw new RangeError(`liveScored: sampling.rate must be in 0..1, got ${rate}`);
-  }
-  const maxConcurrent = config.maxConcurrent ?? DEFAULT_LIVE_MAX_CONCURRENT;
-  if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1) {
-    throw new RangeError(
-      `liveScored: maxConcurrent must be a positive integer, got ${maxConcurrent}`,
-    );
-  }
-  return wrapAgent({ agent, config, rate, maxConcurrent, state: { inFlight: 0 } });
+  return wrapAgent({ agent, config, scorer: createLiveScorer(config), scope: {} });
 }
 
 function wrapAgent<Input, Output>(params: {
   readonly agent: Agent<Input, Output>;
   readonly config: LiveScoringConfig;
-  readonly rate: number;
-  readonly maxConcurrent: number;
-  readonly state: ScoringState;
+  readonly scorer: LiveScorer;
+  readonly scope: AgentScope;
 }): Agent<Input, Output> {
-  const { agent, config, rate, maxConcurrent, state } = params;
-  const clock: WallClock = config.clock ?? SystemWallClock;
-  const agentId = config.agentId ?? "agent";
-  const onError = config.onError ?? noop;
+  const { agent, config, scorer, scope } = params;
+  const clock = config.clock ?? SystemWallClock;
 
-  const sample = (runId: string): boolean =>
-    config.decide !== undefined ? config.decide(runId) : Math.random() < rate;
-
-  // Fire-and-forget: score a run off-thread. Never throws into the caller;
-  // a sampling miss (or a drop at the cap) skips `toEvalOutput` entirely.
-  const scoreRun = (scored: {
+  const observe = (observed: {
     run: AgentRunOutput<Output>;
     startedAt: number;
     input: Input;
     opts: AgentInvokeOpts | undefined;
+    threadId?: string;
+    resourceId?: string | null;
   }): void => {
-    const { run, startedAt, input, opts } = scored;
-    const runId =
-      opts?.runId ?? `live-${clock.currentTimeMs()}-${Math.random().toString(36).slice(2, 10)}`;
-    if (!sample(runId)) return;
-    if (state.inFlight >= maxConcurrent) {
-      config.onDropped?.(runId);
-      return;
-    }
-    state.inFlight += 1;
-    void (async (): Promise<void> => {
-      // Wait for the run to settle without surfacing its rejection here.
-      await Promise.allSettled([run.messages]);
-      const output = await toEvalOutput({ run, latencyMs: clock.currentTimeMs() - startedAt });
-      const scores: Score[] = [];
-      for (const scorer of config.scorers) {
-        try {
-          scores.push(await scorer.score({ input, output }));
-        } catch (err) {
-          onError(err);
-        }
-      }
-      const liveScore: LiveScore = {
-        runId,
-        agentId,
-        scoredAt: clock.currentTimeMs(),
-        scores,
-        ...(opts?.namespaceId !== undefined && { namespaceId: opts.namespaceId }),
-        ...(opts?.resourceId !== undefined && { resourceId: opts.resourceId }),
-      };
-      await config.sink.record(liveScore);
-    })()
-      .catch(onError)
-      .finally(() => {
-        state.inFlight -= 1;
-      });
+    const { opts } = observed;
+    const namespaceId = opts?.namespaceId ?? scope.namespaceId;
+    const resourceId = opts?.resourceId ?? observed.resourceId ?? scope.resourceId;
+    scorer.observe({
+      run: observed.run,
+      input: observed.input,
+      startedAt: observed.startedAt,
+      context: {
+        ...(opts?.runId !== undefined && { runId: opts.runId }),
+        ...(namespaceId !== undefined && { namespaceId }),
+        ...(resourceId !== undefined && resourceId !== null && { resourceId }),
+        ...(observed.threadId !== undefined && { threadId: observed.threadId }),
+      },
+    });
   };
 
   const wrapThread = (inner: AgentThread<Input, Output>): AgentThread<Input, Output> => {
@@ -117,13 +77,13 @@ function wrapAgent<Input, Output>(params: {
       async send(input, opts) {
         const startedAt = clock.currentTimeMs();
         const run = await inner.send(input, opts);
-        scoreRun({ run, startedAt, input, opts });
+        observe({ run, startedAt, input, opts, threadId: inner.id, resourceId: inner.resourceId });
         return run;
       },
       stream(input, opts) {
         const startedAt = clock.currentTimeMs();
         const run = inner.stream(input, opts);
-        scoreRun({ run, startedAt, input, opts });
+        observe({ run, startedAt, input, opts, threadId: inner.id, resourceId: inner.resourceId });
         return run;
       },
       messages: (range) => inner.messages(range),
@@ -151,13 +111,13 @@ function wrapAgent<Input, Output>(params: {
     async invoke(input, opts) {
       const startedAt = clock.currentTimeMs();
       const run = await agent.invoke(input, opts);
-      scoreRun({ run, startedAt, input, opts });
+      observe({ run, startedAt, input, opts });
       return run;
     },
     stream(input, opts) {
       const startedAt = clock.currentTimeMs();
       const run = agent.stream(input, opts);
-      scoreRun({ run, startedAt, input, opts });
+      observe({ run, startedAt, input, opts });
       return run;
     },
     async thread(threadId, opts) {
@@ -166,10 +126,7 @@ function wrapAgent<Input, Output>(params: {
     listThreads: (listParams) => agent.listThreads(listParams),
     compactThread: (threadId, opts) => agent.compactThread(threadId, opts),
     distillThread: (threadId, opts) => agent.distillThread(threadId, opts),
-    withScope: (scope) => wrapAgent({ ...params, agent: agent.withScope(scope) }),
+    withScope: (next) =>
+      wrapAgent({ ...params, agent: agent.withScope(next), scope: { ...scope, ...next } }),
   };
-}
-
-function noop(): void {
-  // Default `onError` — a scoring fault is swallowed, never reaching the run.
 }

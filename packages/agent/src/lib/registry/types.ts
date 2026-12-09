@@ -145,6 +145,11 @@ export interface LocalAgentBackend {
    */
   readonly network?: NetworkRecipe;
   /**
+   * Score a sample of this agent's production turns with the host's named
+   * live scorers. Unset: the agent's turns are not scored.
+   */
+  readonly liveScoring?: AgentLiveScoringRecipe;
+  /**
    * Environment variable names that must be set at resolve time.
    * `resolveLocalAgent` throws a descriptive error when any are absent;
    * `applyDiscoveredAgents` emits a warning when registering a recipe
@@ -210,6 +215,22 @@ export interface AutoDistillRecipe {
   readonly intervalMs?: number;
   readonly force?: boolean;
   readonly mode?: "background" | "blocking";
+}
+
+/**
+ * Live scoring of an agent's production turns (`backend.liveScoring`):
+ * which of the host's named scorers judge a sample of the agent's turns.
+ * Pure JSON. The host resolves `scorerRefs` against its scorer catalog
+ * (`liveScoredFromRecipe` / `liveScorerFromRecipe` in `@promin/evals`) and
+ * scores each sampled turn after it finishes, off the request path.
+ */
+export interface AgentLiveScoringRecipe {
+  /** Names in the host's live scorer catalog. */
+  readonly scorerRefs: ReadonlyArray<string>;
+  /** Fraction of turns scored, 0..1, sampled deterministically by run id. Default 1. */
+  readonly sampling?: { readonly rate: number };
+  /** Most of the agent's sampled turns scored at once; the rest are dropped. */
+  readonly maxConcurrent?: number;
 }
 
 /** Recipe-level subset of `TokenBudget`. */

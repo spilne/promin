@@ -110,7 +110,12 @@ function renderRoute(route: string, navigate: (p: string) => void) {
     return <DagsPage />;
   }
   if (path === "/evals") {
-    return <EvalsPage />;
+    return (
+      <EvalsPage
+        {...(params.get("tab") === "live" && { initialTab: "live" as const })}
+        {...(params.get("agent") && { initialAgent: params.get("agent")! })}
+      />
+    );
   }
   if (path === "/knowledge") {
     return <KnowledgeBasesPage />;
@@ -159,6 +164,8 @@ function renderRoute(route: string, navigate: (p: string) => void) {
     return (
       <AgentDetail
         id={decodeURIComponent(agentMatch[1]!)}
+        {...(params.get("thread") && { initialThread: params.get("thread")! })}
+        {...(params.get("resourceId") && { initialResourceId: params.get("resourceId")! })}
         onBack={() => navigate("/agents")}
         onOpenAgent={(id) => navigate(`/agents/${encodeURIComponent(id)}`)}
       />

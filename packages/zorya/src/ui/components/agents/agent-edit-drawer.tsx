@@ -38,6 +38,12 @@ import {
   type RunMode,
 } from "../../lib/recipe-memory-form.ts";
 import { BudgetFields } from "./budget-fields.tsx";
+import { LiveScoringFields } from "./live-scoring-fields.tsx";
+import {
+  buildLiveScoring,
+  initLiveScoringForm,
+  type LiveScoringForm,
+} from "../../lib/recipe-live-scoring-form.ts";
 import { buildBudget, initBudgetForm, type BudgetForm } from "../../lib/recipe-budget-form.ts";
 import {
   buildKnowledge,
@@ -146,6 +152,11 @@ export function AgentEditDrawer({
     initContextBudget(isLocal ? agent.backend.contextBudget : undefined),
   );
   const [showMemory, setShowMemory] = useState(false);
+  // Live scoring (local backends only) — `backend.liveScoring`.
+  const [liveScoring, setLiveScoring] = useState<LiveScoringForm>(() =>
+    initLiveScoringForm(isLocal ? agent.backend.liveScoring : undefined),
+  );
+  const [showLive, setShowLive] = useState(false);
   // Retriever bindings (local backends only) — `backend.knowledge`.
   const [knowledge, setKnowledge] = useState<ReadonlyArray<KnowledgeForm>>(() =>
     initKnowledge(isLocal ? agent.backend.knowledge : undefined),
@@ -183,6 +194,7 @@ export function AgentEditDrawer({
   // MCP tools reach an agent through its attached servers, not the role's tool list.
   const pickableTools = useMemo(() => tools.filter((t) => t.source.kind !== "mcp"), [tools]);
   const { data: mcpCatalog } = useFetch(() => api.listCatalogMcpServers(), [], 0);
+  const { data: scorerCatalog } = useFetch(() => api.getScorerCatalog(), [], 0);
   const { data: skillsData } = useFetch(() => api.listCatalogSkills(), [], 0);
   const catalogSkills = useMemo(() => skillsData?.skills ?? [], [skillsData]);
   // Global retrievers, plus the knowledge bases of the namespace the agent is tested in.
@@ -247,6 +259,8 @@ export function AgentEditDrawer({
     const contextBudgetValue = buildContextBudget(contextBudget);
     const knowledgeValue = buildKnowledge(knowledge);
     const mcpServersValue = buildMcpServers(mcpServers);
+    const liveScoringValue = buildLiveScoring(liveScoring);
+    if ("error" in liveScoringValue) throw new Error(liveScoringValue.error);
     const {
       maxStepsPerTurn: _stripSteps,
       budget: _stripBudget,
@@ -255,6 +269,7 @@ export function AgentEditDrawer({
       contextBudget: _stripContextBudget,
       knowledge: _stripKnowledge,
       mcpServers: _stripMcpServers,
+      liveScoring: _stripLiveScoring,
       role: _stripRole,
       ...backendBase
     } = agent.backend;
@@ -293,6 +308,9 @@ export function AgentEditDrawer({
       ...(contextBudgetValue !== undefined ? { contextBudget: contextBudgetValue } : {}),
       ...(knowledgeValue.length > 0 ? { knowledge: knowledgeValue } : {}),
       ...(mcpServersValue.length > 0 ? { mcpServers: mcpServersValue } : {}),
+      ...(liveScoringValue.liveScoring !== undefined
+        ? { liveScoring: liveScoringValue.liveScoring }
+        : {}),
     } as typeof agent.backend;
     return { backend, metadata };
   };
@@ -661,6 +679,33 @@ export function AgentEditDrawer({
                     />
                   </label>
                   <BudgetFields form={budgetForm} onChange={setBudgetForm} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {isLocal && scorerCatalog !== undefined && (
+            <div class="form-control">
+              <button
+                type="button"
+                class="text-xs text-base-content/60 uppercase tracking-wider flex items-center gap-1 hover:text-base-content"
+                onClick={() => setShowLive((v) => !v)}
+              >
+                <span>{showLive ? "▼" : "▶"}</span>
+                Live scoring
+                {liveScoring.scorerRefs.length > 0 && (
+                  <span class="badge badge-xs badge-ghost normal-case tracking-normal">
+                    {liveScoring.scorerRefs.length}
+                  </span>
+                )}
+              </button>
+              {showLive && (
+                <div class="mt-2">
+                  <LiveScoringFields
+                    form={liveScoring}
+                    refs={scorerCatalog.live?.refs ?? null}
+                    onChange={setLiveScoring}
+                  />
                 </div>
               )}
             </div>

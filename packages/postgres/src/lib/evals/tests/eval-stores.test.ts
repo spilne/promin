@@ -11,6 +11,7 @@ import {
   EVAL_SUITE_FIXTURE,
   evalDatasetStoreTestSuite,
   evalRunStoreTestSuite,
+  liveScoreStoreTestSuite,
 } from "@promin/evals/testing";
 import { PostgresVersionedRegistry } from "../../agent/versioned-registry.ts";
 import { migrate } from "../../migrate.ts";
@@ -18,6 +19,7 @@ import { PostgresTestContainer } from "../../test-utils.ts";
 import { PostgresEvalDatasetStore } from "../eval-dataset-store.ts";
 import { PostgresEvalSuiteRegistry } from "../eval-registries.ts";
 import { PostgresEvalRunStore } from "../eval-run-store.ts";
+import { PostgresLiveScoreStore } from "../live-score-store.ts";
 
 const pg = new PostgresTestContainer();
 
@@ -29,11 +31,13 @@ beforeAll(async () => {
 afterEach(async () => {
   await pg.sql`TRUNCATE eval_run_case, eval_run`;
   await pg.sql`TRUNCATE eval_dataset`;
+  await pg.sql`TRUNCATE eval_live_score`;
   await pg.sql`TRUNCATE registry_head, registry_version`;
 });
 
 evalRunStoreTestSuite(() => new PostgresEvalRunStore({ db: pg.db }));
 evalDatasetStoreTestSuite(() => new PostgresEvalDatasetStore({ db: pg.db }));
+liveScoreStoreTestSuite(() => new PostgresLiveScoreStore({ db: pg.db }));
 versionedRegistryKindTestSuite({
   name: "PostgresVersionedRegistry (eval suites)",
   factory: ({ kind, clock }) => new PostgresVersionedRegistry({ db: pg.db, kind, clock }),

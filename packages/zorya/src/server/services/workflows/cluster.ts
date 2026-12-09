@@ -24,7 +24,11 @@ import {
   InMemoryUsageLedger,
   InMemoryVersionedRegistry,
 } from "@promin/agent";
-import { InMemoryEvalDatasetStore, InMemoryEvalRunStore } from "@promin/evals";
+import {
+  InMemoryEvalDatasetStore,
+  InMemoryEvalRunStore,
+  InMemoryLiveScoreStore,
+} from "@promin/evals";
 import { InMemoryChannelStateStore } from "../../channel-runtime.ts";
 import {
   InMemoryNamespaceRegistry,
@@ -108,6 +112,7 @@ const IN_MEMORY_STORES: ReadonlyArray<
   ["InMemoryKnowledgeBaseStore", InMemoryKnowledgeBaseStore],
   ["InMemoryEvalRunStore", InMemoryEvalRunStore],
   ["InMemoryEvalDatasetStore", InMemoryEvalDatasetStore],
+  ["InMemoryLiveScoreStore", InMemoryLiveScoreStore],
   ["InMemoryWorkflowSchemaStore", InMemoryWorkflowSchemaStore],
   ["InMemoryChannelStateStore", InMemoryChannelStateStore],
 ];

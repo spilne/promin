@@ -14,6 +14,9 @@ export const WEATHER_BOT: RegisterAgentInput = {
         tools: ["weather"],
       },
     },
+    // Score every turn with two of the demo host's live scorers (see
+    // `live.scorers` in demo.ts); the Evals page's Live tab shows them.
+    liveScoring: { scorerRefs: ["latency", "mentionsWeather"], sampling: { rate: 1 } },
   },
   metadata: {
     description:

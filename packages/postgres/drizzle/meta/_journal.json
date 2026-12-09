@@ -92,6 +92,13 @@
       "when": 1796774400000,
       "tag": "0012_llm_capacity",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796860800000,
+      "tag": "0013_eval_live_score",
+      "breakpoints": true
     }
   ]
 }

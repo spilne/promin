@@ -16,6 +16,7 @@ import {
   type EvalSuite,
   type EvalSuiteFilter,
   type EvalSuiteInput,
+  type JudgeSpec,
   type ScorerSpec,
 } from "./types.ts";
 
@@ -31,7 +32,7 @@ export const EVAL_SUITE_KIND: RegistryKind<EvalSuite, EvalSuiteFilter, EvalSuite
       fail("scorers must be a non-empty array");
     }
     const scorers = input.scorers.map((raw, i) =>
-      prepareScorer({ raw, fail, at: `scorers[${i}]` }),
+      prepareScorerSpec({ raw, fail, at: `scorers[${i}]` }),
     );
     const scorerIds = scorers.map((s) => s.id ?? s.kind);
     const duplicate = scorerIds.find((sid, i) => scorerIds.indexOf(sid) !== i);
@@ -90,7 +91,7 @@ export const EVAL_SUITE_KIND: RegistryKind<EvalSuite, EvalSuiteFilter, EvalSuite
   }),
 };
 
-type Fail = (message: string) => never;
+export type Fail = (message: string) => never;
 
 function prepareDataset(params: { raw: unknown; fail: Fail }): DatasetSpec {
   const { fail } = params;
@@ -140,7 +141,7 @@ function prepareDataset(params: { raw: unknown; fail: Fail }): DatasetSpec {
   }
 }
 
-function prepareScorer(params: { raw: unknown; fail: Fail; at: string }): ScorerSpec {
+export function prepareScorerSpec(params: { raw: unknown; fail: Fail; at: string }): ScorerSpec {
   const { at } = params;
   const fail = (message: string): never => params.fail(`${at}: ${message}`);
   const raw = params.raw as Record<string, unknown> | null;
@@ -180,9 +181,8 @@ function prepareScorer(params: { raw: unknown; fail: Fail; at: string }): Scorer
         fail("exact must be a boolean");
       return { kind, ...base, ...(raw.exact !== undefined && { exact: raw.exact as boolean }) };
     case "llmJudge":
-      if (!isNonEmptyString(raw.judgeRef)) return fail("llmJudge needs a judgeRef");
       if (!isNonEmptyString(raw.rubric)) return fail("llmJudge needs a rubric");
-      return { kind, ...base, judgeRef: raw.judgeRef, rubric: raw.rubric };
+      return { kind, ...base, ...prepareJudge({ raw, fail }), rubric: raw.rubric };
     case "toolTrajectory": {
       const expected = stringList({ raw: raw.expected, fail, at: "expected" });
       if (raw.mode !== undefined && !["exact", "ordered", "set"].includes(raw.mode as string)) {
@@ -240,7 +240,36 @@ function prepareScorer(params: { raw: unknown; fail: Fail; at: string }): Scorer
         ...base,
         ...(raw.defaults !== undefined && { defaults: raw.defaults as ToolCallExpectation }),
       };
+    case "faithfulness":
+    case "hallucination":
+    case "answerRelevancy":
+    case "toxicity":
+    case "bias":
+    case "toolCallAccuracy":
+      return { kind, ...base, ...prepareJudge({ raw, fail }) };
   }
+}
+
+/** A judge spec's `judgeRef` or `model` — exactly one, validated. */
+export function prepareJudge(params: { raw: Record<string, unknown>; fail: Fail }): JudgeSpec {
+  const { raw, fail } = params;
+  const hasRef = raw.judgeRef !== undefined;
+  const hasModel = raw.model !== undefined;
+  if (hasRef === hasModel) return fail("needs exactly one of judgeRef or model");
+  if (hasRef) {
+    if (!isNonEmptyString(raw.judgeRef)) return fail("judgeRef must be a non-empty string");
+    return { judgeRef: raw.judgeRef };
+  }
+  const model = raw.model as Record<string, unknown> | null;
+  if (
+    typeof model !== "object" ||
+    model === null ||
+    !isNonEmptyString(model.provider) ||
+    !isNonEmptyString(model.id)
+  ) {
+    return fail("model must be { provider, id } with non-empty strings");
+  }
+  return { model: { provider: model.provider, id: model.id } };
 }
 
 function stringList(params: { raw: unknown; fail: Fail; at: string }): string[] {

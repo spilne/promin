@@ -140,9 +140,45 @@ export type {
   RunDiff,
   StoredEvalRun,
 } from "../../server/routes/evals.ts";
+import type {
+  LiveAggregatesResponse,
+  LiveScoresResponse,
+  LiveSummaryResponse,
+  ScorerCatalogResponse,
+} from "../../server/routes/evals-live.ts";
+export type {
+  LiveAggregatesResponse,
+  LiveScoreBucket,
+  LiveScoreRecord,
+  LiveScorerRef,
+  LiveScorerSummary,
+  LiveSummaryResponse,
+  ScorerCatalogEntry,
+  ScorerCatalogResponse,
+} from "../../server/routes/evals-live.ts";
+export type { AgentsListResponse };
 import { readResumableSse, SseHttpError, subscribeSse, type SseMessage } from "./sse.ts";
 
 const BASE = ""; // served from same origin
+
+/** Filters of the live-score reads. */
+export interface LiveScoreParams {
+  namespaceId: string;
+  agentId?: string;
+  agentVersion?: string;
+  scorerId?: string;
+  threadId?: string;
+  from?: number;
+  to?: number;
+}
+
+function liveQuery(params: object): string {
+  const qp = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") qp.set(key, String(value));
+  }
+  return qp.toString();
+}
 
 /** Attempts a GET gets in all before its failure surfaces. */
 const GET_ATTEMPTS = 3;
@@ -1397,6 +1433,25 @@ export const api = {
       method: "DELETE",
     });
   },
+  getScorerCatalog(): Promise<ScorerCatalogResponse> {
+    return req<ScorerCatalogResponse>("/api/evals/scorers");
+  },
+  listLiveScores(
+    params: LiveScoreParams & {
+      maxValue?: number;
+      passed?: boolean;
+      limit?: number;
+      cursor?: string;
+    },
+  ): Promise<LiveScoresResponse> {
+    return req<LiveScoresResponse>(`/api/evals/live/scores?${liveQuery(params)}`);
+  },
+  liveAggregates(params: LiveScoreParams & { bucketMs?: number }): Promise<LiveAggregatesResponse> {
+    return req<LiveAggregatesResponse>(`/api/evals/live/aggregates?${liveQuery(params)}`);
+  },
+  liveSummary(params: LiveScoreParams): Promise<LiveSummaryResponse> {
+    return req<LiveSummaryResponse>(`/api/evals/live/summary?${liveQuery(params)}`);
+  },
   getThreadTrace(
     id: string,
     threadId: string,
@@ -1447,6 +1502,7 @@ export const api = {
       resourceId?: string;
       workflowId: string;
       rating: "positive" | "negative";
+      comment?: string;
       expected?: string;
     },
   ): Promise<{ caseId: string; datasetId: string }> {

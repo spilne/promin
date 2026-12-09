@@ -391,11 +391,15 @@ export class ZoryaServer {
     if (config.retention) {
       this.retention = new RunRetention({
         storage,
+        ...(config.evals?.live !== undefined && { liveScores: config.evals.live.store }),
         config: config.retention,
         cluster,
         clock,
-        onSwept: ({ deleted }) => {
+        onSwept: ({ deleted, liveScoresDeleted }) => {
           if (deleted > 0) this.logger.log(`[zorya] retention: deleted ${deleted} ended runs`);
+          if (liveScoresDeleted !== undefined && liveScoresDeleted > 0) {
+            this.logger.log(`[zorya] retention: deleted ${liveScoresDeleted} live scores`);
+          }
         },
         onError: (err) => this.logger.warn("[zorya] retention sweep failed", err),
       });
@@ -513,6 +517,7 @@ export class ZoryaServer {
           evalRuns: evals?.runs,
           evalGates: evals?.gates,
           evalDatasets: evals?.datasets,
+          evalLiveScores: evals?.live?.store,
           workflowBuilderStore: config.workflowBuilder?.store,
           ...Object.fromEntries(
             this.channels.map((channel) => [

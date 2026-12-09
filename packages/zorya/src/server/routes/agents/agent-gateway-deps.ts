@@ -98,6 +98,7 @@ import type {
 } from "@promin/workflow";
 import type { McpRecipeChecker, ScopeAuthorizer } from "../agent-gateway-kit.ts";
 import type { PromotionGate } from "../evals.ts";
+import type { LiveTurnHook } from "../../services/evals/live-scoring.ts";
 import type { TurnStreamHub } from "./agent-sse.ts";
 import type { Principal, ZoryaSecurity } from "../../security/index.ts";
 import type { RunWatcherPool } from "../../run-poll-watcher.ts";
@@ -364,6 +365,11 @@ export interface AgentGatewayDeps {
    * evals service: the agent's eval gate (409 `eval_gate_failed`).
    */
   readonly promotionGate?: PromotionGate;
+  /**
+   * Live scoring (`ZoryaLiveScoring`): the turn routes hand each turn's run
+   * to it, and it samples and scores them off the request path.
+   */
+  readonly liveScoring?: LiveTurnHook;
 }
 
 /**

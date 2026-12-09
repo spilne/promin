@@ -16,6 +16,7 @@ import { budget } from "../scorers/budget.ts";
 import { exactMatch } from "../scorers/exact-match.ts";
 import { jsonMatch } from "../scorers/json-match.ts";
 import { llmJudge } from "../scorers/llm-judge.ts";
+import { PACK_SCORERS } from "../scorers/pack/registry.ts";
 import { regexMatch } from "../scorers/regex-match.ts";
 import { retrievalRecall } from "../scorers/retrieval-recall.ts";
 import { setMatch } from "../scorers/set-match.ts";
@@ -24,14 +25,27 @@ import { toolTrajectory } from "../scorers/tool-trajectory.ts";
 import { storedDataset } from "../storage/stored-dataset.ts";
 import type { EvalDatasetStore, EvalRunStore } from "../storage/types.ts";
 import type { EvalDataset, EvalReporter, EvalTarget, Scorer } from "../types.ts";
-import type { DatasetSpec, EvalSuite, RegisteredEvalSuite, ScorerSpec } from "./types.ts";
+import type {
+  DatasetSpec,
+  EvalSuite,
+  JudgeModelRef,
+  JudgeSpec,
+  RegisteredEvalSuite,
+  ScorerSpec,
+} from "./types.ts";
 
 /** Runtime injectables the seams that can't self-resolve need. */
 export interface ResolveEvalSuiteDeps {
   /** Required only when the suite uses a `stored` dataset. */
   readonly datasetStore?: EvalDatasetStore;
-  /** Judge LLMs by ref — required only for `llmJudge` scorer specs. */
+  /** Judge LLMs by ref — for judge scorer specs that name a `judgeRef`. */
   readonly judges?: Readonly<Record<string, LLMProvider>>;
+  /**
+   * Judge LLMs by model — for judge scorer specs that name a `model`
+   * (`{ provider, id }`), resolved the way the host resolves agent models
+   * (e.g. its `ModelCatalog`). Undefined for a model it does not know.
+   */
+  readonly models?: (model: JudgeModelRef) => LLMProvider | undefined;
   /**
    * Whether `jsonl` datasets (a file path on this host) may be read.
    * Default true; a server running operator-submitted suites turns it off.
@@ -58,7 +72,7 @@ export function resolveEvalSuite(params: {
   const deps = params.deps ?? {};
   return {
     dataset: resolveDataset({ spec: suite.dataset, deps }),
-    scorers: suite.scorers.map((spec) => resolveScorer({ spec, deps })),
+    scorers: suite.scorers.map((spec) => resolveScorerSpec({ spec, deps })),
     ...(suite.samplesPerCase !== undefined && { samplesPerCase: suite.samplesPerCase }),
     ...(suite.concurrency !== undefined && { concurrency: suite.concurrency }),
     ...(suite.passThreshold !== undefined && { passThreshold: suite.passThreshold }),
@@ -135,7 +149,7 @@ function resolveDataset(params: {
   }
 }
 
-function resolveScorer(params: {
+export function resolveScorerSpec(params: {
   readonly spec: ScorerSpec;
   readonly deps: ResolveEvalSuiteDeps;
 }): Scorer {
@@ -190,15 +204,15 @@ function resolveScorer(params: {
       });
     case "setMatch":
       return setMatch({ ...(spec.metric !== undefined && { metric: spec.metric }), ...common });
-    case "llmJudge": {
-      const judge = deps.judges?.[spec.judgeRef];
-      if (judge === undefined) {
-        throw new Error(
-          `resolveEvalSuite: llmJudge references judge "${spec.judgeRef}", absent from deps.judges`,
-        );
-      }
-      return llmJudge({ judge, rubric: spec.rubric, ...common });
-    }
+    case "llmJudge":
+      return llmJudge({ judge: resolveJudge({ spec, deps }), rubric: spec.rubric, ...common });
+    case "faithfulness":
+    case "hallucination":
+    case "answerRelevancy":
+    case "toxicity":
+    case "bias":
+    case "toolCallAccuracy":
+      return PACK_SCORERS[spec.kind]({ judge: resolveJudge({ spec, deps }), ...common });
   }
 }
 
@@ -223,4 +237,35 @@ function withOverrides(params: {
     ...(spec.required !== undefined && { required: spec.required }),
     score: async (input) => ({ ...(await scorer.score(input)), scorerId: spec.id ?? scorer.id }),
   };
+}
+
+/**
+ * The judge LLM a judge scorer spec names: its `judgeRef` from
+ * `deps.judges`, else its `model` from `deps.models`. Throws when neither
+ * resolves.
+ */
+export function resolveJudge(params: {
+  readonly spec: JudgeSpec & { readonly kind: string };
+  readonly deps: ResolveEvalSuiteDeps;
+}): LLMProvider {
+  const { spec, deps } = params;
+  if (spec.judgeRef !== undefined) {
+    const judge = deps.judges?.[spec.judgeRef];
+    if (judge === undefined) {
+      throw new Error(
+        `resolveEvalSuite: ${spec.kind} references judge "${spec.judgeRef}", absent from deps.judges`,
+      );
+    }
+    return judge;
+  }
+  if (spec.model !== undefined) {
+    const judge = deps.models?.(spec.model);
+    if (judge === undefined) {
+      throw new Error(
+        `resolveEvalSuite: ${spec.kind} names model "${spec.model.provider}/${spec.model.id}", which the host does not provide`,
+      );
+    }
+    return judge;
+  }
+  throw new Error(`resolveEvalSuite: ${spec.kind} needs a judgeRef or a model`);
 }

@@ -1521,6 +1521,18 @@ const evals = new ZoryaEvals({
   workflows,
   agents,
   seed: DEMO_EVAL_SUITES,
+  // Live scoring — the Evals page's Live tab. The host names the scorers
+  // agent recipes may reference from `backend.liveScoring.scorerRefs`
+  // (weather-bot's recipe uses both). Deterministic ones here, so no judge
+  // LLM is needed; pass `judge: { judgeRef }` with `judges` to also offer
+  // the judge pack (faithfulness, toxicity, …) under its kind names.
+  live: {
+    store: stack.liveScoreStore,
+    scorers: {
+      latency: { kind: "budget", maxLatencyMs: 10_000 },
+      mentionsWeather: { kind: "regexMatch", pattern: "weather|°|rain|sun", flags: "i" },
+    },
+  },
 });
 
 console.log(

@@ -2,7 +2,12 @@ import { buildAgentTrace, type Message } from "@promin/agent";
 import type { EvalCase, EvalDatasetStore } from "@promin/evals";
 import { z } from "zod";
 import { json, jsonError, readJson } from "../../router.ts";
-import { feedbackDatasetId, regressionDatasetId } from "../../services/evals/feedback-datasets.ts";
+import {
+  RATE_ALERT_WINDOW_MS,
+  feedbackDatasetId,
+  rateRose,
+  regressionDatasetId,
+} from "../../services/evals/feedback-datasets.ts";
 import type { AgentGatewayDeps } from "./agent-gateway-deps.ts";
 import {
   loadScopedAgent,
@@ -277,12 +282,12 @@ export function getAgentFeedbackTrend(deps: AgentGatewayDeps, datasets: EvalData
           Math.max(1, selected.length),
       };
     };
-    const recent = window(0, 7 * 86_400_000);
-    const previous = window(7 * 86_400_000, 14 * 86_400_000);
-    const alert =
-      recent.count >= 5 &&
-      previous.count >= 5 &&
-      recent.negativeRate - previous.negativeRate >= 0.2;
+    const recent = window(0, RATE_ALERT_WINDOW_MS);
+    const previous = window(RATE_ALERT_WINDOW_MS, 2 * RATE_ALERT_WINDOW_MS);
+    const alert = rateRose({
+      recent: { count: recent.count, rate: recent.negativeRate },
+      previous: { count: previous.count, rate: previous.negativeRate },
+    });
     return json(200, {
       datasetId,
       total: cases.length,

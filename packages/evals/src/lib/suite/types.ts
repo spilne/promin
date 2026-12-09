@@ -34,6 +34,23 @@ interface ScorerSpecBase {
   readonly required?: boolean;
 }
 
+/** A judge model named the way agent recipes name theirs. */
+export interface JudgeModelRef {
+  readonly provider: string;
+  readonly id: string;
+}
+
+/**
+ * Which LLM judges a judge scorer: a host-configured judge by name
+ * (`judgeRef`) or a model by `(provider, id)` (`model`). Exactly one.
+ */
+export interface JudgeSpec {
+  /** Judge LLM id — resolved against `ResolveEvalSuiteDeps.judges`. */
+  readonly judgeRef?: string;
+  /** Judge model — resolved through `ResolveEvalSuiteDeps.models`. */
+  readonly model?: JudgeModelRef;
+}
+
 /** JSON form of a `Scorer` — one variant per scorer kind. */
 export type ScorerSpec =
   | (ScorerSpecBase & { readonly kind: "exactMatch" })
@@ -43,12 +60,11 @@ export type ScorerSpec =
       readonly flags?: string;
     })
   | (ScorerSpecBase & { readonly kind: "jsonMatch"; readonly exact?: boolean })
-  | (ScorerSpecBase & {
-      readonly kind: "llmJudge";
-      /** Judge LLM id — resolved against `ResolveEvalSuiteDeps.judges`. */
-      readonly judgeRef: string;
-      readonly rubric: string;
-    })
+  | (ScorerSpecBase &
+      JudgeSpec & {
+        readonly kind: "llmJudge";
+        readonly rubric: string;
+      })
   | (ScorerSpecBase & {
       readonly kind: "toolTrajectory";
       readonly expected: ReadonlyArray<string>;
@@ -69,7 +85,27 @@ export type ScorerSpec =
       readonly kind: "toolCalls";
       /** Applied under every case's `metadata.toolCalls`. */
       readonly defaults?: ToolCallExpectation;
-    });
+    })
+  | (ScorerSpecBase & JudgeSpec & { readonly kind: PackScorerSpecKind });
+
+/** The prebuilt LLM-judge scorers (`faithfulness`, …), all reference-free. */
+export type PackScorerSpecKind =
+  | "faithfulness"
+  | "hallucination"
+  | "answerRelevancy"
+  | "toxicity"
+  | "bias"
+  | "toolCallAccuracy";
+
+/** The prebuilt LLM-judge scorer kinds a suite may name. */
+export const PACK_SCORER_SPEC_KINDS: ReadonlyArray<PackScorerSpecKind> = [
+  "faithfulness",
+  "hallucination",
+  "answerRelevancy",
+  "toxicity",
+  "bias",
+  "toolCallAccuracy",
+];
 
 /** The scorer kinds a suite may name. */
 export const SCORER_SPEC_KINDS: ReadonlyArray<ScorerSpec["kind"]> = [
@@ -82,6 +118,7 @@ export const SCORER_SPEC_KINDS: ReadonlyArray<ScorerSpec["kind"]> = [
   "retrievalRecall",
   "setMatch",
   "toolCalls",
+  ...PACK_SCORER_SPEC_KINDS,
 ];
 
 export interface EvalSuiteMetadata {

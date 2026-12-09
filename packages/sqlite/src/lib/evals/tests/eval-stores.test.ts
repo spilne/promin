@@ -12,14 +12,17 @@ import {
   EVAL_SUITE_FIXTURE,
   evalDatasetStoreTestSuite,
   evalRunStoreTestSuite,
+  liveScoreStoreTestSuite,
 } from "@promin/evals/testing";
 import { SqliteVersionedRegistry } from "../../agent/versioned-registry.ts";
 import { SqliteEvalDatasetStore } from "../eval-dataset-store.ts";
 import { SqliteEvalGateRegistry, SqliteEvalSuiteRegistry } from "../eval-registries.ts";
 import { SqliteEvalRunStore } from "../eval-run-store.ts";
+import { SqliteLiveScoreStore } from "../live-score-store.ts";
 
 evalRunStoreTestSuite(() => SqliteEvalRunStore.make({ db: new Database(":memory:") }));
 evalDatasetStoreTestSuite(() => SqliteEvalDatasetStore.make({ db: new Database(":memory:") }));
+liveScoreStoreTestSuite(() => SqliteLiveScoreStore.make({ db: new Database(":memory:") }));
 versionedRegistryKindTestSuite({
   name: "SqliteVersionedRegistry (eval suites)",
   factory: ({ kind, clock }) =>

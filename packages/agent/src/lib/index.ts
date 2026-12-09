@@ -30,6 +30,7 @@ export {
   budgetOverrun,
   BudgetExceededError,
   EMPTY_USAGE,
+  llmCallUsage,
   parseTurnBudget,
   remainingBudget,
   tightenBudget,
@@ -420,6 +421,7 @@ export type {
   ContextBudgetRecipe,
   AgentKnowledgeRecipe,
   AgentKnowledgeMode,
+  AgentLiveScoringRecipe,
 } from "./registry/types.ts";
 export { AGENT_DRAFT_ID_PREFIX, DEFAULT_AGENT_METADATA } from "./registry/types.ts";
 

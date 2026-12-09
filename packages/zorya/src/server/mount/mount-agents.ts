@@ -181,6 +181,7 @@ export function mountAgents(params: {
         }),
       }),
     }),
+    ...(params.evals?.live !== undefined && { liveScoring: params.evals.live }),
     clock,
     storage: params.storage,
     ...(params.runWatchers !== undefined && {
@@ -363,6 +364,7 @@ export function mountAgents(params: {
       registry: agents.registry,
       clock,
       ...(params.mcp !== undefined && { mcp: params.mcp }),
+      ...(params.evals?.live !== undefined && { live: params.evals.live }),
     }),
   );
   org(

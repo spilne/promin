@@ -16,8 +16,14 @@
 //
 // The first sweep runs one interval after start, not at boot, so it never
 // competes with startup recovery.
+//
+// With a live-score store (the evals service's live scoring), each sweep
+// also deletes live scores sampled more than `maxAgeMs` ago, in the same
+// bounded batches; their cutoff is computed on the app clock that stamped
+// `sampledAt`.
 // ---------------------------------------------------------------------------
 
+import type { LiveScoreStore } from "@promin/evals";
 import type { WallClock, WorkflowStorage } from "@promin/workflow";
 import { leaderElectionFor, type ZoryaCluster } from "./cluster.ts";
 import { LeaderLoop } from "./run-maintenance.ts";
@@ -36,6 +42,8 @@ export interface RunRetentionConfig {
 export interface RunRetentionReport {
   /** Runs deleted. */
   readonly deleted: number;
+  /** Live scores deleted; present when the sweep covers a live-score store. */
+  readonly liveScoresDeleted?: number;
   /** Set when another instance holds the retention leadership (or this one is stopping). */
   readonly skipped?: "not_leader";
 }
@@ -65,6 +73,8 @@ export function validateRunRetentionConfig(config: RunRetentionConfig): void {
 export class RunRetention {
   readonly name = "retention";
   private readonly storage: WorkflowStorage;
+  private readonly liveScores: LiveScoreStore | undefined;
+  private readonly clock: WallClock;
   private readonly maxAgeMs: number;
   private readonly batchSize: number;
   private readonly loop: LeaderLoop;
@@ -76,6 +86,11 @@ export class RunRetention {
 
   constructor(params: {
     readonly storage: WorkflowStorage;
+    /**
+     * Live scores to sweep with the runs: those sampled more than
+     * `maxAgeMs` ago (on `clock`, the clock that stamped them).
+     */
+    readonly liveScores?: LiveScoreStore;
     readonly config: RunRetentionConfig;
     readonly cluster: ZoryaCluster | undefined;
     readonly clock: WallClock;
@@ -84,6 +99,8 @@ export class RunRetention {
   }) {
     validateRunRetentionConfig(params.config);
     this.storage = params.storage;
+    this.liveScores = params.liveScores;
+    this.clock = params.clock;
     this.maxAgeMs = params.config.maxAgeMs;
     this.batchSize = params.config.batchSize ?? DEFAULT_RETENTION_BATCH_SIZE;
     this.onSwept = params.onSwept;
@@ -139,8 +156,18 @@ export class RunRetention {
       });
       deleted += batch;
       if (batch < this.batchSize) break;
+      if (!(await this.loop.stillLeading())) return { deleted };
+    }
+    if (this.liveScores === undefined) return { deleted };
+    // Live scores are stamped by the app clock, so the cutoff is too.
+    const before = this.clock.currentTimeMs() - this.maxAgeMs;
+    let liveScoresDeleted = 0;
+    for (;;) {
+      const batch = await this.liveScores.purge({ before, limit: this.batchSize });
+      liveScoresDeleted += batch;
+      if (batch < this.batchSize) break;
       if (!(await this.loop.stillLeading())) break;
     }
-    return { deleted };
+    return { deleted, liveScoresDeleted };
   }
 }

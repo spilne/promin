@@ -41,6 +41,9 @@ import {
   type EvalSuiteInput,
   type EvalSuiteRegistry,
   type EvalTarget,
+  type LiveScoreStore,
+  type JudgeSpec,
+  type ScorerSpec,
   type RegisteredEvalGate,
   type RegisteredEvalSuite,
   type ResolvedEvalSuite,
@@ -66,6 +69,7 @@ import {
   type EvalRunWorkflowOutput,
 } from "./eval-run-workflow.ts";
 import { readsForeignFeedback } from "./feedback-datasets.ts";
+import { ZoryaLiveScoring } from "./live-scoring.ts";
 
 /** Default cap on a run's concurrent cases. */
 export const DEFAULT_EVAL_MAX_CONCURRENCY = 4;
@@ -102,6 +106,21 @@ export interface ZoryaEvalsConfig {
   maxConcurrency?: number;
   /** Suites registered at `start()`. */
   seed?: ReadonlyArray<EvalSuiteSeed>;
+  /**
+   * Live scoring of production turns (`ZoryaLiveScoring`): the store scores
+   * land in and the named scorers agent recipes reference from
+   * `backend.liveScoring.scorerRefs`. Judges come from `judges` and the
+   * agents' model catalog; judge spend goes to the agents' budget ledger.
+   */
+  live?: {
+    readonly store: LiveScoreStore;
+    /** Named live scorers (`ScorerSpec` JSON, reference-free kinds). */
+    readonly scorers?: Readonly<Record<string, ScorerSpec>>;
+    /** Default judge for the prebuilt judge pack, offered under its kind names. */
+    readonly judge?: JudgeSpec;
+    /** Scoring faults. Default: `console.warn`. */
+    readonly onError?: (err: unknown) => void;
+  };
   clock?: WallClock;
 }
 
@@ -160,6 +179,8 @@ export class ZoryaEvals {
   readonly workflows: LocalWorkflows;
   readonly agents: ZoryaAgents;
   private endpoints: ZoryaMcpEndpoints | undefined;
+  /** Live scoring of production turns, when configured (`config.live`). */
+  readonly live?: ZoryaLiveScoring;
   /** The eval-run workflow, defined on `workflows` under `EVAL_RUN_WORKFLOW_NAME`. */
   readonly workflow: Workflow<EvalRunWorkflowInput, EvalRunWorkflowOutput>;
 
@@ -186,6 +207,18 @@ export class ZoryaEvals {
     }).concurrency;
     this.seed = config.seed ?? [];
     this.clock = config.clock ?? SystemWallClock;
+    if (config.live) {
+      this.live = new ZoryaLiveScoring({
+        store: config.live.store,
+        ...(config.live.scorers !== undefined && { scorers: config.live.scorers }),
+        ...(config.live.judge !== undefined && { judge: config.live.judge }),
+        ...(config.judges !== undefined && { judges: config.judges }),
+        ...(config.agents.models !== undefined && { models: config.agents.models }),
+        ...(config.agents.budgets !== undefined && { ledger: config.agents.budgets.ledger }),
+        ...(config.live.onError !== undefined && { onError: config.live.onError }),
+        clock: this.clock,
+      });
+    }
     this.workflow = createEvalRunWorkflow({
       steps: {
         plan: (p) => this.plan(p),
@@ -310,6 +343,11 @@ export class ZoryaEvals {
     // so progress reads find the run from the moment this answers.
     await this.runs.start(this.startParams({ runId, input, resolved, totalCases: cases.length }));
     return { runId };
+  }
+
+  /** Names of the host judges judge scorers may name by `judgeRef`, ascending. */
+  get judgeRefs(): string[] {
+    return Object.keys(this.judges ?? {}).sort();
   }
 
   /** The MCP endpoints benchmarks run against, when configured. */
@@ -680,6 +718,8 @@ export class ZoryaEvals {
         allowJsonl: false,
         ...(this.datasets !== undefined && { datasetStore: this.datasets }),
         ...(this.judges !== undefined && { judges: this.judges }),
+        // Judge scorers may name a model like an agent recipe does.
+        models: (model) => this.agents.models?.get(model.provider, model.id)?.llm,
       },
     });
   }

@@ -139,7 +139,9 @@ ended more than `maxAgeMs` ago, together with everything stored for them.
 Each sweep deletes in bounded batches until nothing expired is left, so
 one large backlog does not become one long delete. Running, suspended and
 pending runs are never touched. The age is measured against the storage's
-own clock, the one that stamped `completedAt`.
+own clock, the one that stamped `completedAt`. With live scoring configured
+(`ZoryaEvals.live`), each sweep also deletes live scores sampled more than
+`maxAgeMs` ago.
 
 ```ts
 const server = new ZoryaServer({
@@ -352,7 +354,7 @@ const server = ZoryaServer.builder()
 | `agents`              | none                    | `ZoryaAgents`: the agent gateway, plus memory, instances and roles when their stores are set.                                                                                                                                                                                                                                                                                                                                                                |
 | `skills`, `fragments` | none                    | Registry services with CRUD routes.                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `dags`                | none                    | `ZoryaDags`: versioned DAG CRUD and runs, including typed agent output, decision, transform and approval nodes, conditional routing, `forEach` fan-out and bounded `repeat`. Approval nodes and agent nodes with `approvals: "wait"` appear in the signals inbox. It defines the internal DAG workflow on `LocalWorkflows` (which must be in `workflows`); `POST /api/dags/:id/run` answers 202 with the run id, and each agent attempt runs as a child run. |
-| `evals`               | none                    | `ZoryaEvals`: eval suites, durable eval runs and promotion gates (`/api/evals/*`, the Evals page). Defines the eval-run workflow (internal) on its `LocalWorkflows`; the agent promote route enforces each agent's gate. See [Evals](#evals).                                                                                                                                                                                                                |
+| `evals`               | none                    | `ZoryaEvals`: eval suites, durable eval runs, promotion gates and live scoring (`/api/evals/*`, the Evals page). Defines the eval-run workflow (internal) on its `LocalWorkflows`; the agent promote route enforces each agent's gate. See [Evals](#evals).                                                                                                                                                                                                  |
 | `workflowBuilder`     | none                    | `ZoryaWorkflowBuilder`: the Builder page and `/api/workflow-builder/*`. Its `LocalWorkflows` layer must be in `workflows`. See [Workflow builder](#workflow-builder).                                                                                                                                                                                                                                                                                        |
 | `secrets`             | none                    | `SecretsStorage` for `/api/secrets` and BYOK credential resolution.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `mcp`                 | none                    | `ZoryaMcpServers`: the MCP server allowlist recipes attach from, recipe http endpoints on or off, and the shared client pool. Without it recipes cannot attach MCP servers. See [Agent MCP servers](#agent-mcp-servers).                                                                                                                                                                                                                                     |
@@ -519,7 +521,7 @@ line; internal detail never reaches the caller.
 | Namespaces   | `GET/POST /api/namespaces` (`?status=active\|archived`), `GET/PATCH/DELETE /api/namespaces/:id`; without a registry only `GET`, with `configured: false`                                                                                                                              |
 | Agents       | `/api/agents` CRUD, `/api/agents/_catalog/*`, `_sources`, `_draft`, `/api/agents/:id/{versions,promote,clone,extract-role,invoke,stream,threads,...}`                                                                                                                                 |
 | Agent data   | `/api/memory/*`, `/api/instances`, `/api/agents/:id/instances/*`, `/api/roles/*`, `/api/skills/*`, `/api/fragments/*`, `/api/secrets/*`, `/api/dags/*`, `/api/remote-deployments/*`                                                                                                   |
-| Evals        | `/api/evals/suites` (versioned), `POST/GET /api/evals/runs`, `GET /api/evals/runs/:runId`, `POST .../cancel`, `GET /api/evals/compare`, `/api/evals/gates/:agentId` (GET/PUT/DELETE)                                                                                                  |
+| Evals        | `/api/evals/suites` (versioned), `POST/GET /api/evals/runs`, `GET /api/evals/runs/:runId`, `POST .../cancel`, `GET /api/evals/compare`, `/api/evals/gates/:agentId` (GET/PUT/DELETE), `GET /api/evals/scorers`, `GET /api/evals/live/{scores,aggregates,summary}`                     |
 | Worker plane | `/ws/worker`, `POST /rpc/storage`, `POST /rpc/worker`, `/api/advertisements`, `/api/worker-protocol/{claim-starts,heartbeat-start/:id,complete-start/:id,release-start/:id,starts}`                                                                                                   |
 | Webhooks     | `POST /webhooks/:source/:agentId`                                                                                                                                                                                                                                                     |
 
@@ -1196,6 +1198,76 @@ suiteVersion?, scorerId? }`. While an enabled gate is set, a version of that
 The demo registers the demo agents' suites from `examples/evals/suites.ts`.
 CI runs them all offline with scripted LLMs (`bun run evals:ci`) and fails on
 a score below `examples/evals/thresholds.json`.
+
+#### Live scoring
+
+Live scoring scores a sample of agents' production turns with the same
+scorers suites use. The **Live** tab on the Evals page shows the results.
+
+```ts
+const evals = new ZoryaEvals({
+  // ...suites, runs, datasets, workflows, agents
+  judges: { haiku: anthropic("claude-haiku") },
+  live: {
+    store: stack.liveScoreStore, // a LiveScoreStore (SQLite, Postgres, in memory)
+    // Named live scorers recipes may reference (ScorerSpec JSON).
+    scorers: {
+      latency: { kind: "budget", maxLatencyMs: 10_000 },
+      strictTone: { kind: "toxicity", judgeRef: "haiku", threshold: 0.9 },
+    },
+    // Offer the judge pack (faithfulness, hallucination, answerRelevancy,
+    // toxicity, bias, toolCallAccuracy) under its kind names.
+    judge: { judgeRef: "haiku" },
+  },
+});
+```
+
+- **Config lives on the agent recipe**: `backend.liveScoring = { scorerRefs,
+sampling?: { rate }, maxConcurrent? }`. You edit it in the agent editor's
+  **Live scoring** section, and it is versioned with the recipe. Each ref
+  names a scorer in the host's catalog: `live.scorers` plus, with
+  `live.judge`, the six judge-pack kinds. Only reference-free scorer kinds
+  are accepted, because a production turn has no expected answer. Saving a
+  recipe that names an unknown ref, or saving one with `liveScoring` on a
+  server without live scoring, answers 400 `invalid_live_scoring`.
+  `GET /api/evals/scorers` lists the catalog (`live.refs`) along with every
+  scorer kind and the host's judges and models. Remote backends and
+  Designer drafts are not scored.
+- **Off the request path**: the agent routes hand each one-shot invoke,
+  stream and thread turn to `ZoryaLiveScoring` once they have its run. The
+  turn is sampled deterministically by its workflow id, so a retried or
+  replayed turn samples the same way. A sampled turn is scored after it
+  settles. At most `maxConcurrent` turns per agent version (default 4) are
+  scored at once, and the rest are dropped. A scorer fault goes to
+  `live.onError`, never to the turn. Turns resumed after an approval, and
+  scheduled turns, are not scored.
+- **Judge spend**: judge scorers name a host judge (`judgeRef`) or a model
+  (`model: { provider, id }`, resolved and priced through the agents'
+  `ModelCatalog`). Each judge call's tokens and cost go into the agents'
+  budget ledger under turn id `live-score:<runId>` in the turn's namespace.
+  Scoring therefore counts against namespace budgets, and the prefix tells
+  it apart from agent turns.
+- **Reading scores**: `GET /api/evals/live/scores` returns records newest
+  first and takes these filters: `namespaceId`, `agentId`, `agentVersion`,
+  `scorerId`, `threadId`, `runId`, `from` / `to`, `passed`, `maxValue`,
+  `limit`, `cursor`. `GET /api/evals/live/aggregates` returns count, mean and
+  pass rate per scorer; `bucketMs` with `from` and `to` splits them into at
+  most 2,000 buckets. `GET /api/evals/live/summary` compares this week with
+  last week per scorer. It raises a `fail-rate-rise` alert by the same rule
+  as the operator feedback trend: at least five thresholded scores each week
+  and a rise of 20 points. With `authorizeScope`, every read needs a
+  `namespaceId` the caller may act in, and the agent when it names one, as
+  for eval runs.
+- **Live tab**: per agent, it shows the week-over-week summary next to the
+  operator feedback trend, a per-scorer trend over 24 hours, 7 days or 30
+  days, and the recent failing scores with links to the thread and the run.
+  **Add to dataset** rates the turn negative through the operator feedback
+  route above, with an optional expected answer. The turn joins the agent's
+  feedback dataset, and with an expected answer its regression dataset, so
+  candidate-version runs replay it. One-shot invokes have no thread to rate.
+  The agent page shows a one-line 7-day summary that links to the tab.
+- **Retention**: with `retention` set, each sweep also deletes live scores
+  sampled more than `maxAgeMs` ago (`LiveScoreStore.purge`, in batches).
 
 ### Workflow builder
 

@@ -8,7 +8,8 @@
 // progress), the selected run's per-case results and scores, and a
 // side-by-side comparison of two runs (e.g. the active version vs a
 // draft). Below: the promotion gates — "a version of agent X becomes
-// active only once this suite scored at least T on it".
+// active only once this suite scored at least T on it". The Live tab
+// (`LiveScoresPanel`) shows live scores of production turns.
 // ---------------------------------------------------------------------------
 
 import { useEffect, useMemo, useState } from "preact/hooks";
@@ -24,14 +25,18 @@ import { useNamespace } from "../../hooks/use-namespace.ts";
 import { formatRelative } from "../../lib/format.ts";
 import { Page, PageHeader } from "../ui/page.tsx";
 import { VersionsPanel } from "../ui/versions-panel.tsx";
+import { LiveScoresPanel } from "./live-scores-panel.tsx";
 
 /** How often a running run is re-read. */
 const PROGRESS_POLL_MS = 1_000;
 
-export function EvalsPage() {
+type EvalsTab = "suites" | "live";
+
+export function EvalsPage(props: { initialTab?: EvalsTab; initialAgent?: string }) {
   const { data, loading, error, refresh } = useFetch(() => api.listEvalSuites(), [], 0);
   const suites = data?.suites ?? [];
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tab, setTab] = useState<EvalsTab>(props.initialTab ?? "suites");
 
   useEffect(() => {
     if (selectedId === null && suites.length > 0) setSelectedId(suites[0]!.id);
@@ -74,44 +79,69 @@ export function EvalsPage() {
         }
       />
 
-      <div class="grid grid-cols-1 md:grid-cols-[280px_1fr] gap-4 min-h-[50vh]">
-        <aside class="card bg-base-100 shadow overflow-hidden self-start">
-          {suites.length === 0 ? (
-            <div class="p-4 text-xs text-base-content/40 text-center">No suites yet.</div>
-          ) : (
-            <ul class="divide-y divide-base-300">
-              {suites.map((s) => (
-                <li>
-                  <button
-                    class={`w-full text-left p-3 hover:bg-base-200 ${selectedId === s.id ? "bg-base-200" : ""}`}
-                    onClick={() => setSelectedId(s.id)}
-                  >
-                    <div class="font-mono text-sm">{s.id}</div>
-                    <div class="text-[10px] text-base-content/50 mt-0.5">
-                      {s.version} · {datasetSize(s)} cases · {s.scorers.length} scorers
-                    </div>
-                    {s.description && (
-                      <div class="text-[11px] text-base-content/60 mt-1 line-clamp-2">
-                        {s.description}
-                      </div>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </aside>
-
-        {selected ? (
-          <SuiteDetail key={selected.id} suite={selected} onChanged={refresh} />
-        ) : (
-          <div class="card bg-base-100 shadow flex items-center justify-center text-sm text-base-content/40 p-8">
-            Select a suite from the left.
-          </div>
-        )}
+      <div role="tablist" class="tabs tabs-boxed w-fit">
+        <button
+          role="tab"
+          class={`tab ${tab === "suites" ? "tab-active" : ""}`}
+          onClick={() => setTab("suites")}
+        >
+          Suites
+        </button>
+        <button
+          role="tab"
+          class={`tab ${tab === "live" ? "tab-active" : ""}`}
+          onClick={() => setTab("live")}
+        >
+          Live
+        </button>
       </div>
 
-      <GatesPanel suites={suites} />
+      {tab === "live" ? (
+        <LiveScoresPanel
+          {...(props.initialAgent !== undefined && { initialAgent: props.initialAgent })}
+        />
+      ) : (
+        <>
+          <div class="grid grid-cols-1 md:grid-cols-[280px_1fr] gap-4 min-h-[50vh]">
+            <aside class="card bg-base-100 shadow overflow-hidden self-start">
+              {suites.length === 0 ? (
+                <div class="p-4 text-xs text-base-content/40 text-center">No suites yet.</div>
+              ) : (
+                <ul class="divide-y divide-base-300">
+                  {suites.map((s) => (
+                    <li>
+                      <button
+                        class={`w-full text-left p-3 hover:bg-base-200 ${selectedId === s.id ? "bg-base-200" : ""}`}
+                        onClick={() => setSelectedId(s.id)}
+                      >
+                        <div class="font-mono text-sm">{s.id}</div>
+                        <div class="text-[10px] text-base-content/50 mt-0.5">
+                          {s.version} · {datasetSize(s)} cases · {s.scorers.length} scorers
+                        </div>
+                        {s.description && (
+                          <div class="text-[11px] text-base-content/60 mt-1 line-clamp-2">
+                            {s.description}
+                          </div>
+                        )}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </aside>
+
+            {selected ? (
+              <SuiteDetail key={selected.id} suite={selected} onChanged={refresh} />
+            ) : (
+              <div class="card bg-base-100 shadow flex items-center justify-center text-sm text-base-content/40 p-8">
+                Select a suite from the left.
+              </div>
+            )}
+          </div>
+
+          <GatesPanel suites={suites} />
+        </>
+      )}
     </Page>
   );
 }

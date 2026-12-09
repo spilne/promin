@@ -210,7 +210,7 @@ export function createAgent(deps: AgentGatewayDeps) {
     if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
       return jsonError(400, "invalid_enabled");
     }
-    const backend = parseBackend({ raw: body.backend, mcp: deps.mcp });
+    const backend = parseBackend({ raw: body.backend, mcp: deps.mcp, live: deps.liveScoring });
     if ("error" in backend) return jsonError(400, backend.error, backend.message);
     const restored = restoreRedactedSecrets({ next: backend.backend });
     if ("error" in restored) return jsonError(400, restored.error);
@@ -271,7 +271,7 @@ export function updateAgent(deps: AgentGatewayDeps) {
 
     let nextBackend = active.backend;
     if (body.backend !== undefined && body.backend !== null) {
-      const parsed = parseBackend({ raw: body.backend, mcp: deps.mcp });
+      const parsed = parseBackend({ raw: body.backend, mcp: deps.mcp, live: deps.liveScoring });
       if ("error" in parsed) return jsonError(400, parsed.error, parsed.message);
       const restored = restoreRedactedSecrets({ next: parsed.backend, existing: active.backend });
       if ("error" in restored) return jsonError(400, restored.error);

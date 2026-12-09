@@ -39,6 +39,10 @@ export interface LLMScorerConfig {
    * Default: `parseJudgement`.
    */
   readonly parse?: (reply: string) => ParsedJudgement;
+  /** Sampling temperature for the judge call. Unset: the provider's default. */
+  readonly temperature?: number;
+  /** Output token cap for the judge call. Unset: the provider's default. */
+  readonly maxTokens?: number;
 }
 
 /** The judge's reply carried no score `parseJudgement` could read unambiguously. */
@@ -61,7 +65,11 @@ export function createLLMScorer(config: LLMScorerConfig): Scorer {
     threshold: config.threshold ?? 0.5,
     ...(config.required !== undefined && { required: config.required }),
     async score(input) {
-      const response = await config.judge.chat({ messages: toMessages(config.prompt(input)) });
+      const response = await config.judge.chat({
+        messages: toMessages(config.prompt(input)),
+        ...(config.temperature !== undefined && { temperature: config.temperature }),
+        ...(config.maxTokens !== undefined && { maxTokens: config.maxTokens }),
+      });
       const reply = response.content ?? "";
       const parsed = parse(reply);
       if (!Number.isFinite(parsed.value) || parsed.value < 0 || parsed.value > 1) {
@@ -97,7 +105,7 @@ const ANY_NUMBER = new RegExp(NUMBER, "g");
 /**
  * Read a judge reply. Accepted, in order:
  *
- *   - a JSON object `{ "value" | "score": n, "reason"?, "label"? }` with n
+ *   - a JSON object `{ "value" | "score": n, "reason"?, "label" | "verdict"? }` with n
  *     in 0..1, or with `"outOf": m` / `"max": m` scaling n into 0..1;
  *   - a rating with its scale in the text: `85/100`, `8 out of 10`, `85%`;
  *   - a single number in 0..1, when it is the only number in the reply.
@@ -150,10 +158,16 @@ function parseJsonJudgement(params: { reply: string; json: string }): ParsedJudg
       detail: `value ${raw} is outside 0..1 and the reply names no scale`,
     });
   }
+  const label =
+    typeof obj.label === "string"
+      ? obj.label
+      : typeof obj.verdict === "string"
+        ? obj.verdict
+        : undefined;
   return {
     value,
     ...(typeof obj.reason === "string" && { reason: obj.reason }),
-    ...(typeof obj.label === "string" && { label: obj.label }),
+    ...(label !== undefined && { label }),
   };
 }
 

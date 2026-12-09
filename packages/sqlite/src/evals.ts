@@ -8,3 +8,7 @@ export {
   type SqliteEvalDatasetStoreConfig,
 } from "./lib/evals/eval-dataset-store.ts";
 export { SqliteEvalGateRegistry, SqliteEvalSuiteRegistry } from "./lib/evals/eval-registries.ts";
+export {
+  SqliteLiveScoreStore,
+  type SqliteLiveScoreStoreConfig,
+} from "./lib/evals/live-score-store.ts";

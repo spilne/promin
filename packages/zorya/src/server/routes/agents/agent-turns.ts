@@ -36,6 +36,7 @@ import {
 import { sameRunSecurityContext } from "@promin/workflow/storage-kit";
 import { json, jsonError, readJson, type ResolvedRouteAccess } from "../../router.ts";
 import { requestPrincipal, requestSecurityContext } from "../../security/index.ts";
+import { isDraftId } from "../agent-drafts.ts";
 import { internalError } from "../agent-gateway-kit.ts";
 import type {
   AgentGatewayDeps,
@@ -68,6 +69,7 @@ import {
   type TurnStreamOwner,
 } from "./agent-sse.ts";
 import { budgetRefusal } from "./agent-usage.ts";
+import type { LiveTurnObserver } from "../../services/evals/live-scoring.ts";
 import type {
   ApprovalRouteTargetValue,
   RemoteApprovalResumeUnsupported,
@@ -124,6 +126,49 @@ function sameApprovalSecurityBoundary(
   );
 }
 
+/**
+ * Start live scoring of a turn: the returned observer takes the turn's run
+ * once the route has it. A no-op unless the recipe sets `backend.liveScoring`
+ * and the host scores live turns; never throws, so a
+ * scoring fault can never fail the turn.
+ */
+function beginLiveTurn(params: {
+  readonly deps: AgentGatewayDeps;
+  readonly scoped: ScopedAgent;
+  readonly task: MessageContent;
+  readonly threadId?: string;
+  /** The turn's workflow id. */
+  readonly runId?: string;
+}): LiveTurnObserver {
+  const hook = params.deps.liveScoring;
+  const { scoped } = params;
+  const backend = scoped.recipe.backend;
+  // Live scoring is configured on the recipe (`backend.liveScoring`);
+  // Designer drafts are previews, not production turns.
+  if (
+    hook === undefined ||
+    backend.type !== "local" ||
+    backend.liveScoring === undefined ||
+    isDraftId(scoped.recipe.id)
+  ) {
+    return () => {};
+  }
+  try {
+    return hook.begin({
+      agentId: scoped.recipe.id,
+      agentVersion: scoped.recipe.version,
+      liveScoring: backend.liveScoring,
+      namespaceId: scoped.namespaceId,
+      resourceId: scoped.resourceId,
+      ...(params.threadId !== undefined && { threadId: params.threadId }),
+      ...(params.runId !== undefined && { runId: params.runId }),
+      input: { task: params.task },
+    });
+  } catch {
+    return () => {};
+  }
+}
+
 // ---------------------------------------------------------------------------
 // One-shot invoke + stream
 // ---------------------------------------------------------------------------
@@ -147,23 +192,24 @@ export function invokeAgent(deps: AgentGatewayDeps) {
     });
     if (scoped instanceof Response) return scoped;
 
+    const runId = agentInvokeWorkflowId({
+      namespaceId: scoped.namespaceId,
+      agentId: id,
+      runKey: key.turnKey ?? crypto.randomUUID(),
+    });
+    const observeLive = beginLiveTurn({ deps, scoped, task: parsed.task, runId });
     try {
       const out = await scoped.agent.invoke(
         { task: parsed.task },
         {
-          ...(key.turnKey !== undefined && {
-            runId: agentInvokeWorkflowId({
-              namespaceId: scoped.namespaceId,
-              agentId: id,
-              runKey: key.turnKey,
-            }),
-          }),
+          runId,
           runMetadata: {
             [AGENT_RUN_METADATA.origin]: "invoke",
             [AGENT_RUN_METADATA.agentId]: id,
           },
         },
       );
+      observeLive(out);
       const response: InvokeResponse = {
         text: await out.text,
         finishReason: await out.finishReason,
@@ -202,22 +248,23 @@ export function streamAgent(deps: AgentGatewayDeps) {
     const refused = await budgetPreflight({ deps, scoped });
     if (refused) return refused;
 
+    const runId = agentInvokeWorkflowId({
+      namespaceId: scoped.namespaceId,
+      agentId: id,
+      runKey: key.turnKey ?? crypto.randomUUID(),
+    });
+    const observeLive = beginLiveTurn({ deps, scoped, task: parsed.task, runId });
     const out = scoped.agent.stream(
       { task: parsed.task },
       {
-        ...(key.turnKey !== undefined && {
-          runId: agentInvokeWorkflowId({
-            namespaceId: scoped.namespaceId,
-            agentId: id,
-            runKey: key.turnKey,
-          }),
-        }),
+        runId,
         runMetadata: {
           [AGENT_RUN_METADATA.origin]: "invoke",
           [AGENT_RUN_METADATA.agentId]: id,
         },
       },
     );
+    observeLive(out);
     const stream = deps.turnStreams.start({
       id: `invoke-${crypto.randomUUID()}`,
       out,
@@ -313,13 +360,21 @@ export async function runThreadTurn(params: {
       }),
     });
     if (thread instanceof Response) return refused(thread);
+    // A key of our own when the client sent none (what the backend would
+    // mint anyway), so live scoring knows the turn's workflow id.
+    const turnKey = params.turnKey ?? crypto.randomUUID();
+    const observeLive = beginLiveTurn({
+      deps,
+      scoped,
+      task: params.task,
+      threadId: thread.id,
+      runId: threadTurnWorkflowId({ namespaceId: scoped.namespaceId, threadId, turnKey }),
+    });
     const out = await thread.send(
       { task: params.task },
-      {
-        ...(params.turnKey !== undefined && { turnKey: params.turnKey }),
-        ...(lease.fence !== undefined && { fence: lease.fence }),
-      },
+      { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
     );
+    observeLive(out);
     const body: ThreadInvokeResponse = {
       threadId: thread.id,
       isNew: thread.isNew,
@@ -479,10 +534,18 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
         await lease.release();
         return overBudget;
       }
+      const observeLive = beginLiveTurn({
+        deps,
+        scoped,
+        task: parsed.task,
+        threadId: thread.id,
+        runId: turnId,
+      });
       const out = thread.stream(
         { task: parsed.task },
         { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
       );
+      observeLive(out);
       const stream = deps.turnStreams.start({
         id: turnId,
         owner,

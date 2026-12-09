@@ -14,3 +14,7 @@ export {
   PostgresEvalGateRegistry,
   PostgresEvalSuiteRegistry,
 } from "./lib/evals/eval-registries.ts";
+export {
+  PostgresLiveScoreStore,
+  type PostgresLiveScoreStoreConfig,
+} from "./lib/evals/live-score-store.ts";

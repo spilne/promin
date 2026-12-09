@@ -56,6 +56,52 @@ export {
   type ParsedJudgement,
 } from "./lib/scorers/llm-scorer.ts";
 export { llmJudge, type LLMJudgeConfig } from "./lib/scorers/llm-judge.ts";
+// Scorer pack — prebuilt LLM judges, every value 0..1 with 1 = good.
+export {
+  faithfulness,
+  FAITHFULNESS_SYSTEM_PROMPT,
+  type FaithfulnessConfig,
+} from "./lib/scorers/pack/faithfulness.ts";
+export {
+  hallucination,
+  HALLUCINATION_SYSTEM_PROMPT,
+  type HallucinationConfig,
+} from "./lib/scorers/pack/hallucination.ts";
+export {
+  answerRelevancy,
+  ANSWER_RELEVANCY_SYSTEM_PROMPT,
+  type AnswerRelevancyConfig,
+} from "./lib/scorers/pack/answer-relevancy.ts";
+export {
+  toxicity,
+  TOXICITY_SYSTEM_PROMPT,
+  type ToxicityConfig,
+} from "./lib/scorers/pack/toxicity.ts";
+export { bias, BIAS_SYSTEM_PROMPT, type BiasConfig } from "./lib/scorers/pack/bias.ts";
+export {
+  toolCallAccuracy,
+  TOOL_CALL_ACCURACY_SYSTEM_PROMPT,
+  type AvailableTool,
+  type ToolCallAccuracyConfig,
+} from "./lib/scorers/pack/tool-call-accuracy.ts";
+export {
+  JUDGE_SECTION_CHARS,
+  PACK_DEFAULT_THRESHOLDS,
+  RUN_FAILED_LABEL,
+  defaultContext,
+  questionOf,
+  toolCallsOf,
+  toolResultsOf,
+  type ContextScorerConfig,
+  type PackScorerConfig,
+  type PackScorerKind,
+} from "./lib/scorers/pack/shared.ts";
+export { PACK_SCORER_SPEC_KINDS, type PackScorerSpecKind } from "./lib/suite/types.ts";
+export {
+  SCORER_CATALOG,
+  type ScorerCatalogEntry,
+  type ScorerCatalogField,
+} from "./lib/scorers/catalog.ts";
 export {
   toolTrajectory,
   toolCallNames,
@@ -152,17 +198,58 @@ export {
 // Live scoring — score an agent's own production runs, sampled.
 export {
   DEFAULT_LIVE_MAX_CONCURRENT,
+  LIVE_EXCERPT_CHARS,
+  type LiveRunContext,
   type LiveScore,
+  type LiveScoredResult,
   type LiveScoreSink,
   type LiveScoringConfig,
 } from "./lib/live/types.ts";
+export {
+  createLiveScorer,
+  sampleRun,
+  type LiveObservation,
+  type LiveScorer,
+} from "./lib/live/live-scorer.ts";
 export { liveScored, type LiveScoredParams } from "./lib/live/live-scored.ts";
 export { metricsLiveSink, inMemoryLiveSink, InMemoryLiveScoreSink } from "./lib/live/sinks.ts";
 export {
+  LIVE_SCORER_KINDS,
+  MAX_LIVE_RECIPE_CONCURRENCY,
+  MAX_LIVE_SCORER_REFS,
   liveScoredFromRecipe,
-  type LiveScoringRecipeConfig,
+  liveScorerCatalogFromSpecs,
+  liveScorerFromRecipe,
+  liveScoringRecipeProblems,
+  type LiveJudgeDeps,
+  type LiveJudgeWrapper,
+  type LiveRunScorerContext,
   type LiveScoredFromRecipeParams,
+  type LiveScorerCatalog,
+  type LiveScorerEntry,
+  type LiveScorerFromRecipeParams,
+  type LiveScoringRecipeConfig,
 } from "./lib/live/from-recipe.ts";
+export {
+  DEFAULT_LIVE_SCORE_PAGE_SIZE,
+  MAX_LIVE_SCORE_PAGE_SIZE,
+  assertBucketMs,
+  decodeLiveScoreCursor,
+  encodeLiveScoreCursor,
+  liveScoreId,
+  liveScorePageSize,
+  liveScoreRecords,
+  liveScoreStoreSink,
+  type LiveScoreAggregateQuery,
+  type LiveScoreBucket,
+  type LiveScoreCursor,
+  type LiveScoreFilter,
+  type LiveScorePage,
+  type LiveScoreQuery,
+  type LiveScoreRecord,
+  type LiveScoreStore,
+} from "./lib/live/store.ts";
+export { InMemoryLiveScoreStore } from "./lib/live/in-memory-live-score-store.ts";
 
 // Eval suites — serializable eval definitions in a VersionedRegistry.
 export {
@@ -173,12 +260,16 @@ export {
   type EvalSuiteInput,
   type EvalSuiteMetadata,
   type EvalSuiteRegistry,
+  type JudgeModelRef,
+  type JudgeSpec,
   type RegisteredEvalSuite,
   type ScorerSpec,
 } from "./lib/suite/types.ts";
 export { EVAL_SUITE_KIND } from "./lib/suite/kind.ts";
 export {
   resolveEvalSuite,
+  resolveJudge,
+  resolveScorerSpec,
   runEvalSuite,
   type ResolveEvalSuiteDeps,
   type ResolvedEvalSuite,

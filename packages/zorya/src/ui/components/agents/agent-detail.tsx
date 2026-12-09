@@ -17,6 +17,7 @@ import { MemoryInspector } from "./memory-inspector.tsx";
 import { AgentConfigDrawer } from "./agent-config-drawer.tsx";
 import { AgentTraceModal } from "./agent-trace-modal.tsx";
 import { ThreadBudgetBadge } from "./thread-budget-badge.tsx";
+import { LiveScoreSummary } from "../evals/live-score-summary.tsx";
 import { systemToolsFor, SystemToolChips } from "./system-tools.tsx";
 import {
   describeContent,
@@ -39,6 +40,10 @@ interface AgentDetailProps {
   onBack: () => void;
   /** Navigate to another agent's detail — used after a clone. */
   onOpenAgent?: (id: string) => void;
+  /** Open this thread (e.g. from a live score's link). */
+  initialThread?: string;
+  /** Open as this resource (the thread's owner). */
+  initialResourceId?: string;
 }
 
 // Local-only persistence: only the resource (owner / user) id lives in
@@ -61,20 +66,26 @@ function saveResourceId(id: string) {
   localStorage.setItem(RESOURCE_KEY, id);
 }
 
-export function AgentDetail({ id, onBack, onOpenAgent }: AgentDetailProps) {
+export function AgentDetail({
+  id,
+  onBack,
+  onOpenAgent,
+  initialThread,
+  initialResourceId,
+}: AgentDetailProps) {
   // Namespace comes from the global sidebar switcher; only resourceId is
   // page-local state. Default to "default" when no namespace is selected
   // so the agent API still has something to scope by — same convention
   // the rest of the dashboard uses.
   const [globalNamespace] = useNamespace();
-  const [resourceId, setResourceId] = useState<string>(loadResourceId);
+  const [resourceId, setResourceId] = useState<string>(() => initialResourceId ?? loadResourceId());
   const tenant = useMemo<Tenant>(
     () => ({ namespaceId: globalNamespace || "default", resourceId }),
     [globalNamespace, resourceId],
   );
   const setTenant = (t: Tenant) => setResourceId(t.resourceId);
-  const [activeThread, setActiveThread] = useState<string | null>(() =>
-    localStorage.getItem(`${ACTIVE_THREAD_KEY}:${id}`),
+  const [activeThread, setActiveThread] = useState<string | null>(
+    () => initialThread ?? localStorage.getItem(`${ACTIVE_THREAD_KEY}:${id}`),
   );
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -146,6 +157,11 @@ export function AgentDetail({ id, onBack, onOpenAgent }: AgentDetailProps) {
               )}
               {agent?.metadata.description && (
                 <p class="text-xs text-base-content/60 mt-1">{agent.metadata.description}</p>
+              )}
+              {agent?.backend.type === "local" && agent.backend.liveScoring !== undefined && (
+                <div class="mt-1">
+                  <LiveScoreSummary agentId={id} namespaceId={tenant.namespaceId} />
+                </div>
               )}
             </div>
           </div>
