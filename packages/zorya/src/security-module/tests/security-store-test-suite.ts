@@ -427,6 +427,11 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
     });
 
     it("leases outbox rows exclusively and rejects stale acknowledgements", async () => {
+      // A real-time store (Postgres) runs on the database clock: a lease must
+      // outlive this test's own round trips on a slow worker, or a second
+      // claim, an ack or a release finds it already expired.
+      const leaseMs = 1_000;
+      const retryMs = 1_000;
       const fixture = await factory.createClocked();
       const { store } = fixture;
       await store.appendAuditWithOutbox({
@@ -434,8 +439,8 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
         outbox: { nextAttemptAt: fixture.currentTimeMs() },
       });
       const [one, two] = await Promise.all([
-        store.claimAuditOutbox({ owner: "worker-1", leaseMs: 10, limit: 1 }),
-        store.claimAuditOutbox({ owner: "worker-2", leaseMs: 10, limit: 1 }),
+        store.claimAuditOutbox({ owner: "worker-1", leaseMs, limit: 1 }),
+        store.claimAuditOutbox({ owner: "worker-2", leaseMs, limit: 1 }),
       ]);
       expect(one.length + two.length).toBe(1);
       const firstLease = (one[0] ?? two[0])!;
@@ -444,7 +449,7 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
       expect(await store.getAuditRecord(firstLease.eventId)).toMatchObject({
         event: "authorization",
       });
-      await fixture.advance(10);
+      await fixture.advance(leaseMs);
       expect(
         await store.ackAuditOutbox({
           eventId: firstLease.eventId,
@@ -460,7 +465,7 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
       ).toBe(false);
       const reclaimed = await store.claimAuditOutbox({
         owner: "worker-3",
-        leaseMs: 10,
+        leaseMs,
         limit: 1,
       });
       expect(reclaimed).toHaveLength(1);
@@ -491,11 +496,11 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
       const releaseLease = (
         await store.claimAuditOutbox({
           owner: "worker-4",
-          leaseMs: 10,
+          leaseMs,
           limit: 1,
         })
       )[0]!;
-      const retryAt = fixture.currentTimeMs() + 500;
+      const retryAt = fixture.currentTimeMs() + retryMs;
       expect(
         await store.releaseAuditOutbox({
           eventId: releaseLease.eventId,
@@ -504,11 +509,11 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
           lastError: "temporary",
         }),
       ).toBe(true);
-      expect(await store.claimAuditOutbox({ owner: "early", leaseMs: 10, limit: 1 })).toEqual([]);
-      await fixture.advance(400);
-      expect(await store.claimAuditOutbox({ owner: "early", leaseMs: 10, limit: 1 })).toEqual([]);
-      await fixture.advance(100);
-      expect(await store.claimAuditOutbox({ owner: "due", leaseMs: 10, limit: 1 })).toHaveLength(1);
+      expect(await store.claimAuditOutbox({ owner: "early", leaseMs, limit: 1 })).toEqual([]);
+      await fixture.advance(retryMs / 2);
+      expect(await store.claimAuditOutbox({ owner: "early", leaseMs, limit: 1 })).toEqual([]);
+      await fixture.advance(retryMs / 2 + 100);
+      expect(await store.claimAuditOutbox({ owner: "due", leaseMs, limit: 1 })).toHaveLength(1);
 
       const outboxPage = await store.listAuditOutbox({ limit: 1 });
       expect(outboxPage.items).toHaveLength(1);
