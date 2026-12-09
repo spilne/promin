@@ -12,6 +12,9 @@
 //   GET  /api/agents/:id/threads/:threadId/stream  — reattach to a turn's SSE
 //   POST /api/agents/:id/threads/:threadId/cancel  — cancel a running turn
 //   GET  /api/agents/:id/threads              — list the caller's threads
+//   POST /api/agents/:id/threads              — create a thread (optional threadId, title)
+//   GET  /api/agents/:id/threads/:threadId    — one thread: title, metadata, pending approvals
+//   POST /api/agents/:id/chat                 — a thread turn as an AI SDK UI message stream
 //   GET  /api/agents/:id/threads/:threadId/messages — read message history
 //   POST /api/agents/:id/threads/:threadId/approve  — decide a pending approval, SSE
 //   GET  /api/agents/:id/threads/:threadId/approvals — the thread's pending approvals
@@ -145,6 +148,23 @@ export interface AgentThreadsResponse {
   threads: AgentThreadSummary[];
   /** Pass as `?cursor=` for the next page; absent on the last page. */
   nextCursor?: string;
+}
+
+/** `GET /api/agents/:id/threads/:threadId`. */
+export interface AgentThreadResponse {
+  threadId: string;
+  resourceId: string | null;
+  title: string | null;
+  metadata: Record<string, unknown>;
+  /** The approvals the thread's turns are suspended on. */
+  approvals: PendingApprovalDto[];
+}
+
+/** `POST /api/agents/:id/threads`: 201 when it created the thread, 200 when it was the caller's already. */
+export interface CreateThreadResponse extends AgentThreadResponse {
+  isNew: boolean;
+  /** Set when the gateway resolved an AgentInstance from `ownerId`. */
+  instanceId?: string;
 }
 
 export interface ThreadMessagesResponse {

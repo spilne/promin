@@ -116,7 +116,7 @@ const topRegions = await DataFrame.fromArray(sales)
 | **[@promin/agent](./packages/agent/)**                     | Durable agent turns, tools, memory, approvals, MCP, retrieval, sub-agents and tracing             |
 | **[@promin/evals](./packages/evals/)**                     | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates               |
 | **[@promin/zorya](./packages/zorya/)**                     | Self-hosted agent and workflow server with dashboard                                              |
-| **[@promin/zorya-client](./packages/zorya-client/)**       | Typed client for the Zorya API, remote workflow workers                                           |
+| **[@promin/zorya-client](./packages/zorya-client/)**       | Typed client for the Zorya API, agent chat, remote workflow workers                               |
 | **[@promin/ai-sdk](./packages/ai-sdk/)** | Any AI SDK model provider as an agent LLM or embedding provider |
 | **[@promin/cli](./packages/cli/)** | `promin dev` and `promin start`: host a project's agents, workflows and evals with the dashboard |
 | **[create-promin](./packages/create-promin/)** | Project scaffolder: `bun create promin my-app` |

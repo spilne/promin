@@ -24,4 +24,15 @@ export {
 export * from "./agent-recipes.ts";
 export * from "./agent-turns.ts";
 export * from "./agent-threads.ts";
+export { chatWithAgent, type AgentChatRequest } from "./agent-chat.ts";
+export {
+  APPROVAL_REQUIRED_PART,
+  UI_MESSAGE_STREAM_HEADER,
+  UI_MESSAGE_STREAM_VERSION,
+  type ApprovalRequiredData,
+  type ChatMessageMetadata,
+  type ChatPendingApproval,
+  type UiFinishReason,
+  type UiMessageChunk,
+} from "./ui-message-stream.ts";
 export * from "./agent-usage.ts";

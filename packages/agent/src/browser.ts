@@ -49,3 +49,11 @@ export type {
   MessageContent,
   TextPart,
 } from "./lib/content-part.ts";
+export type {
+  AssistantMessage,
+  Message,
+  SystemMessage,
+  ToolCall,
+  ToolResultMessage,
+  UserMessage,
+} from "./lib/message.ts";

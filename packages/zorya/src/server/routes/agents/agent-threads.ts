@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Thread reads and housekeeping: list, messages, trace, rename, distill,
-// compact and archive. Allowed on a disabled agent, so operators can inspect
-// a kill-switched one.
+// Threads: create, and the reads and housekeeping — list, get, messages,
+// trace, rename, distill, compact and archive. Reads and housekeeping are
+// allowed on a disabled agent, so operators can inspect a kill-switched one.
 // ---------------------------------------------------------------------------
 
 import {
@@ -11,25 +11,32 @@ import {
   nextThreadCursor,
   NothingToConsolidateError,
   THREAD_AGENT_METADATA_KEY,
+  type AgentThread,
 } from "@promin/agent";
 import { SystemWallClock } from "@promin/workflow";
 import { z } from "zod";
 import { json, jsonError, parseIntParam, readJson } from "../../router.ts";
+import { requestPrincipal, requestSecurityContext } from "../../security/index.ts";
 import { internalError } from "../agent-gateway-kit.ts";
 import type {
   AgentGatewayDeps,
+  AgentThreadResponse,
   AgentThreadsResponse,
+  CreateThreadResponse,
   RenameThreadResponse,
   ThreadMessagesResponse,
 } from "./agent-gateway-deps.ts";
 import {
+  deriveScope,
   loadScopedAgent,
+  openOwnedThread,
   openThreadFromBody,
   openThreadFromQuery,
   parseLimitParam,
   refusalResponse,
   scopeFromQuery,
 } from "./agent-scope.ts";
+import { toPendingApprovalDto } from "./agent-turns.ts";
 
 export function listAgentThreads(deps: AgentGatewayDeps) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
@@ -97,6 +104,90 @@ function parseMetadataFilter(raw: string | null): Record<string, unknown> | null
   } catch {
     return null;
   }
+}
+
+interface CreateThreadRequest {
+  readonly namespaceId?: unknown;
+  readonly resourceId?: unknown;
+  readonly ownerId?: unknown;
+  readonly threadId?: unknown;
+  readonly title?: unknown;
+}
+
+/** Longest accepted client-chosen thread id. */
+export const MAX_THREAD_ID_CHARS = 200;
+
+/**
+ * `POST /api/agents/:id/threads` — create a thread before its first message
+ * (body scope; optional `threadId`, default a generated one, and `title`).
+ * 201 when created; 200 when the caller already owns a thread of that id;
+ * 404 when someone else does.
+ */
+export function createAgentThread(deps: AgentGatewayDeps) {
+  return async (req: Request, params: Record<string, string>): Promise<Response> => {
+    const id = params.id;
+    if (!id) return jsonError(400, "missing_id");
+    const body = await readJson<CreateThreadRequest>(req);
+    if (!body) return jsonError(400, "missing_body");
+    if (
+      body.threadId !== undefined &&
+      (typeof body.threadId !== "string" ||
+        body.threadId.length === 0 ||
+        body.threadId.length > MAX_THREAD_ID_CHARS)
+    ) {
+      return jsonError(400, "invalid_threadId");
+    }
+    const parsedTitle = ThreadTitleSchema.safeParse(body.title);
+    if (!parsedTitle.success) {
+      return typeof body.title === "string"
+        ? jsonError(400, "title_too_long", `title exceeds ${MAX_THREAD_TITLE_CHARS} characters.`)
+        : jsonError(400, "invalid_title");
+    }
+    const scope = deriveScope({ principal: requestPrincipal(req), requested: body });
+    if ("error" in scope) return refusalResponse(scope);
+    const scoped = await loadScopedAgent({ deps, req, id, scope, invoking: true });
+    if (scoped instanceof Response) return scoped;
+    const thread = await openOwnedThread({
+      scoped,
+      threadId: typeof body.threadId === "string" ? body.threadId : crypto.randomUUID(),
+      create: true,
+      ...(requestSecurityContext(req) !== undefined && {
+        securityContext: requestSecurityContext(req),
+      }),
+    });
+    if (thread instanceof Response) return thread;
+    if (parsedTitle.data) await thread.setTitle(parsedTitle.data);
+    const response: CreateThreadResponse = {
+      ...(await threadResponse(thread)),
+      isNew: thread.isNew,
+      ...(scoped.instanceId !== undefined && { instanceId: scoped.instanceId }),
+    };
+    return json(thread.isNew ? 201 : 200, response);
+  };
+}
+
+/** `GET /api/agents/:id/threads/:threadId` — one of the caller's threads (query scope). */
+export function getAgentThread(deps: AgentGatewayDeps) {
+  return async (req: Request, params: Record<string, string>): Promise<Response> => {
+    const opened = await openThreadFromQuery({ deps, req, params });
+    if (opened instanceof Response) return opened;
+    return json(200, await threadResponse(opened.thread));
+  };
+}
+
+async function threadResponse(thread: AgentThread): Promise<AgentThreadResponse> {
+  const [title, metadata, pending] = await Promise.all([
+    thread.title(),
+    thread.metadata(),
+    thread.pendingApprovals?.() ?? Promise.resolve([]),
+  ]);
+  return {
+    threadId: thread.id,
+    resourceId: thread.resourceId,
+    title,
+    metadata: { ...metadata },
+    approvals: pending.map(toPendingApprovalDto),
+  };
 }
 
 export function getThreadTrace(deps: AgentGatewayDeps) {

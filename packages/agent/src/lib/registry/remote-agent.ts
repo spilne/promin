@@ -641,6 +641,38 @@ function parseFinishFrame(data: string): {
   };
 }
 
+/** A remote `tool-call` / `tool-result` frame as an event; null when malformed. */
+function parseToolFrame(params: {
+  readonly event: "tool-call" | "tool-result";
+  readonly data: string;
+}): AgentEvent | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(params.data);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const frame = value as Record<string, unknown>;
+  if (typeof frame.toolCallId !== "string" || typeof frame.toolName !== "string") return null;
+  if (params.event === "tool-call") {
+    return {
+      type: "tool-call",
+      call: { id: frame.toolCallId, name: frame.toolName, input: frame.input },
+    };
+  }
+  if (typeof frame.content !== "string" || typeof frame.failed !== "boolean") return null;
+  return {
+    type: "tool-result",
+    result: {
+      toolCallId: frame.toolCallId,
+      name: frame.toolName,
+      content: frame.content,
+      failed: frame.failed,
+    },
+  };
+}
+
 /**
  * Build a live `AgentRunOutput` from a pending SSE fetch response.
  * Starts a background reader that fans events to:
@@ -841,6 +873,9 @@ function buildSseRunOutput(params: {
           } catch {
             /* malformed informational frame */
           }
+        } else if (event === "tool-call" || event === "tool-result") {
+          const toolEvent = parseToolFrame({ event, data });
+          if (toolEvent) pushFull(toolEvent);
         } else if (event === "suspended") {
           settleSuspended(new RemoteThreadSuspendedError("remote", approvals));
         }

@@ -371,6 +371,8 @@ const TURN_TASK_DIGEST_FIELD = "taskDigest";
 export class TurnStream {
   readonly id: string;
   readonly owner: TurnStreamOwner | undefined;
+  /** The stream continues a turn that suspended on an approval: its frames follow that turn's `suspended` frame. */
+  readonly continuation: boolean;
   private readonly frames: Frame[] = [];
   private readonly maxBufferBytes: number;
   private cancelRun: () => Promise<void>;
@@ -392,9 +394,11 @@ export class TurnStream {
     readonly cancel: () => Promise<void>;
     /** The turn's task, compared (by digest) when a retry attaches. */
     readonly task?: MessageContent;
+    readonly continuation?: boolean;
   }) {
     this.id = params.id;
     this.owner = params.owner;
+    this.continuation = params.continuation === true;
     this.maxBufferBytes = params.maxBufferBytes;
     this.cancelRun = params.cancel;
     this.taskDigest = params.task !== undefined ? digestOf(params.task) : undefined;
@@ -690,6 +694,35 @@ export async function durableTurnMatchesTask(params: {
   }
 }
 
+/**
+ * The sequence a persisted turn continues from after its last `suspended`
+ * frame (an approval resume appends there), or null when it never suspended.
+ */
+export async function durableContinuationSeq(params: {
+  readonly storage: TurnFrameStore;
+  readonly runId: string;
+}): Promise<number | null> {
+  let since: number | undefined;
+  let after: number | null = null;
+  for (;;) {
+    const chunks = await params.storage.readStreamChunks({
+      workflowId: params.runId,
+      streamId: TURN_FRAMES_STREAM,
+      ...(since !== undefined && { since }),
+      limit: 500,
+    });
+    for (const chunk of chunks) {
+      const batch = chunk.payload as Partial<TurnFrameBatch> | null;
+      if (!batch || !Number.isSafeInteger(batch.firstSeq) || !Array.isArray(batch.frames)) continue;
+      batch.frames.forEach((frame, index) => {
+        if (frame.event === "suspended") after = batch.firstSeq! + index + 1;
+      });
+    }
+    if (chunks.length < 500) return after;
+    since = chunks.at(-1)!.chunkIndex;
+  }
+}
+
 function sameOwner(a: TurnStreamOwner | undefined, b: TurnStreamOwner): boolean {
   return (
     a !== undefined &&
@@ -779,6 +812,8 @@ export class TurnStreamHub {
     readonly runId?: string;
     /** The run is being continued after its former process stopped. */
     readonly recovery?: boolean;
+    /** The run resumes a turn that suspended on an approval (see `TurnStream.continuation`). */
+    readonly continuation?: boolean;
     readonly onSettled?: () => Promise<void>;
   }): TurnStream {
     const { id, owner, out } = params;
@@ -786,6 +821,7 @@ export class TurnStreamHub {
     const stream = new TurnStream({
       id,
       ...(owner && { owner }),
+      ...(params.continuation === true && { continuation: true }),
       maxBufferBytes: this.maxBufferBytes,
       cancel: () => out.cancel(),
       ...(params.task !== undefined && { task: params.task }),
@@ -1046,7 +1082,8 @@ export function streamErrorPayload(err: unknown): {
 
 /**
  * Read a run's `fullStream` into `stream` as typed SSE frames: text
- * deltas, approval requests, and the run's outcome.
+ * deltas, tool calls and their results, approval requests, and the run's
+ * outcome.
  *
  * Suspension semantics: when the workflow suspends on an approval gate
  * the underlying `out.text` promise rejects with `WorkflowSuspendedError`.
@@ -1101,6 +1138,21 @@ async function pumpAgentRun(params: {
         case "step-end":
           send("step-end", { step: event.step });
           firstDeltaOfStep = true;
+          break;
+        case "tool-call":
+          send("tool-call", {
+            toolCallId: event.call.id,
+            toolName: event.call.name,
+            input: event.call.input,
+          });
+          break;
+        case "tool-result":
+          send("tool-result", {
+            toolCallId: event.result.toolCallId,
+            toolName: event.result.name,
+            content: event.result.content,
+            failed: event.result.failed,
+          });
           break;
         case "approval-requested":
           pendingApproval = {

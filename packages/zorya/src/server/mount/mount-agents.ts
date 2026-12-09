@@ -40,13 +40,16 @@ import { createDraft, deleteDraft } from "../routes/agent-drafts.ts";
 import {
   archiveAgentThread,
   cancelThreadTurn,
+  chatWithAgent,
   cloneAgent,
   compactThread,
   createAgent,
+  createAgentThread,
   deleteAgent,
   distillThread,
   extractRole,
   getAgent,
+  getAgentThread,
   getThreadTrace,
   getNamespaceUsage,
   getThreadUsage,
@@ -391,6 +394,15 @@ export function mountAgents(params: {
   });
   query("GET", "/api/agents/:id/threads", "thread", "read", listAgentThreads(agentDeps), {
     identityId: true,
+  });
+  body("POST", "/api/agents/:id/threads", "thread", "send", createAgentThread(agentDeps), {
+    idField: "threadId",
+  });
+  body("POST", "/api/agents/:id/chat", "thread", "send", chatWithAgent(agentDeps), {
+    idField: "id",
+  });
+  query("GET", "/api/agents/:id/threads/:threadId", "thread", "read", getAgentThread(agentDeps), {
+    idParam: "threadId",
   });
   body(
     "PATCH",

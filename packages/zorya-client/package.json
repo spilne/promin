@@ -34,6 +34,12 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./chat": {
+      "types": "./dist/chat.d.ts",
+      "@promin/source": "./src/chat.ts",
+      "import": "./dist/chat.js",
+      "default": "./dist/chat.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {

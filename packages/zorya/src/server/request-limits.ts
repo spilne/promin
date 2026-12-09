@@ -21,8 +21,9 @@ export const DEFAULT_MAX_WEBHOOK_BODY_BYTES = 25 * 1_048_576;
  */
 export const DEFAULT_MAX_AGENT_TASK_BODY_BYTES = 16 * 1_048_576;
 
-/** Agent turn routes: `/api/agents/:id/{invoke,stream}` and `/api/agents/:id/threads/:threadId[/stream]`. */
-const AGENT_TURN_PATH = /^\/api\/agents\/[^/]+\/(?:invoke|stream|threads\/[^/]+(?:\/stream)?)$/;
+/** Agent turn routes: `/api/agents/:id/{invoke,stream,chat}` and `/api/agents/:id/threads/:threadId[/stream]`. */
+const AGENT_TURN_PATH =
+  /^\/api\/agents\/[^/]+\/(?:invoke|stream|chat|threads\/[^/]+(?:\/stream)?)$/;
 
 /** Default seconds a connection may sit idle. SSE heartbeats every 15s. */
 export const DEFAULT_IDLE_TIMEOUT_SECONDS = 60;

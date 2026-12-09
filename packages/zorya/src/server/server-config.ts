@@ -311,7 +311,7 @@ export interface ListenOptions {
   maxWebhookBodySize?: number;
   /**
    * Largest agent turn request body (`POST /api/agents/:id/invoke`,
-   * `/stream`, `/threads/:threadId`, `/threads/:threadId/stream`), in
+   * `/stream`, `/chat`, `/threads/:threadId`, `/threads/:threadId/stream`), in
    * bytes — tasks carry inline images and files. Default: 16 MiB. Never
    * below `maxRequestBodySize`.
    */

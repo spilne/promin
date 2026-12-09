@@ -248,6 +248,7 @@ describe("LocalAgent run output", () => {
     expect(early).toEqual([
       "step-end",
       "tool-call",
+      "tool-result",
       "step-end",
       "text-delta",
       "step-end",

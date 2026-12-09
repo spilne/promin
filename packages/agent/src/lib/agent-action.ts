@@ -1547,7 +1547,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             onStart: () => toolStarted({ step, call }),
             onEnd: ({ result, output, durationMs }) => {
               if (output !== undefined) config.onToolResult?.(call, output);
-              toolEnded({ step, call, durationMs, failed: result.isError === true });
+              toolEnded({ step, call, durationMs, result });
             },
           });
           spans.push({
@@ -1846,9 +1846,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     step: number;
     call: ToolCall;
     durationMs: number;
-    failed: boolean;
+    result: ToolResultMessage;
   }): void {
-    const { step, call, durationMs, failed } = params;
+    const { step, call, durationMs, result } = params;
+    const failed = result.isError === true;
     if (config.metrics) {
       recordTool({
         metrics: config.metrics,
@@ -1866,6 +1867,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
       name: call.name,
       durationMs,
       failed,
+      content: result.content,
     });
   }
 
@@ -1897,12 +1899,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           ...(config.onToolResult && { onResult: config.onToolResult }),
         })
       : errorResult(call, `Error: tool "${call.name}" is no longer available`);
-    toolEnded({
-      step,
-      call,
-      durationMs: clock.currentTimeMs() - start,
-      failed: result.isError === true,
-    });
+    toolEnded({ step, call, durationMs: clock.currentTimeMs() - start, result });
     return result;
   }
 }

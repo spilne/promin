@@ -519,7 +519,7 @@ line; internal detail never reaches the caller.
 | Fleet        | `GET /api/workers`, `GET /api/metrics`                                                                                                                                                                                                                                                |
 | Schedules    | `GET/POST /api/schedules`, `GET/PATCH/DELETE /api/schedules/:id`, `.../history`, `.../upcoming`, `POST .../emit`                                                                                                                                                                      |
 | Namespaces   | `GET/POST /api/namespaces` (`?status=active\|archived`), `GET/PATCH/DELETE /api/namespaces/:id`; without a registry only `GET`, with `configured: false`                                                                                                                              |
-| Agents       | `/api/agents` CRUD, `/api/agents/_catalog/*`, `_sources`, `_draft`, `/api/agents/:id/{versions,promote,clone,extract-role,invoke,stream,threads,...}`                                                                                                                                 |
+| Agents       | `/api/agents` CRUD, `/api/agents/_catalog/*`, `_sources`, `_draft`, `/api/agents/:id/{versions,promote,clone,extract-role,invoke,stream,chat,threads,...}`                                                                                                                            |
 | Agent data   | `/api/memory/*`, `/api/instances`, `/api/agents/:id/instances/*`, `/api/roles/*`, `/api/skills/*`, `/api/fragments/*`, `/api/secrets/*`, `/api/dags/*`, `/api/remote-deployments/*`                                                                                                   |
 | Evals        | `/api/evals/suites` (versioned), `POST/GET /api/evals/runs`, `GET /api/evals/runs/:runId`, `POST .../cancel`, `GET /api/evals/compare`, `/api/evals/gates/:agentId` (GET/PUT/DELETE), `GET /api/evals/scorers`, `GET /api/evals/live/{scores,aggregates,summary}`                     |
 | Worker plane | `/ws/worker`, `POST /rpc/storage`, `POST /rpc/worker`, `/api/advertisements`, `/api/worker-protocol/{claim-starts,heartbeat-start/:id,complete-start/:id,release-start/:id,starts}`                                                                                                   |
@@ -547,6 +547,15 @@ package root.
 A thread turn is one durable unit (see
 [Thread turns in `@promin/agent`](../agent/README.md#thread-turns)):
 
+- **Threads.** A thread is created by its first message, or ahead of it
+  with `POST /api/agents/:id/threads` (`{ namespaceId, resourceId | ownerId,
+threadId?, title? }`; 201 with the new thread, 200 when the caller's thread
+  with that id exists). `GET .../threads/:threadId` (query scope) returns
+  its title, metadata and pending approvals, `PATCH` sets its title,
+  `GET .../threads` lists the caller's threads and
+  `GET .../messages?fromSeq=&limit=` pages its messages, numbered 1, 2, 3, …
+  per thread. `@promin/zorya-client/chat` wraps these routes in a typed,
+  browser-safe client (`ZoryaChatClient`).
 - **Retried sends.** `POST /api/agents/:id/threads/:threadId` and `.../stream`
   take a `turnKey` in the body or an `Idempotency-Key` header. A send retried
   with the same key on the same thread is the same turn: it is answered from
@@ -585,7 +594,12 @@ false` turns it off. Scheduled and recovered turns take the same gate.
   unrecorded spend is not added to the usage ledger. Sub-agent, DAG-node and
   other unstamped runs remain the responsibility of their parent or workflow
   recovery and are not touched here.
-- **Streams.** Every event of a turn stream carries `id: <turnId>:<seq>`;
+- **Streams.** A turn stream sends a `thread` frame (thread and turn ids),
+  unnamed `{ delta }` text frames, `tool-call` (`toolCallId`, `toolName`,
+  `input`) and `tool-result` (`content` as the model saw it, `failed`)
+  frames, `step-end`, `approval-requested`, `retriever-failed` and `reset`,
+  and ends with `finish` (text, finish reason, usage), `suspended` (waiting
+  for approvals) or `error`. Every event carries `id: <turnId>:<seq>`;
   `turnId` is the turn's workflow id (also in the `thread` frame and the
   `x-turn-id` header). An idle stream sends a heartbeat comment every 15 s.
   A client that disconnects only detaches: the turn runs on and commits.
@@ -644,7 +658,7 @@ false` turns it off. Scheduled and recovered turns take the same gate.
 - **Input caps.** A `task` with more than 100,000 characters of text, or
   more than 10 MiB of inline image and file bytes, answers 413
   `task_too_large`; a thread title longer than 200 characters 400
-  `title_too_long`. The turn routes accept bodies up to
+  `title_too_long`. The turn routes (`/chat` included) accept bodies up to
   `maxAgentTaskBodySize` (16 MiB) to leave room for the base64.
 - **Trace.** `GET .../trace` shows each turn the engine ran with its timing:
   think, approval and tool spans with durations, token usage and the finish
@@ -778,6 +792,75 @@ memory, canDelegate })` and pass it to
   locked by another dispatcher leaves the delivery unfinished (409
   `delivery_in_progress` to the sender) rather than failing it. A failed
   dispatch answers 500 and the sender's retry runs as the next attempt.
+
+### Chat UIs
+
+Two ways to put a chat UI on an agent:
+
+- **The typed client.** `ZoryaChatClient` from `@promin/zorya-client/chat`
+  wraps the thread routes above for browser, Node and Bun code: threads,
+  paged messages, streamed turns as typed events with reconnect, approvals,
+  cancel, and typed errors. See the `@promin/zorya-client` README.
+- **The AI SDK.** `POST /api/agents/:id/chat` speaks the AI SDK UI message
+  stream protocol (v1), so `useChat` and the framework-agnostic `Chat` work
+  against it with `DefaultChatTransport`.
+
+The chat endpoint takes the transport's body, `{ id, messages, trigger,
+messageId }`, plus the scope fields (`namespaceId`, `resourceId | ownerId`)
+that the transport's `body` option adds. The chat `id` is the thread id.
+Zorya keeps the thread's history, so only the last message is read; a
+transport can send it alone as `message` (`prepareSendMessagesRequest`).
+A user message's text and file parts become the turn's task (a `data:` URL
+is sent inline, an `http(s)` URL by reference), and its id becomes the turn
+key, so a retried request attaches to the turn it started. The turn runs
+through the same code path as `POST .../threads/:threadId/stream`: scope,
+ownership, the turn gate, approval and budget refusals, detach and
+cross-replica replay behave the same, and a refusal before the stream starts
+is the same JSON error (`409 approval_pending`, `409 turn_in_progress`,
+`429 budget_exceeded`, …).
+
+The answer is SSE with the `x-vercel-ai-ui-message-stream: v1` header (and
+`x-thread-id`, `x-turn-id`). Each turn frame becomes UI message chunks:
+
+| Turn frame           | UI message chunks                                                                                               |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `thread`             | `start` (`messageId` is the turn id; `messageMetadata: { threadId, turnId }`)                                   |
+| text delta           | `start-step` (first in a step), `text-start` (first in a text block), `text-delta`                              |
+| `tool-call`          | `tool-input-available` (in the model call's step)                                                               |
+| `approval-requested` | `tool-input-available` for the gated call                                                                       |
+| `tool-result`        | `tool-output-available` (JSON results parsed), or `tool-output-error` when the tool failed                      |
+| model step end       | `text-end`; the next text closes the step (`finish-step`) and opens a new one                                   |
+| `reset`              | `reset-step`                                                                                                    |
+| `suspended`          | `finish-step`, a `data-approval-required` part (`{ threadId, turnId, approvals }`), `finish` (`tool-calls`)     |
+| `finish`             | `finish-step`, `finish` with the mapped reason and `messageMetadata: { threadId, turnId, finishReason, usage }` |
+| `error`              | `error` (`errorText`), then `finish` (`error`)                                                                  |
+
+Every stream ends with `data: [DONE]`. A turn's finish reason maps to the
+protocol's: `stop` → `stop`, `tool_use` → `tool-calls`, `length` →
+`length`, `cancelled` → `interrupted`, `error` → `error`, the rest →
+`other` (the turn's own reason stays in the metadata).
+
+**Approvals.** A turn that waits for a tool approval ends its stream with
+the `data-approval-required` part. The app decides each approval through
+`POST .../threads/:threadId/approve` (or `ZoryaChatClient.approve`), which
+checks the approver's permission and resumes the turn, then calls
+`sendMessage()` with no message: the request's last message is then the
+assistant message, and the endpoint streams the resumed turn into it (same
+message id; the approval part is cleared, the waiting tool part gets its
+output). Before the decision the same request answers with the pending
+approvals again; when nothing waits it answers an empty message.
+
+**Limits.** `trigger: "regenerate-message"` answers 400
+`regenerate_unsupported` (the history is on the server; send a new
+message). The chat's `stop()` only detaches: the turn runs on and commits;
+cancel it with `POST .../threads/:threadId/cancel`. There is no
+stream-resume route for the transport (`resume: true`); after a reload,
+read the thread's messages, or reattach with `ZoryaChatClient.resumeTurn`.
+
+Runnable examples in `examples/chat/`: `chat-demo-server.ts` (an agent on a
+scripted model with an approval-gated tool; `bun run demo:chat`),
+`typed-client.ts` (`bun run demo:chat-client`) and `ai-sdk-chat.ts`, the AI
+SDK's chat without a UI framework (`bun run demo:chat-ai-sdk`).
 
 ### Agent knowledge (RAG)
 

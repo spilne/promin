@@ -293,6 +293,7 @@
         "@spilne/perfect-core": "catalog:",
         "@spilne/perfect-postgres": "catalog:",
         "@types/bun": "catalog:",
+        "ai": "^7.1.2",
         "daisyui": "^4.12.14",
         "drizzle-orm": "0.45.2",
         "happy-dom": "^20.9.0",

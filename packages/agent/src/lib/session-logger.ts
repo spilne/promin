@@ -57,6 +57,8 @@ type SessionEventBody =
       name: string;
       durationMs: number;
       failed: boolean;
+      /** The result as the model sees it: the tool's output, or the failure message. */
+      content: string;
     }
   | {
       /**

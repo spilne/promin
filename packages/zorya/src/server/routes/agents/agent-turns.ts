@@ -57,11 +57,13 @@ import {
   parseTurnKey,
   refusalResponse,
   type InvokeRequest,
+  type ParsedInvoke,
   type RequestRefusal,
   type ScopeFields,
   type ScopedAgent,
 } from "./agent-scope.ts";
 import {
+  durableContinuationSeq,
   durableTurnMatchesTask,
   parseEventId,
   serveDurableTurnStream,
@@ -440,133 +442,189 @@ export function streamThreadMessage(deps: AgentGatewayDeps) {
     if ("error" in parsed) return refusalResponse(parsed);
     const turn = parseTurnKey({ req, body });
     if ("error" in turn) return jsonError(400, turn.error);
-    const scoped = await loadScopedAgent({
+    const started = await startThreadTurnStream({
       deps,
       req,
-      id,
-      scope: parsed,
-      invoking: true,
-    });
-    if (scoped instanceof Response) return scoped;
-
-    const turnKey = turn.turnKey ?? crypto.randomUUID();
-    const turnId = threadTurnWorkflowId({
-      namespaceId: scoped.namespaceId,
+      agentId: id,
       threadId,
-      turnKey,
+      invoke: parsed,
+      ...(turn.turnKey !== undefined && { turnKey: turn.turnKey }),
     });
-    const owner = turnOwner({ scoped, threadId });
-    const running = deps.turnStreams.find({ id: turnId, owner });
-    if (running && !running.done) {
-      if (!running.isTask(parsed.task)) return turnKeyConflict();
-      return deps.turnStreams.respond({
-        stream: running,
-        fromSeq: resumeSeq({ req, turnId }),
-        onDisconnect: "detach",
-      });
-    }
-    if (deps.storage && deps.turnStreams.persistenceEnabled) {
-      const durable = await findThreadTurnRun({
-        storage: deps.storage,
-        owner,
-        turnId,
-      });
-      if (durable && (durable.status === "pending" || durable.status === "running")) {
-        if (
-          !(await durableTurnMatchesTask({
-            storage: deps.storage,
-            runId: durable.workflowId,
-            task: parsed.task,
-          }))
-        ) {
-          return turnKeyConflict();
-        }
-        return serveDurableTurnStream({
+    if (started.kind === "refused") return started.response;
+    return serveTurnFrames({ deps, frames: started });
+  };
+}
+
+/**
+ * Where a streamed thread turn's frames are read from: this process's turn
+ * stream hub, or the persisted frame log of a run another replica (or an
+ * earlier process) runs.
+ */
+export type TurnFrames =
+  | { readonly kind: "local"; readonly stream: TurnStream; readonly fromSeq: number }
+  | { readonly kind: "durable"; readonly runId: string; readonly fromSeq: number };
+
+/** A started (or attached) thread turn stream, or the refusal to answer instead. */
+export type ThreadTurnStreamOutcome =
+  | TurnFrames
+  | { readonly kind: "refused"; readonly response: Response };
+
+/**
+ * One streamed thread turn, as `POST /api/agents/:id/threads/:threadId/stream`
+ * runs it: load and authorize the scoped agent, attach to the turn when its
+ * turn key is already running (here or, with persisted frames, anywhere),
+ * else hold the thread's turn lease, open (or create) the caller's thread,
+ * refuse a thread waiting on an approval or over budget, and start the turn.
+ * The chat route runs its turns through this too.
+ */
+export async function startThreadTurnStream(params: {
+  readonly deps: AgentGatewayDeps;
+  readonly req: Request;
+  readonly agentId: string;
+  readonly threadId: string;
+  readonly invoke: ParsedInvoke;
+  readonly turnKey?: string;
+}): Promise<ThreadTurnStreamOutcome> {
+  const { deps, req, threadId, invoke } = params;
+  const refused = (response: Response): ThreadTurnStreamOutcome => ({ kind: "refused", response });
+  const scoped = await loadScopedAgent({
+    deps,
+    req,
+    id: params.agentId,
+    scope: invoke,
+    invoking: true,
+  });
+  if (scoped instanceof Response) return refused(scoped);
+
+  const turnKey = params.turnKey ?? crypto.randomUUID();
+  const turnId = threadTurnWorkflowId({
+    namespaceId: scoped.namespaceId,
+    threadId,
+    turnKey,
+  });
+  const owner = turnOwner({ scoped, threadId });
+  const running = deps.turnStreams.find({ id: turnId, owner });
+  if (running && !running.done) {
+    if (!running.isTask(invoke.task)) return refused(turnKeyConflict());
+    return { kind: "local", stream: running, fromSeq: resumeSeq({ req, turnId }) };
+  }
+  if (deps.storage && deps.turnStreams.persistenceEnabled) {
+    const durable = await findThreadTurnRun({
+      storage: deps.storage,
+      owner,
+      turnId,
+    });
+    if (durable && (durable.status === "pending" || durable.status === "running")) {
+      if (
+        !(await durableTurnMatchesTask({
           storage: deps.storage,
           runId: durable.workflowId,
-          fromSeq: resumeSeq({ req, turnId: durable.workflowId }),
-          ...(deps.clock !== undefined && { clock: deps.clock }),
-          ...(deps.runWatchers !== undefined && {
-            runWatchers: deps.runWatchers,
-          }),
-          ...(deps.sseIntervalMs !== undefined && {
-            pollIntervalMs: deps.sseIntervalMs,
-          }),
-        });
+          task: invoke.task,
+        }))
+      ) {
+        return refused(turnKeyConflict());
       }
+      return {
+        kind: "durable",
+        runId: durable.workflowId,
+        fromSeq: resumeSeq({ req, turnId: durable.workflowId }),
+      };
     }
+  }
 
-    // The lease outlives this handler: the turn runs after the response
-    // returns. Every exit before the turn stream takes ownership of the
-    // lease releases it here; afterwards the stream releases it when the
-    // run settles, whether or not a client is still attached.
-    const lease = await acquireTurnLease({
-      deps,
-      key: { namespaceId: scoped.namespaceId, threadId },
+  // The lease outlives this call: the turn runs after the response
+  // returns. Every exit before the turn stream takes ownership of the
+  // lease releases it here; afterwards the stream releases it when the
+  // run settles, whether or not a client is still attached.
+  const lease = await acquireTurnLease({
+    deps,
+    key: { namespaceId: scoped.namespaceId, threadId },
+  });
+  if (lease instanceof Response) return refused(lease);
+  try {
+    const thread = await openOwnedThread({
+      scoped,
+      threadId,
+      create: true,
+      ...(requestSecurityContext(req) !== undefined && {
+        securityContext: requestSecurityContext(req),
+      }),
     });
-    if (lease instanceof Response) return lease;
+    if (thread instanceof Response) {
+      await lease.release();
+      return refused(thread);
+    }
+    // A turn waiting for approval blocks the thread: answer before
+    // streaming. `prepareTurn` is the backend's own check (it also closes
+    // approvals whose turn ended and finishes expired ones).
     try {
-      const thread = await openOwnedThread({
-        scoped,
-        threadId,
-        create: true,
-        ...(requestSecurityContext(req) !== undefined && {
-          securityContext: requestSecurityContext(req),
-        }),
-      });
-      if (thread instanceof Response) {
-        await lease.release();
-        return thread;
-      }
-      // A turn waiting for approval blocks the thread: answer before
-      // streaming. `prepareTurn` is the backend's own check (it also closes
-      // approvals whose turn ended and finishes expired ones).
-      try {
-        await thread.prepareTurn?.();
-      } catch (err) {
-        await lease.release();
-        const refused = approvalError(err);
-        if (refused) return refused;
-        throw err;
-      }
-      const overBudget = await budgetPreflight({ deps, scoped, threadId });
-      if (overBudget) {
-        await lease.release();
-        return overBudget;
-      }
-      const observeLive = beginLiveTurn({
-        deps,
-        scoped,
-        task: parsed.task,
-        threadId: thread.id,
-        runId: turnId,
-      });
-      const out = thread.stream(
-        { task: parsed.task },
-        { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
-      );
-      observeLive(out);
-      const stream = deps.turnStreams.start({
-        id: turnId,
-        owner,
-        out,
-        meta: { ...threadMetaOf({ thread, scoped }), turnId },
-        announce: true,
-        task: parsed.task,
-        runId: turnId,
-        onSettled: () => lease.release(),
-      });
-      await stream.ready;
-      return deps.turnStreams.respond({
-        stream,
-        fromSeq: stream.firstSeq,
-        onDisconnect: "detach",
-      });
+      await thread.prepareTurn?.();
     } catch (err) {
       await lease.release();
-      return internalError({ code: "stream_failed", err });
+      const approval = approvalError(err);
+      if (approval) return refused(approval);
+      throw err;
     }
-  };
+    const overBudget = await budgetPreflight({ deps, scoped, threadId });
+    if (overBudget) {
+      await lease.release();
+      return refused(overBudget);
+    }
+    const observeLive = beginLiveTurn({
+      deps,
+      scoped,
+      task: invoke.task,
+      threadId: thread.id,
+      runId: turnId,
+    });
+    const out = thread.stream(
+      { task: invoke.task },
+      { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
+    );
+    observeLive(out);
+    const stream = deps.turnStreams.start({
+      id: turnId,
+      owner,
+      out,
+      meta: { ...threadMetaOf({ thread, scoped }), turnId },
+      announce: true,
+      task: invoke.task,
+      runId: turnId,
+      onSettled: () => lease.release(),
+    });
+    await stream.ready;
+    return { kind: "local", stream, fromSeq: stream.firstSeq };
+  } catch (err) {
+    await lease.release();
+    return refused(internalError({ code: "stream_failed", err }));
+  }
+}
+
+/** Serve a turn's frames as the agent routes' SSE response. A client that goes away detaches. */
+export function serveTurnFrames(params: {
+  readonly deps: AgentGatewayDeps;
+  readonly frames: TurnFrames;
+}): Response {
+  const { deps, frames } = params;
+  if (frames.kind === "local") {
+    return deps.turnStreams.respond({
+      stream: frames.stream,
+      fromSeq: frames.fromSeq,
+      onDisconnect: "detach",
+    });
+  }
+  return serveDurableTurnStream({
+    storage: deps.storage!,
+    runId: frames.runId,
+    fromSeq: frames.fromSeq,
+    ...(deps.clock !== undefined && { clock: deps.clock }),
+    ...(deps.runWatchers !== undefined && {
+      runWatchers: deps.runWatchers,
+    }),
+    ...(deps.sseIntervalMs !== undefined && {
+      pollIntervalMs: deps.sseIntervalMs,
+    }),
+  });
 }
 
 /**
@@ -624,6 +682,35 @@ export function reattachThreadStream(deps: AgentGatewayDeps) {
       onDisconnect: "detach",
     });
   };
+}
+
+/**
+ * The frames of the thread's latest turn that follow its `suspended` frame,
+ * once an approval resumed it (here or, with persisted frames, on another
+ * replica). Null when the latest turn has not resumed from an approval, or
+ * is no longer kept.
+ */
+export async function approvalContinuationFrames(params: {
+  readonly deps: AgentGatewayDeps;
+  readonly scoped: ScopedAgent;
+  readonly threadId: string;
+}): Promise<TurnFrames | null> {
+  const { deps } = params;
+  const owner = turnOwner({ scoped: params.scoped, threadId: params.threadId });
+  const storage = deps.storage;
+  const run =
+    storage && deps.turnStreams.persistenceEnabled
+      ? await findThreadTurnRun({ storage, owner, latest: true })
+      : null;
+  const local = run
+    ? deps.turnStreams.find({ id: run.workflowId, owner })
+    : deps.turnStreams.latest(owner);
+  if (local) {
+    return local.continuation ? { kind: "local", stream: local, fromSeq: local.firstSeq } : null;
+  }
+  if (!storage || !run || run.status === "suspended") return null;
+  const fromSeq = await durableContinuationSeq({ storage, runId: run.workflowId });
+  return fromSeq === null ? null : { kind: "durable", runId: run.workflowId, fromSeq };
 }
 
 /**
@@ -977,6 +1064,7 @@ export function streamThreadApproval(deps: AgentGatewayDeps) {
         meta: { ...threadMetaOf({ thread, scoped }), turnId },
         announce: true,
         runId,
+        continuation: true,
         onSettled: () => lease.release(),
       });
       await stream.ready;
@@ -1045,7 +1133,7 @@ export function listThreadApprovals(deps: AgentGatewayDeps) {
   };
 }
 
-function toPendingApprovalDto(p: PendingApproval): PendingApprovalDto {
+export function toPendingApprovalDto(p: PendingApproval): PendingApprovalDto {
   return {
     toolCallId: p.toolCallId,
     toolName: p.toolName,

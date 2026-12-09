@@ -14,7 +14,7 @@ New here? Start with [Getting started](/docs/getting-started/), then [Concepts](
 | [`@promin/agent`](/docs/agent/overview)                         | Durable agent turns, tools, memory, approvals, MCP, retrieval, sub-agents, tracing  |
 | [`@promin/evals`](/docs/agent/evals)                            | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates |
 | [`@promin/zorya`](/docs/agent/zorya)                            | Self-hosted agent and workflow server with dashboard                                |
-| [`@promin/zorya-client`](/docs/agent/zorya)                     | Typed client for the Zorya API, remote workflow workers                             |
+| [`@promin/zorya-client`](/docs/agent/zorya)                     | Typed client for the Zorya API, agent chat, remote workflow workers                 |
 | [`@promin/cli`](/docs/getting-started/#start-a-project-with-the-cli) | `promin dev` / `promin start`: host a project's agents, workflows and evals on Zorya |
 | [`create-promin`](/docs/getting-started/#start-a-project-with-the-cli) | Project scaffolder: `bun create promin my-app` |
 | [`@promin/workflow`](/docs/workflow/workflows)                  | Durable workflows, state machines, distributed workers, scheduler                   |

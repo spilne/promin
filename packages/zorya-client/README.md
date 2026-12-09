@@ -10,3 +10,114 @@ socket and the `runAgentTask` helper for running an agent task through Zorya.
 
 See the [Zorya guide](https://spilne.github.io/promin/docs/agent/zorya/)
 for server setup, authentication and API behavior.
+
+## Chat client
+
+`ZoryaChatClient` (from `@promin/zorya-client/chat`) talks to one agent's
+thread routes. The `./chat` entry is browser-safe: it uses only `fetch`,
+`ReadableStream` and `TextDecoder` and loads no Node or Bun module, so the
+same code runs in a browser, Node and Bun. It is also exported from the
+package root.
+
+```ts
+import { ZoryaChatClient, ZoryaApprovalPendingError } from "@promin/zorya-client/chat";
+
+const chat = new ZoryaChatClient({
+  url: "https://zorya.example.com",
+  agentId: "support",
+  // The scope every thread route checks: a namespace, and a resource or an owner.
+  namespaceId: "acme",
+  resourceId: "alice",
+  headers: async () => ({ authorization: `Bearer ${await getToken()}` }),
+});
+
+const thread = await chat.createThread({ title: "Billing" });
+
+for await (const event of chat.streamMessage({
+  threadId: thread.threadId,
+  content: "Where is o-123?",
+})) {
+  if (event.type === "text-delta") render(event.delta);
+  if (event.type === "tool-call") showTool(event.toolName, event.input);
+  if (event.type === "tool-result") showResult(event.toolCallId, event.content);
+  if (event.type === "suspended") askToApprove(event.approvals);
+  if (event.type === "done") showUsage(event.usage);
+}
+```
+
+- **Threads.** `createThread`, `listThreads` (cursor paged), `getThread`
+  (title, metadata and the approvals its turns wait for), `renameThread`.
+- **Messages.** `listMessages({ threadId, fromSeq, limit })` reads a page
+  oldest first (messages are numbered 1, 2, 3, … per thread);
+  `pageMessages` iterates over every page.
+- **Sending.** `content` is a string or the text, image and file parts of
+  `MessageContent` (`@promin/agent/browser`, re-exported from `./chat`).
+  `sendMessage` waits for the turn (its answer, or the approvals it stopped
+  on); `streamMessage` streams it.
+- **Streamed events.** `turn-start`, `text-delta`, `reset` (drop the deltas
+  from `fromSeq` on: a recovered model call restarts), `tool-call`,
+  `tool-result`, `approval-required`, `retriever-failed`, `usage`, then one
+  of `done`, `suspended` or `error`. Each carries the server's event id
+  (`<turnId>:<seq>`).
+- **Reconnect.** A stream that drops reattaches after the last event it
+  received (`GET .../stream` with `Last-Event-ID`), with exponential backoff
+  (`reconnect: { maxAttempts, initialDelayMs, maxDelayMs }`); a send that
+  delivered nothing is sent again with the same turn key, so the turn runs
+  once. When the attempts run out the stream ends with
+  `{ type: "error", error: "connection_lost" }`. `resumeTurn({ threadId,
+lastEventId })` reattaches later, for example after a page reload.
+- **Approvals and cancel.** `listApprovals`; `decideApproval` decides one
+  and streams the resumed turn (its event ids continue); `approve` decides
+  without reading the stream. `cancelTurn` stops a running turn: closing a
+  stream only detaches from it.
+- **Errors.** A refusal throws `ZoryaChatError` with the HTTP `status`, the
+  server's `code` and `requestId`; `ZoryaApprovalPendingError` (409, with
+  the pending `approvals`), `ZoryaTurnInProgressError` and
+  `ZoryaBudgetExceededError` (429) are its typed subclasses.
+- **Time.** Backoff waits go through `clock` (`{ setTimeout }`; a
+  `WallClock` from `@promin/workflow` fits), so tests drive them with a
+  `FakeWallClock`.
+
+### AI SDK chat UIs
+
+The agent's `POST /api/agents/:id/chat` endpoint answers in the AI SDK UI
+message stream protocol, so `useChat` (and the framework-agnostic `Chat`)
+can talk to it directly; see "Chat UIs" in the Zorya guide. The chat client
+gives the transport its URL and scope fields, and decides approvals:
+
+```ts
+import { DefaultChatTransport, type UIMessage } from "ai";
+import { useChat } from "@ai-sdk/react";
+import {
+  APPROVAL_REQUIRED_DATA,
+  type ChatApprovalRequiredData,
+  type ChatStreamMetadata,
+} from "@promin/zorya-client/chat";
+
+type ZoryaUIMessage = UIMessage<
+  ChatStreamMetadata,
+  { [APPROVAL_REQUIRED_DATA]: ChatApprovalRequiredData }
+>;
+
+const { messages, sendMessage } = useChat<ZoryaUIMessage>({
+  id: threadId, // the chat id is the Zorya thread id
+  transport: new DefaultChatTransport({
+    api: chat.chatUrl,
+    body: chat.chatBody,
+    // Zorya keeps the history: send only the new message.
+    prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({
+      body: { ...body, id, trigger, messageId, message: messages.at(-1) },
+    }),
+  }),
+});
+
+// A turn that waits for an approval ends with a `data-approval-required`
+// part. Decide it, then continue: the resumed turn streams into the same
+// assistant message.
+await chat.approve({ threadId, toolCallId, approved: true });
+await sendMessage();
+```
+
+Runnable examples: `packages/zorya/examples/chat/typed-client.ts` (Node)
+and `packages/zorya/examples/chat/ai-sdk-chat.ts` (the AI SDK's chat without
+a UI framework), both against `chat-demo-server.ts`.
