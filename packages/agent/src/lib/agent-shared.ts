@@ -112,6 +112,34 @@ export function isEngineControl(err: unknown): boolean {
 
 const TOOL_CANCELLED_MESSAGE = "Tool cancelled: the turn was cancelled before the tool finished.";
 
+/**
+ * Ask a tool's `revalidate` whether `call` should still run. A tool
+ * without one, and a call whose input the tool's `parameters` reject
+ * (`executeToolCall` reports that), are valid. A throwing `revalidate`
+ * is "not ok": the call must not run on a check that could not be made.
+ */
+export async function revalidateToolCall(options: {
+  readonly call: ToolCall;
+  readonly tool: AgentTool<any, any>;
+  readonly scope?: ToolScope;
+  readonly signal?: AbortSignal;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+  const { call, tool } = options;
+  if (!tool.revalidate || call.inputError !== undefined) return { ok: true };
+  const parsed = tool.parameters.safeParse(call.input);
+  if (!parsed.success) return { ok: true };
+  try {
+    const verdict = await tool.revalidate(parsed.data, {
+      toolCallId: call.id,
+      ...(options.signal && { signal: options.signal }),
+      ...(options.scope && { scope: options.scope }),
+    });
+    return verdict.ok ? { ok: true } : { ok: false, reason: verdict.reason };
+  } catch (err) {
+    return { ok: false, reason: `revalidation failed: ${formatToolError(err)}` };
+  }
+}
+
 export interface ExecuteToolCallOptions {
   readonly call: ToolCall;
   readonly tool: AgentTool<any, any>;

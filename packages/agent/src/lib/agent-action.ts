@@ -19,6 +19,8 @@
 //                                      (tool name + input)
 //   step-<step>-approval-<id>          onApprovalRequired decision (or the approve:<id> signal)
 //   step-<step>-approval-<id>-end      emits approval.decision
+//   tool-<name>-<step>-<id>-revalidate a tool with `revalidate`: whether the call is
+//                                      still valid; emits tool.stale when it is not
 //   tool-<name>-<step>-<id>            one tool call, inside ctx.parallel; a sub-agent
 //                                      call is a child workflow plus -route / -end
 //                                      entries (see delegation/run-delegated-call.ts)
@@ -68,6 +70,7 @@ import {
   callLlmWithRetry,
   executeToolCall,
   formatToolError,
+  revalidateToolCall,
   isEngineControl,
   redactPriorThinkingBlocks,
   uniqueToolCallIds,
@@ -566,6 +569,8 @@ interface ToolSnapshotEntry {
   readonly elevated: boolean;
   /** Reads vault secrets: its results never reach captured trace content. */
   readonly secrets?: boolean;
+  /** Declares `revalidate`: each call is checked right before it runs. */
+  readonly revalidate?: boolean;
 }
 
 type RoundMode = "normal" | "force-respond" | "force-answer";
@@ -816,6 +821,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   delegated: t.delegation !== undefined,
                   elevated: t.kind === "elevated",
                   secrets: t.usesSecrets === true,
+                  ...(t.revalidate !== undefined && { revalidate: true }),
                 }),
               ),
               compaction:
@@ -1527,6 +1533,49 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         childBudget?: TurnBudget;
       }): Generator<ActivityYield, { result: ToolResultMessage; spend?: BudgetUsage }, any> {
         const { step, call, entry } = params;
+        if (entry.revalidate) {
+          // Checked here, next to the call, not when it was approved: other
+          // approvals of the same step may have kept the turn waiting since.
+          const verdict = yield* ctx.activity(
+            `tool-${call.name}-${step}-${call.id}-revalidate`,
+            async () => {
+              const checkedAt = clock.currentTimeMs();
+              const tool = resolveTools(config)[call.name];
+              const checked = tool
+                ? await revalidateToolCall({
+                    call,
+                    tool,
+                    ...(config.scope && { scope: config.scope }),
+                    ...(config.signal && { signal: config.signal }),
+                  })
+                : { ok: true as const };
+              if (!checked.ok) {
+                emit({
+                  type: "tool.stale",
+                  turn: 0,
+                  step,
+                  toolCallId: call.id,
+                  name: call.name,
+                  reason: checked.reason,
+                });
+              }
+              return { stale: checked.ok ? null : checked.reason, checkedAt };
+            },
+            { idempotent: true },
+          );
+          if (verdict.stale !== null) {
+            spans.push({
+              kind: "tool",
+              step,
+              name: call.name,
+              toolCallId: call.id,
+              failed: true,
+              startedAt: verdict.checkedAt,
+              durationMs: 0,
+            });
+            return { result: errorResult(call, staleMessage(verdict.stale)) };
+          }
+        }
         if (entry.delegated) {
           const timeoutMs = timeoutFor(call);
           const delegated = yield* runDelegatedCall({
@@ -1919,6 +1968,14 @@ function engineUsageOf(spend: BudgetUsage) {
 
 function ineffectiveBackoff(compaction: TurnCompactionConfig): number {
   return Math.max(4, (compaction.keepRecentSteps ?? 2) + 1);
+}
+
+/** What the model reads for a call its tool's `revalidate` turned down. */
+function staleMessage(reason: string): string {
+  return (
+    `Not run: ${reason}. The call was not executed. ` +
+    "Read the current state again before proposing it again."
+  );
 }
 
 function errorResult(call: ToolCall, content: string): ToolResultMessage {

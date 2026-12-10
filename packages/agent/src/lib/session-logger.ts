@@ -62,6 +62,19 @@ type SessionEventBody =
     }
   | {
       /**
+       * A tool call that was not run: its `revalidate` reported that what
+       * it targets changed since the call was proposed. No `tool.start` /
+       * `tool.end` follows for this call.
+       */
+      type: "tool.stale";
+      turn: number;
+      step: number;
+      toolCallId: string;
+      name: string;
+      reason: string;
+    }
+  | {
+      /**
        * In-turn compaction: older tool steps were folded into one summary
        * because the next think step was estimated at `tokens`, over the
        * engine's `compaction.maxTokens`.

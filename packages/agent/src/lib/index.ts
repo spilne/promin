@@ -843,6 +843,7 @@ export type {
   ScopedMemory,
   ToolScope,
   ToolExecuteContext,
+  ToolRevalidation,
   ToolWriter,
 } from "./tool.ts";
 

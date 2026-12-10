@@ -113,6 +113,15 @@ export interface ToolExecuteContext {
   readonly timeoutMs?: number;
 }
 
+/**
+ * Verdict of `AgentTool.revalidate`: run the call, or don't because what
+ * it targets changed since the call was proposed. `reason` is shown to
+ * the model, so say what the current state is.
+ */
+export type ToolRevalidation =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: string };
+
 export interface AgentTool<TInput = unknown, TOutput = unknown> {
   /** Stable identifier — used as the LLM tool name and registry key. */
   name: string;
@@ -138,6 +147,22 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    */
   execute: (input: TInput, ctx?: ToolExecuteContext) => Promise<TOutput>;
   requireApproval?: boolean;
+  /**
+   * Checked right before `execute`, after any approval: is the call still
+   * valid against the current state? An approval can be decided hours
+   * after the model proposed the call; this is where a tool notices that
+   * the record it targets has changed since (a status moved, a version
+   * bumped). `{ ok: false }` skips `execute` and gives the model `reason`
+   * as an error result, so it can re-read and propose again.
+   *
+   * Must not have side effects: the engine journals the verdict and may
+   * ask again after a crash. Throwing counts as "not ok". Not asked for a
+   * call whose input fails `parameters`.
+   */
+  revalidate?: (
+    input: TInput,
+    ctx?: ToolExecuteContext,
+  ) => ToolRevalidation | Promise<ToolRevalidation>;
   /**
    * Whether the engine may run this tool again for the same call after a
    * crash. A crash between starting a tool and recording its result leaves
