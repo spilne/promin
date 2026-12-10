@@ -155,6 +155,43 @@ describe("OpenTelemetry workflow metrics", () => {
     expect(windows).toHaveLength(1);
   });
 
+  it("observes start-queue depth per workflow and version, one read per collection", async () => {
+    const reader = new TestReader();
+    const provider = new MeterProvider({ readers: [reader] });
+    let reads = 0;
+    const metrics = createOpenTelemetryWorkflowMetrics({
+      meter: provider.getMeter("test"),
+      clock: FakeWallClock.create(10_000_000),
+      startQueue: {
+        async metrics() {
+          reads++;
+          return [
+            { workflowName: "a", pending: 3, claimed: 1, parked: 0, oldestPendingAgeMs: 4_500 },
+            {
+              workflowName: "a",
+              version: "2",
+              pending: 0,
+              claimed: 2,
+              parked: 1,
+              oldestPendingAgeMs: 0,
+            },
+          ];
+        },
+      },
+    });
+    const m = await collect(reader);
+    const points = (name: string) =>
+      m.get(name)!.dataPoints.map((p) => ({ attrs: p.attributes, value: p.value }));
+    expect(points(PROMIN_WORKFLOW_METRICS.startsPending.name)).toEqual([
+      { attrs: { "promin.workflow.name": "a" }, value: 3 },
+      { attrs: { "promin.workflow.name": "a", "promin.workflow.version": "2" }, value: 0 },
+    ]);
+    expect(points(PROMIN_WORKFLOW_METRICS.startsParked.name)[1]?.value).toBe(1);
+    expect(points(PROMIN_WORKFLOW_METRICS.startsOldestPendingAge.name)[0]?.value).toBe(4.5);
+    expect(reads).toBe(1);
+    metrics.shutdown();
+  });
+
   it("composes with the span tracer: one runner, spans and metrics", async () => {
     const h = harness();
     const spans = new InMemorySpanExporter();

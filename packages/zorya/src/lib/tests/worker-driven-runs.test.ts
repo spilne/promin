@@ -19,7 +19,7 @@ import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
 import { ZoryaClient, ZoryaWorker, type ZoryaWorkerErrorEvent } from "@promin/zorya-client";
 import { ZoryaServer } from "../../server/server.ts";
 import type { Logger } from "../../server/server-config.ts";
-import type { RunDto } from "../../server/api-types.ts";
+import type { RunDto, StartQueueMetricsDto } from "../../server/api-types.ts";
 import {
   QueuedWorkflows,
   RUN_UNSTARTABLE_ERROR_TAG,
@@ -470,6 +470,69 @@ describe("worker-driven runs", () => {
       done: async () => (await dep.storage.loadWorkflowStatus("old"))?.status === "completed",
     });
     expect((await dep.storage.loadWorkflow("old"))?.result).toBe("v1");
+  });
+
+  it("scales to zero: with every worker stopped, triggers queue and the next worker drains them", async () => {
+    const dep = deploy();
+    const greet = workflow<string>({ name: "greet", version: "2" })
+      .step("say", ({ input }) => succeed(`hi ${input}`))
+      .build();
+    const first = dep.worker({ workflows: asDefs(greet), workerId: "first" });
+    await driveUntil({ clock: dep.clock, done: async () => true, maxSteps: 5 });
+    await first.ready();
+    let stopped = false;
+    void first.stop().then(() => (stopped = true));
+    await driveUntil({ clock: dep.clock, done: () => stopped });
+    expect(await dep.queued.advertisements.distinct()).toEqual([]);
+
+    const trigger = (input: string) =>
+      dep.server.handle(
+        new Request("http://zorya.test/api/workflows/greet/runs", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ input, workflowId: `zero-${input}` }),
+        }),
+      );
+    for (const input of ["a", "b", "c"]) expect((await trigger(input)).status).toBe(202);
+    expect((await dep.storage.loadWorkflow("zero-a"))?.version).toBe("2");
+    expect(
+      (
+        await dep.server.handle(
+          new Request("http://zorya.test/api/workflows/nope/runs", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ input: 1 }),
+          }),
+        )
+      ).status,
+    ).toBe(404);
+
+    await elapse({ clock: dep.clock, ms: 3_000 });
+    const metrics = (await (
+      await dep.server.handle(new Request("http://zorya.test/api/metrics/starts"))
+    ).json()) as StartQueueMetricsDto;
+    expect(metrics.starts).toEqual([
+      {
+        workflowName: "greet",
+        version: "2",
+        pending: 3,
+        claimed: 0,
+        parked: 0,
+        oldestPendingAgeMs: 3_000,
+      },
+    ]);
+
+    dep.worker({ workflows: asDefs(greet), workerId: "second" });
+    await driveUntil({
+      clock: dep.clock,
+      done: async () => {
+        const statuses = await Promise.all(
+          ["a", "b", "c"].map((i) => dep.storage.loadWorkflowStatus(`zero-${i}`)),
+        );
+        return statuses.every((st) => st?.status === "completed");
+      },
+    });
+    expect((await dep.storage.loadWorkflow("zero-b"))?.result).toBe("hi b");
   });
 
   it("stop({ timeoutMs }) abandons runs in flight and releases them to another worker", async () => {

@@ -10,6 +10,10 @@
 // ---------------------------------------------------------------------------
 
 import type { StepQueue } from "../distributed/step-queue.ts";
+import type {
+  WorkflowStartQueue,
+  WorkflowStartQueueMetrics,
+} from "../distributed/workflow-start-queue.ts";
 import type { WorkflowTracer } from "../durable/workflow-tracer.ts";
 import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
 import type {
@@ -80,11 +84,32 @@ export const PROMIN_WORKFLOW_METRICS = {
     description:
       "Mean time a finished task waited in the step queue before a claim, over the window.",
   },
+  startsPending: {
+    name: "promin.workflow.starts.pending",
+    unit: "{start}",
+    description: "Run starts waiting for a worker, by workflow and version.",
+  },
+  startsClaimed: {
+    name: "promin.workflow.starts.claimed",
+    unit: "{start}",
+    description: "Run starts a worker holds, by workflow and version.",
+  },
+  startsParked: {
+    name: "promin.workflow.starts.parked",
+    unit: "{start}",
+    description: "Run starts parked after too many failed claims, by workflow and version.",
+  },
+  startsOldestPendingAge: {
+    name: "promin.workflow.starts.oldest_pending_age",
+    unit: "s",
+    description: "Age of the oldest run start waiting for a worker, by workflow and version.",
+  },
 } as const;
 
 /** Attribute keys of the workflow metrics. */
 export const PROMIN_WORKFLOW_METRIC_ATTRIBUTES = {
   workflowName: "promin.workflow.name",
+  workflowVersion: "promin.workflow.version",
   namespace: "promin.workflow.namespace",
   stepName: "promin.workflow.step.name",
   outcome: "promin.workflow.outcome",
@@ -101,6 +126,11 @@ export interface OpenTelemetryWorkflowMetricsOptions {
   readonly includeNamespace?: boolean;
   /** Observe this step queue's depth and wait as gauges (`StepQueue.metrics`). */
   readonly stepQueue?: Pick<StepQueue, "metrics">;
+  /**
+   * Observe this start queue's depth per workflow and version as gauges
+   * (`WorkflowStartQueue.metrics`): what a worker autoscaler reads.
+   */
+  readonly startQueue?: Pick<WorkflowStartQueue, "metrics">;
   /** Window the queue gauges look back over (ms). Default: 15 minutes. */
   readonly queueWindowMs?: number;
   /** Time source for the queue window. Default: `SystemWallClock`. */
@@ -203,6 +233,47 @@ export function createOpenTelemetryWorkflowMetrics(
     gauge({ spec: M.queuePending, value: (m) => m.pending });
     gauge({ spec: M.queueRunning, value: (m) => m.running });
     gauge({ spec: M.queueWait, value: (m) => m.avgWaitMs / 1000 });
+  }
+
+  const starts = options.startQueue;
+  if (starts) {
+    const clock = options.clock ?? SystemWallClock;
+    let last:
+      | { readonly at: number; readonly read: Promise<WorkflowStartQueueMetrics[]> }
+      | undefined;
+    const read = (): Promise<WorkflowStartQueueMetrics[]> => {
+      const now = clock.currentTimeMs();
+      if (last && now - last.at < QUEUE_READ_REUSE_MS) return last.read;
+      last = { at: now, read: starts.metrics() };
+      return last.read;
+    };
+    const gauge = (params: {
+      readonly spec: { readonly name: string; readonly unit: string; readonly description: string };
+      readonly value: (m: WorkflowStartQueueMetrics) => number;
+    }): void => {
+      const instrument = meter.createObservableGauge(
+        params.spec.name,
+        instrumentOptions(params.spec),
+      );
+      const callback: OtelObservableCallback = async (result) => {
+        try {
+          for (const m of await read()) {
+            result.observe(params.value(m), {
+              [A.workflowName]: m.workflowName,
+              ...(m.version !== undefined && { [A.workflowVersion]: m.version }),
+            });
+          }
+        } catch (error) {
+          options.onError?.(error);
+        }
+      };
+      instrument.addCallback(callback);
+      release.push(() => instrument.removeCallback(callback));
+    };
+    gauge({ spec: M.startsPending, value: (m) => m.pending });
+    gauge({ spec: M.startsClaimed, value: (m) => m.claimed });
+    gauge({ spec: M.startsParked, value: (m) => m.parked });
+    gauge({ spec: M.startsOldestPendingAge, value: (m) => m.oldestPendingAgeMs / 1000 });
   }
 
   return {

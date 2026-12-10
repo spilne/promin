@@ -118,6 +118,36 @@ export function workflowStartQueueTestSuite(
       ).toEqual(["lost-b", "lost-a", "it's"]);
     });
 
+    it("metrics counts pending, claimed and parked starts per workflow and version", async () => {
+      const q = await make();
+      expect(await q.metrics()).toEqual([]);
+      await q.enqueue({ workflowId: "a", workflowName: "wf", version: "1" });
+      await q.enqueue({ workflowId: "b", workflowName: "wf", version: "1" });
+      await q.enqueue({ workflowId: "d", workflowName: "other", version: "2" });
+      await q.claim({ workflowSpecs: [{ name: "wf", versions: ["1"] }], workerId: "w", limit: 1 });
+      await q.claim({ workflowSpecs: [{ name: "other", versions: [] }], workerId: "w", limit: 1 });
+      // Queued after the claims: a versionless start matches a versioned claim too.
+      await q.enqueue({ workflowId: "c", workflowName: "wf" });
+
+      const metrics = await q.metrics();
+      expect(metrics.map(({ oldestPendingAgeMs: _age, ...m }) => m)).toEqual([
+        { workflowName: "other", version: "2", pending: 0, claimed: 1, parked: 0 },
+        { workflowName: "wf", pending: 1, claimed: 0, parked: 0 },
+        { workflowName: "wf", version: "1", pending: 1, claimed: 1, parked: 0 },
+      ]);
+      expect(metrics[0]!.oldestPendingAgeMs).toBe(0);
+      expect(metrics.every((m) => m.oldestPendingAgeMs >= 0)).toBe(true);
+    });
+
+    clockIt("metrics ages the oldest pending start on the queue's clock", async () => {
+      const { q, clock } = await makeWithClock();
+      await q.enqueue({ workflowId: "old", workflowName: "wf" });
+      clock.advance(5_000);
+      await q.enqueue({ workflowId: "new", workflowName: "wf" });
+      clock.advance(1_000);
+      expect((await q.metrics())[0]).toMatchObject({ pending: 2, oldestPendingAgeMs: 6_000 });
+    });
+
     it("starts empty", async () => {
       const q = await make();
       expect(await q.list()).toEqual([]);
@@ -691,6 +721,7 @@ export function workflowStartQueueTestSuite(
         expect(parked[0]?.claimCount).toBe(q.maxClaims);
         expect(parked[0]?.lastError).toBe(`boom ${q.maxClaims}`);
         expect(parked[0]?.claimToken).toBeUndefined();
+        expect(await q.metrics()).toMatchObject([{ workflowName: "wf", pending: 0, parked: 1 }]);
       });
 
       it("enqueueing a parked start again makes it a fresh, claimable start", async () => {

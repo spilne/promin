@@ -59,6 +59,8 @@ import {
   type WorkflowStartQueue,
   type WorkflowStartRecord,
   type WorkflowStartReleaseParams,
+  type WorkflowStartQueueMetrics,
+  compareStartMetrics,
 } from "@promin/workflow/distributed";
 import type { SqliteDatabase } from "./sqlite-database.ts";
 
@@ -388,6 +390,39 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       .query<Row>(`SELECT * FROM ${this._t} WHERE workflow_id = ?`)
       .get(params.workflowId);
     return row ? rowToRecord(row) : undefined;
+  }
+
+  async metrics(): Promise<WorkflowStartQueueMetrics[]> {
+    const now = this.clock.currentTimeMs();
+    this._sweepStale(now);
+    const rows = this.db
+      .query<{
+        workflow_name: string;
+        version: string | null;
+        pending: number;
+        claimed: number;
+        parked: number;
+        oldest: number | null;
+      }>(
+        `SELECT workflow_name, version,
+                SUM(status = 'pending') AS pending,
+                SUM(status = 'claimed') AS claimed,
+                SUM(status = 'parked') AS parked,
+                MIN(CASE WHEN status = 'pending' THEN enqueued_at END) AS oldest
+           FROM ${this._t}
+          GROUP BY workflow_name, version`,
+      )
+      .all();
+    return rows
+      .map((r) => ({
+        workflowName: r.workflow_name,
+        ...(r.version !== null && { version: r.version }),
+        pending: Number(r.pending),
+        claimed: Number(r.claimed),
+        parked: Number(r.parked),
+        oldestPendingAgeMs: r.oldest === null ? 0 : Math.max(0, now - r.oldest),
+      }))
+      .sort(compareStartMetrics);
   }
 
   async missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]> {

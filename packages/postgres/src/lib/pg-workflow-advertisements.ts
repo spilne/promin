@@ -23,9 +23,10 @@
 // pipeline.
 // ---------------------------------------------------------------------------
 
-import { eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import {
   DEFAULT_ADVERTISEMENT_TTL_MS,
+  DEFAULT_KNOWN_WORKFLOW_RETENTION_MS,
   type AdvertisedWorkflow,
   type AdvertisementEntry,
   type WorkflowAdvertisementRegistry,
@@ -41,6 +42,8 @@ export interface PgWorkflowAdvertisementRegistryConfig {
    * until `remove`.
    */
   ttlMs?: number;
+  /** How long `known` remembers an advertisement. Default `DEFAULT_KNOWN_WORKFLOW_RETENTION_MS`. */
+  knownRetentionMs?: number;
 }
 
 export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementRegistry {
@@ -49,10 +52,12 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
 
   private readonly db: DrizzleDb;
   private readonly ttlMs: number;
+  private readonly knownRetentionMs: number;
 
   constructor(config: PgWorkflowAdvertisementRegistryConfig) {
     this.db = config.db;
     this.ttlMs = config.ttlMs ?? DEFAULT_ADVERTISEMENT_TTL_MS;
+    this.knownRetentionMs = config.knownRetentionMs ?? DEFAULT_KNOWN_WORKFLOW_RETENTION_MS;
   }
 
   /**
@@ -88,8 +93,14 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
 
   async remove(workerId: string): Promise<void> {
     await this.db
-      .delete(workflowAdvertisements)
-      .where(eq(workflowAdvertisements.workerId, workerId));
+      .update(workflowAdvertisements)
+      .set({ withdrawnAt: sql`NOW()` })
+      .where(
+        and(
+          eq(workflowAdvertisements.workerId, workerId),
+          isNull(workflowAdvertisements.withdrawnAt),
+        ),
+      );
   }
 
   async list(): Promise<AdvertisementEntry[]> {
@@ -115,14 +126,28 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
   }
 
   async distinct(): Promise<AdvertisedWorkflow[]> {
-    // Dedupe on (workflow_name, version), keeping whichever row was
-    // advertised most recently. Mirrors InMemoryWorkflowAdvertisementRegistry's
-    // behaviour and the Sqlite impl. We pull every row ordered so the
-    // first row we see per key is the freshest, then JS-dedupe.
+    return this.freshestPerWorkflow(this.live());
+  }
+
+  async known(): Promise<AdvertisedWorkflow[]> {
+    return this.freshestPerWorkflow(
+      Number.isFinite(this.knownRetentionMs)
+        ? sql`${workflowAdvertisements.advertisedAt} > ${this.before(this.knownRetentionMs)}`
+        : sql`TRUE`,
+    );
+  }
+
+  /**
+   * One row per (workflow_name, version), the most recently advertised of
+   * the rows `where` admits. Mirrors InMemoryWorkflowAdvertisementRegistry
+   * and the Sqlite impl: every row ordered so the first seen per key is the
+   * freshest, then deduped here.
+   */
+  private async freshestPerWorkflow(where: SQL): Promise<AdvertisedWorkflow[]> {
     const rows = await this.db
       .select()
       .from(workflowAdvertisements)
-      .where(this.live())
+      .where(where)
       .orderBy(
         workflowAdvertisements.workflowName,
         // COALESCE so NULL versions sort with empty-string versions
@@ -140,22 +165,37 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
   }
 
   async prune(): Promise<number> {
+    if (Number.isFinite(this.knownRetentionMs)) {
+      await this.db
+        .delete(workflowAdvertisements)
+        .where(
+          sql`${workflowAdvertisements.advertisedAt} <= ${this.before(this.knownRetentionMs)}`,
+        );
+    }
     if (!Number.isFinite(this.ttlMs)) return 0;
     const rows = await this.db
-      .delete(workflowAdvertisements)
-      .where(sql`${workflowAdvertisements.advertisedAt} <= ${this.cutoff()}`)
+      .update(workflowAdvertisements)
+      .set({ withdrawnAt: sql`NOW()` })
+      .where(
+        and(
+          isNull(workflowAdvertisements.withdrawnAt),
+          sql`${workflowAdvertisements.advertisedAt} <= ${this.before(this.ttlMs)}`,
+        ),
+      )
       .returning({ workerId: workflowAdvertisements.workerId });
     return new Set(rows.map((r) => r.workerId)).size;
   }
 
-  /** Advertisements refreshed within the TTL, by the database clock. */
+  /** Advertisements not withdrawn and refreshed within the TTL, by the database clock. */
   private live(): SQL {
-    if (!Number.isFinite(this.ttlMs)) return sql`TRUE`;
-    return sql`${workflowAdvertisements.advertisedAt} > ${this.cutoff()}`;
+    const current = isNull(workflowAdvertisements.withdrawnAt);
+    if (!Number.isFinite(this.ttlMs)) return current;
+    return and(current, sql`${workflowAdvertisements.advertisedAt} > ${this.before(this.ttlMs)}`)!;
   }
 
-  private cutoff(): SQL {
-    return sql`NOW() - (${Math.max(0, Math.round(this.ttlMs))}::double precision * INTERVAL '1 millisecond')`;
+  /** `NOW()` minus `ms`, on the database clock. */
+  private before(ms: number): SQL {
+    return sql`NOW() - (${Math.max(0, Math.round(ms))}::double precision * INTERVAL '1 millisecond')`;
   }
 }
 

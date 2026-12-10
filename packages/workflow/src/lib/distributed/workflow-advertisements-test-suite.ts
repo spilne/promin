@@ -36,6 +36,8 @@ export interface WorkflowAdvertisementRegistrySuiteFactoryParams {
   readonly clock: FakeWallClock;
   /** Advertisement lifetime the registry must be configured with. */
   readonly ttlMs: number;
+  /** Known-workflow retention the registry must be configured with. */
+  readonly knownRetentionMs: number;
 }
 
 export interface WorkflowAdvertisementRegistrySuiteOptions {
@@ -45,6 +47,8 @@ export interface WorkflowAdvertisementRegistrySuiteOptions {
 
 /** TTL the suite configures registries with. */
 const SUITE_TTL_MS = 60_000;
+/** Known-workflow retention the suite configures registries with. */
+const SUITE_KNOWN_RETENTION_MS = 10 * SUITE_TTL_MS;
 
 export function workflowAdvertisementRegistryTestSuite(
   factory: (
@@ -57,7 +61,10 @@ export function workflowAdvertisementRegistryTestSuite(
     clock: FakeWallClock;
   }> {
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
-    return { r: await factory({ clock, ttlMs: SUITE_TTL_MS }), clock };
+    return {
+      r: await factory({ clock, ttlMs: SUITE_TTL_MS, knownRetentionMs: SUITE_KNOWN_RETENTION_MS }),
+      clock,
+    };
   }
   const expiryIt = options.serverClock ? it.skip : it;
 
@@ -172,6 +179,46 @@ export function workflowAdvertisementRegistryTestSuite(
       expect(entries.map((e) => e.workerId)).toEqual(["w2"]);
     });
 
+    it("remove withdraws a worker's advertisements: out of list and distinct, still known", async () => {
+      const r = await make();
+      await r.upsert({ workerId: "w1", workflows: [adv("a", { version: "1" }), adv("b")] });
+      await r.upsert({ workerId: "w2", workflows: [adv("a", { version: "2" })] });
+      await r.remove("w1");
+      await r.remove("w2");
+      expect(await r.list()).toEqual([]);
+      expect(await r.distinct()).toEqual([]);
+      const known = await r.known();
+      expect(known.map((w) => `${w.name}@${w.version ?? ""}`).sort()).toEqual(["a@1", "a@2", "b@"]);
+      expect(known.find((w) => w.name === "b")?.steps).toEqual(adv("b").steps);
+      // Advertising again makes the worker live again.
+      await r.upsert({ workerId: "w1", workflows: [adv("b")] });
+      expect((await r.distinct()).map((w) => w.name)).toEqual(["b"]);
+    });
+
+    it("known has the live advertisements too, deduped like distinct", async () => {
+      const r = await make();
+      await r.upsert({ workerId: "w1", workflows: [adv("a"), adv("b", { version: "3" })] });
+      await r.upsert({ workerId: "w2", workflows: [adv("a")] });
+      const known = await r.known();
+      expect(known.map((w) => `${w.name}@${w.version ?? ""}`)).toEqual(["a@", "b@3"]);
+    });
+
+    expiryIt("known forgets an advertisement after the retention, and prune drops it", async () => {
+      const { r, clock } = await makeWithClock();
+      await r.upsert({ workerId: "w-old", workflows: [adv("a")] });
+      clock.advance(SUITE_TTL_MS);
+      expect(await r.prune()).toBe(1);
+      expect(await r.distinct()).toEqual([]);
+      expect((await r.known()).map((w) => w.name)).toEqual(["a"]);
+      // Withdrawn already: a later prune doesn't count it again.
+      expect(await r.prune()).toBe(0);
+
+      clock.advance(SUITE_KNOWN_RETENTION_MS - SUITE_TTL_MS);
+      expect(await r.known()).toEqual([]);
+      expect(await r.prune()).toBe(0);
+      expect(await r.known()).toEqual([]);
+    });
+
     it("remove of an unknown worker is a no-op", async () => {
       const r = await make();
       await r.upsert({ workerId: "w1", workflows: [adv("a")] });
@@ -197,7 +244,7 @@ export function workflowAdvertisementRegistryTestSuite(
       },
     );
 
-    expiryIt("prune deletes expired advertisements and counts their workers", async () => {
+    expiryIt("prune withdraws expired advertisements and counts their workers", async () => {
       const { r, clock } = await makeWithClock();
       await r.upsert({ workerId: "w1", workflows: [adv("a"), adv("b")] });
       await r.upsert({ workerId: "w2", workflows: [adv("c")] });

@@ -4,7 +4,8 @@ import { workflowAdvertisementRegistryTestSuite } from "../workflow-advertisemen
 import { FakeWallClock } from "../../shared/wall-clock.ts";
 
 workflowAdvertisementRegistryTestSuite(
-  ({ clock, ttlMs }) => new InMemoryWorkflowAdvertisementRegistry({ clock, ttlMs }),
+  ({ clock, ttlMs, knownRetentionMs }) =>
+    new InMemoryWorkflowAdvertisementRegistry({ clock, ttlMs, knownRetentionMs }),
 );
 
 describe("InMemoryWorkflowAdvertisementRegistry — advertisedAt on an injected clock", () => {

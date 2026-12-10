@@ -54,7 +54,10 @@ export interface WorkflowAdvertisementRegistry {
    * registry's clock. Called on worker startup and on every re-advertise.
    */
   upsert(params: { workerId: string; workflows: AdvertisedWorkflow[] }): Promise<void>;
-  /** Remove a worker's advertisement. Called on worker shutdown / death. */
+  /**
+   * Withdraw a worker's advertisement (worker shutdown / death): gone from
+   * `list` and `distinct` at once, still in `known` for the retention.
+   */
   remove(workerId: string): Promise<void>;
   /** Every live advertisement entry (refreshed within the registry's TTL). */
   list(): Promise<AdvertisementEntry[]>;
@@ -65,9 +68,27 @@ export interface WorkflowAdvertisementRegistry {
    * route starts and to populate the dashboard's Workflows page.
    */
   distinct(): Promise<AdvertisedWorkflow[]>;
-  /** Delete expired advertisements; resolves with how many workers' entries went. */
+  /**
+   * Every (name, version) advertised within the known-workflow retention
+   * (`DEFAULT_KNOWN_WORKFLOW_RETENTION_MS`), whether a worker still serves
+   * it or not — same shape and order as `distinct`. Lets the server accept
+   * runs of a workflow while no worker is online (scale to zero).
+   */
+  known(): Promise<AdvertisedWorkflow[]>;
+  /**
+   * Withdraw the advertisements that expired (not refreshed within the
+   * TTL), resolving with how many workers' entries went; drop the ones
+   * older than the known-workflow retention.
+   */
   prune(): Promise<number>;
 }
+
+/**
+ * Default known-workflow retention: a workflow last advertised this long
+ * ago is forgotten. A fleet scaled to zero over a weekend still takes its
+ * runs on Monday.
+ */
+export const DEFAULT_KNOWN_WORKFLOW_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface InMemoryWorkflowAdvertisementRegistryConfig {
   /** Time source for `advertisedAt` and expiry. Default: `SystemWallClock`. */
@@ -77,16 +98,20 @@ export interface InMemoryWorkflowAdvertisementRegistryConfig {
    * `DEFAULT_ADVERTISEMENT_TTL_MS`; `Infinity` keeps them until `remove`.
    */
   ttlMs?: number;
+  /** How long `known` remembers an advertisement. Default `DEFAULT_KNOWN_WORKFLOW_RETENTION_MS`. */
+  knownRetentionMs?: number;
 }
 
 export class InMemoryWorkflowAdvertisementRegistry implements WorkflowAdvertisementRegistry {
-  private readonly byWorker = new Map<string, AdvertisementEntry>();
+  private readonly byWorker = new Map<string, AdvertisementEntry & { withdrawn?: true }>();
   private readonly clock: WallClock;
   private readonly ttlMs: number;
+  private readonly knownRetentionMs: number;
 
   constructor(config: InMemoryWorkflowAdvertisementRegistryConfig = {}) {
     this.clock = config.clock ?? SystemWallClock;
     this.ttlMs = config.ttlMs ?? DEFAULT_ADVERTISEMENT_TTL_MS;
+    this.knownRetentionMs = config.knownRetentionMs ?? DEFAULT_KNOWN_WORKFLOW_RETENTION_MS;
   }
 
   async upsert(params: { workerId: string; workflows: AdvertisedWorkflow[] }): Promise<void> {
@@ -95,33 +120,41 @@ export class InMemoryWorkflowAdvertisementRegistry implements WorkflowAdvertisem
   }
 
   async remove(workerId: string): Promise<void> {
-    this.byWorker.delete(workerId);
+    const entry = this.byWorker.get(workerId);
+    if (entry) this.byWorker.set(workerId, { ...entry, withdrawn: true });
   }
 
   async list(): Promise<AdvertisementEntry[]> {
-    return this.live();
+    return this.live().map(({ workerId, workflows, advertisedAt }) => ({
+      workerId,
+      workflows,
+      advertisedAt,
+    }));
   }
 
   async distinct(): Promise<AdvertisedWorkflow[]> {
-    // Dedupe on (name, version). Walk entries oldest first so the most
-    // recent advertisement overwrites older ones; Map insertion order
-    // would keep a re-upserted worker at its first position.
-    const entries = this.live().sort((a, b) => a.advertisedAt.getTime() - b.advertisedAt.getTime());
-    const byKey = new Map<string, AdvertisedWorkflow>();
-    for (const entry of entries) {
-      for (const wf of entry.workflows) {
-        byKey.set(`${wf.name}@${wf.version ?? ""}`, wf);
-      }
-    }
-    return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return dedupeFreshest(this.live());
+  }
+
+  async known(): Promise<AdvertisedWorkflow[]> {
+    const cutoff = this.clock.currentTimeMs() - this.knownRetentionMs;
+    return dedupeFreshest(
+      [...this.byWorker.values()].filter((e) => e.advertisedAt.getTime() > cutoff),
+    );
   }
 
   async prune(): Promise<number> {
-    const cutoff = this.clock.currentTimeMs() - this.ttlMs;
+    const now = this.clock.currentTimeMs();
+    const expired = now - this.ttlMs;
+    const forgotten = now - this.knownRetentionMs;
     let pruned = 0;
     for (const [workerId, entry] of this.byWorker) {
-      if (entry.advertisedAt.getTime() <= cutoff) {
+      const at = entry.advertisedAt.getTime();
+      if (at <= forgotten) {
+        if (!entry.withdrawn) pruned += 1;
         this.byWorker.delete(workerId);
+      } else if (!entry.withdrawn && at <= expired) {
+        this.byWorker.set(workerId, { ...entry, withdrawn: true });
         pruned += 1;
       }
     }
@@ -130,6 +163,21 @@ export class InMemoryWorkflowAdvertisementRegistry implements WorkflowAdvertisem
 
   private live(): AdvertisementEntry[] {
     const cutoff = this.clock.currentTimeMs() - this.ttlMs;
-    return [...this.byWorker.values()].filter((e) => e.advertisedAt.getTime() > cutoff);
+    return [...this.byWorker.values()].filter(
+      (e) => !e.withdrawn && e.advertisedAt.getTime() > cutoff,
+    );
   }
+}
+
+/**
+ * One workflow per (name, version), from the most recent advertisement
+ * (entries walked oldest first so a later one overwrites), sorted by name.
+ */
+function dedupeFreshest(entries: AdvertisementEntry[]): AdvertisedWorkflow[] {
+  const sorted = [...entries].sort((a, b) => a.advertisedAt.getTime() - b.advertisedAt.getTime());
+  const byKey = new Map<string, AdvertisedWorkflow>();
+  for (const entry of sorted) {
+    for (const wf of entry.workflows) byKey.set(`${wf.name}@${wf.version ?? ""}`, wf);
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
 }

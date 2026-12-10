@@ -356,6 +356,23 @@ export interface MetricsDto {
   p99DurationMs?: number;
 }
 
+/**
+ * `GET /api/metrics/starts`: the start queue's depth per workflow and
+ * version — what a worker autoscaler scales on. Ages are measured on the
+ * queue's clock (the database's in Postgres).
+ */
+export interface StartQueueMetricsDto {
+  starts: Array<{
+    workflowName: string;
+    version?: string;
+    /** Waiting for a worker (claimable now or backing off). */
+    pending: number;
+    claimed: number;
+    parked: number;
+    oldestPendingAgeMs: number;
+  }>;
+}
+
 export interface WorkerDto {
   workerId: string;
   /**

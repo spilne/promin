@@ -47,6 +47,8 @@ import {
   type WorkflowStartQueue,
   type WorkflowStartRecord,
   type WorkflowStartReleaseParams,
+  type WorkflowStartQueueMetrics,
+  compareStartMetrics,
 } from "@promin/workflow/distributed";
 import { type DrizzleDb, ensureTable as ensureTableFromSchema } from "@spilne/perfect-postgres";
 import { workflowStarts } from "./schema.ts";
@@ -317,6 +319,38 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       .where(eq(workflowStarts.workflowId, params.workflowId))
       .limit(1);
     return row ? rowToRecord(row) : undefined;
+  }
+
+  async metrics(): Promise<WorkflowStartQueueMetrics[]> {
+    await this.sweepStale(this.db);
+    // Ages on the database clock, the one that stamps enqueued_at.
+    const rows = (await this.db.execute(sql`
+      SELECT workflow_name, version,
+             count(*) FILTER (WHERE status = 'pending') AS pending,
+             count(*) FILTER (WHERE status = 'claimed') AS claimed,
+             count(*) FILTER (WHERE status = 'parked') AS parked,
+             COALESCE(EXTRACT(EPOCH FROM NOW() - MIN(enqueued_at) FILTER (WHERE status = 'pending'))
+               * 1000, 0) AS oldest_ms
+        FROM wf_workflow_starts
+       GROUP BY workflow_name, version
+    `)) as unknown as Array<{
+      workflow_name: string;
+      version: string | null;
+      pending: string | number;
+      claimed: string | number;
+      parked: string | number;
+      oldest_ms: string | number;
+    }>;
+    return [...rows]
+      .map((r) => ({
+        workflowName: r.workflow_name,
+        ...(r.version !== null && { version: r.version }),
+        pending: Number(r.pending),
+        claimed: Number(r.claimed),
+        parked: Number(r.parked),
+        oldestPendingAgeMs: Math.max(0, Math.round(Number(r.oldest_ms))),
+      }))
+      .sort(compareStartMetrics);
   }
 
   async missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]> {

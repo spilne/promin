@@ -15,7 +15,8 @@ import {
   type WorkflowSummary,
 } from "@promin/workflow";
 import { json } from "../router.ts";
-import { NamespaceQuerySchema, type MetricsDto } from "../api-types.ts";
+import { NamespaceQuerySchema, type MetricsDto, type StartQueueMetricsDto } from "../api-types.ts";
+import type { WorkflowStartQueue } from "@promin/workflow/distributed";
 import { parseQuery } from "../request-validation.ts";
 
 export interface MetricsProvider {
@@ -95,6 +96,14 @@ export class StorageMetricsProvider implements MetricsProvider {
       p99DurationMs: percentile(durations, 0.99),
     };
   }
+}
+
+/** GET /api/metrics/starts — start-queue depth per workflow and version (empty without one). */
+export function getStartQueueMetrics(queue: Pick<WorkflowStartQueue, "metrics"> | undefined) {
+  return async (): Promise<Response> => {
+    const body: StartQueueMetricsDto = { starts: queue ? await queue.metrics() : [] };
+    return json(200, body);
+  };
 }
 
 export function getMetrics(provider: MetricsProvider) {

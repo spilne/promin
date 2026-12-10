@@ -42,7 +42,7 @@ import {
   type AgentTraceExporter,
 } from "@promin/agent";
 import { SystemWallClock, type WallClock, type WorkflowTracer } from "@promin/workflow";
-import type { StepQueue } from "@promin/workflow/distributed";
+import type { StepQueue, WorkflowStartQueue } from "@promin/workflow/distributed";
 import {
   composeWorkflowTracers,
   createOpenTelemetryWorkflowMetrics,
@@ -103,6 +103,11 @@ export interface ZoryaObservabilityOptions {
   readonly identifierSalt?: string;
   /** Observe this step queue's depth and wait as workflow metrics. */
   readonly stepQueue?: Pick<StepQueue, "metrics">;
+  /**
+   * Observe this start queue's depth per workflow and version (worker-
+   * driven runs). `ZoryaServer` passes its `QueuedWorkflows` queue.
+   */
+  readonly startQueue?: Pick<WorkflowStartQueue, "metrics">;
   /** Default: the global provider of `@opentelemetry/api`. */
   readonly tracerProvider?: TracerProvider;
   /** Default: the global provider of `@opentelemetry/api`. */
@@ -249,6 +254,7 @@ export function createZoryaObservability(
       meter: meterFor("@promin/workflow"),
       clock,
       ...(options.stepQueue && { stepQueue: options.stepQueue }),
+      ...(options.startQueue && { startQueue: options.startQueue }),
     });
   }
   const workflowSpans = tracingOn

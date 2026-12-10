@@ -302,11 +302,19 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     }
   }
 
+  /**
+   * A workflow this layer queues: one a live worker advertises, or one a
+   * worker advertised within the known-workflow retention (every worker
+   * may have stopped: the fleet scaled to zero, or a deploy is between
+   * workers), or one the version registry has a version of. The start
+   * waits in the queue until a worker that serves it starts.
+   */
   protected async canHandle(name: string): Promise<boolean> {
     if (this.acceptAny) return true;
     if (this.definitions && Object.hasOwn(this.definitions, name)) return true;
-    const distinct = await this.advertisements.distinct();
-    return distinct.some((a) => a.name === name);
+    if ((await this.advertisements.distinct()).some((a) => a.name === name)) return true;
+    if ((await this.advertisements.known()).some((a) => a.name === name)) return true;
+    return ((await this.versionRegistry?.versions(name)) ?? []).length > 0;
   }
 
   protected async dispatch(
@@ -761,20 +769,29 @@ export class QueuedWorkflows extends ZoryaWorkflows {
 
   /**
    * The version a trigger starts. A requested version must be one some
-   * live worker advertises (or a local definition's); without one, the
-   * promoted version when it is advertised, else the newest advertised
-   * version (numeric / semver order), else none.
+   * live worker advertises (or a local definition's), or, while no worker
+   * of the workflow is live, a known one (advertised within the retention,
+   * or in the version registry). Without one: the promoted version when it
+   * is available, else the newest available version (numeric / semver
+   * order), else none. Live workers decide when there are any: a version
+   * only an old, stopped worker served is not picked over them.
    */
   private async resolveVersion(params: {
     readonly name: string;
     readonly requested: string | undefined;
   }): Promise<string | undefined> {
     const { name, requested } = params;
-    const advertised = (await this.advertisements.distinct())
-      .filter((a) => a.name === name && a.version !== undefined)
-      .map((a) => a.version as string);
-    const local = this.definitions ? findDefinition(this.definitions, name)?.version : undefined;
-    const available = local !== undefined ? [...advertised, local] : advertised;
+    const versionsOf = (ads: readonly { name: string; version?: string }[]) =>
+      ads.filter((a) => a.name === name && a.version !== undefined).map((a) => a.version as string);
+    const live = (await this.advertisements.distinct()).filter((a) => a.name === name);
+    const local = this.definitions ? findDefinition(this.definitions, name) : undefined;
+    let available = versionsOf(live);
+    if (local?.version !== undefined) available.push(local.version);
+    if (live.length === 0 && local === undefined) {
+      // Scaled to zero: the versions known from earlier workers.
+      const registered = (await this.versionRegistry?.versions(name)) ?? [];
+      available = [...new Set([...versionsOf(await this.advertisements.known()), ...registered])];
+    }
     if (requested !== undefined) {
       if (this.acceptAny || available.includes(requested)) return requested;
       throw new UnknownWorkflowVersionError({ workflowName: name, version: requested, available });

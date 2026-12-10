@@ -284,7 +284,12 @@ export class ZoryaServer {
       if (isZoryaObservability(config.observability)) {
         this.observability = config.observability;
       } else {
-        this.observability = createZoryaObservability({ clock, ...config.observability });
+        this.observability = createZoryaObservability({
+          clock,
+          // Worker-driven runs: queue-depth gauges for autoscaling.
+          ...(queued && { startQueue: queued.workflowStarts }),
+          ...config.observability,
+        });
         this.ownsObservability = true;
       }
     }
@@ -592,6 +597,7 @@ export class ZoryaServer {
       definitions,
       advertisements,
       versionRegistry: this.versionRegistry,
+      ...(queued && { startQueue: queued.workflowStarts }),
       runWatchers: this.runWatchers,
       agentStreamHub: this.agentStreamHub,
       workerWs: this.workerWs,

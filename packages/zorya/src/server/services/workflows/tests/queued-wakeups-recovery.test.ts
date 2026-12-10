@@ -32,6 +32,7 @@ import {
   LocalWorkflows,
   QueuedWorkflows,
   RunCancelledError,
+  UnknownWorkflowError,
   UnknownWorkflowVersionError,
   UnservedStartError,
   ZoryaClusterConfigError,
@@ -407,6 +408,82 @@ describe("QueuedWorkflows version routing", () => {
     ).rejects.toBeInstanceOf(UnknownWorkflowVersionError);
     expect(await storage.loadWorkflow("v-99")).toBeNull();
     expect(await workflowStarts.list()).toHaveLength(0);
+  });
+});
+
+describe("QueuedWorkflows with no worker online (scale to zero)", () => {
+  async function scaledToZero(versions: string[]) {
+    const { storage, advertisements, workflowStarts } = setup({ maintenance: false });
+    const queued = new QueuedWorkflows({
+      storage,
+      advertisements,
+      workflowStarts,
+      maintenance: false,
+    });
+    await advertisements.upsert({
+      workerId: "w",
+      workflows: versions.map((version) => ({ name: "greet", version, steps })),
+    });
+    // The last worker stopped cleanly: its advertisement is withdrawn.
+    await advertisements.remove("w");
+    expect(await advertisements.distinct()).toEqual([]);
+    return { storage, advertisements, workflowStarts, queued };
+  }
+
+  it("queues a known workflow under its newest known version", async () => {
+    const { storage, workflowStarts, queued } = await scaledToZero(["1", "2"]);
+    const { workflowId } = await queued.trigger("greet", {}, { workflowId: "z-1" });
+    expect((await storage.loadWorkflow(workflowId))?.version).toBe("2");
+    expect(await workflowStarts.find({ workflowId })).toMatchObject({ version: "2" });
+  });
+
+  it("takes a requested known version, and still rejects an unknown one", async () => {
+    const { storage, queued } = await scaledToZero(["1", "2"]);
+    await queued.trigger("greet", {}, { workflowId: "z-1", version: "1" });
+    expect((await storage.loadWorkflow("z-1"))?.version).toBe("1");
+    await expect(
+      queued.trigger("greet", {}, { workflowId: "z-9", version: "9" }),
+    ).rejects.toBeInstanceOf(UnknownWorkflowVersionError);
+  });
+
+  it("prefers the promoted version, from the version registry", async () => {
+    const { storage, advertisements, workflowStarts } = setup({ maintenance: false });
+    const versionRegistry = new InMemoryWorkflowVersionRegistry();
+    for (const version of ["1", "2"]) {
+      versionRegistry.register(
+        workflow<unknown>({ name: "greet", version })
+          .step("s", () => succeed(1))
+          .build(),
+      );
+    }
+    await versionRegistry.promote({ name: "greet", version: "1" });
+    const queued = new QueuedWorkflows({
+      storage,
+      advertisements,
+      workflowStarts,
+      versionRegistry,
+      maintenance: false,
+    });
+    // Never advertised here: the registry alone makes it known.
+    const { workflowId } = await queued.trigger("greet", {});
+    expect((await storage.loadWorkflow(workflowId))?.version).toBe("1");
+  });
+
+  it("live workers decide the version when there are any", async () => {
+    const { storage, advertisements, queued } = await scaledToZero(["3"]);
+    await advertisements.upsert({
+      workerId: "w2",
+      workflows: [{ name: "greet", version: "2", steps }],
+    });
+    const { workflowId } = await queued.trigger("greet", {});
+    expect((await storage.loadWorkflow(workflowId))?.version).toBe("2");
+  });
+
+  it("an unknown workflow is still refused", async () => {
+    const { queued } = await scaledToZero(["1"]);
+    await expect(queued.trigger("never-advertised", {})).rejects.toBeInstanceOf(
+      UnknownWorkflowError,
+    );
   });
 });
 

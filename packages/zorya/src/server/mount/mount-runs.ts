@@ -11,7 +11,10 @@ import type {
   WorkflowStorage,
   WorkflowVersionRegistry,
 } from "@promin/workflow";
-import type { WorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
+import type {
+  WorkflowAdvertisementRegistry,
+  WorkflowStartQueue,
+} from "@promin/workflow/distributed";
 import type { Handler, RouteAccess, RouteTargetRequest, Router } from "../router.ts";
 import type { RunWatcherPool } from "../run-poll-watcher.ts";
 import type { AgentStreamHub } from "../services/agent-stream-hub.ts";
@@ -20,7 +23,7 @@ import type { ZoryaWorkflows } from "../services/workflows/index.ts";
 import { RunsService } from "../services/runs-service.ts";
 import { streamAgentEvents } from "../routes/agent-stream.ts";
 import { getSparklines, getWorkflowGrid, getWorkflowHistory } from "../routes/grid.ts";
-import { getMetrics, type MetricsProvider } from "../routes/metrics.ts";
+import { getMetrics, getStartQueueMetrics, type MetricsProvider } from "../routes/metrics.ts";
 import { queryRun } from "../routes/query.ts";
 import {
   getRunAttempts,
@@ -78,6 +81,8 @@ export interface MountRunsParams {
   readonly advertisements: WorkflowAdvertisementRegistry | undefined;
   /** The registry the workflows chain dispatches versions through. */
   readonly versionRegistry: WorkflowVersionRegistry | undefined;
+  /** The start queue of worker-driven runs, for `/api/metrics/starts`. */
+  readonly startQueue?: Pick<WorkflowStartQueue, "metrics">;
   readonly runWatchers: RunWatcherPool;
   readonly agentStreamHub: AgentStreamHub;
   readonly workerWs: WorkerWebSocketServer;
@@ -577,5 +582,15 @@ export function mountRuns(params: MountRunsParams): void {
       target: orgTarget({ kind: "usage" }),
     }),
     handler: getMetrics(params.metrics),
+  });
+  declared({
+    method: "GET",
+    path: "/api/metrics/starts",
+    access: protectedAccess({
+      resource: "usage",
+      action: "read",
+      target: orgTarget({ kind: "usage" }),
+    }),
+    handler: getStartQueueMetrics(params.startQueue),
   });
 }

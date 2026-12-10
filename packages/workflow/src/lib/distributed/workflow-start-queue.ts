@@ -97,6 +97,24 @@ export interface WorkflowStartEnqueueParams {
   readonly keepAvailableAt?: boolean;
 }
 
+/**
+ * Depth of the start queue for one (workflow, version): what an autoscaler
+ * reads to size the worker fleet (`WorkflowStartQueue.metrics`).
+ */
+export interface WorkflowStartQueueMetrics {
+  readonly workflowName: string;
+  /** Absent for versionless starts. */
+  readonly version?: string;
+  /** Starts waiting for a worker, claimable now or backing off. */
+  readonly pending: number;
+  /** Starts a worker holds. */
+  readonly claimed: number;
+  /** Starts parked after too many failed claims. */
+  readonly parked: number;
+  /** Age of the oldest pending start, by the queue's clock; 0 with none pending. */
+  readonly oldestPendingAgeMs: number;
+}
+
 /** Answer of `WorkflowStartQueue.enqueue`. */
 export interface WorkflowStartEnqueueResult {
   /** Id of the record holding the start: the new one, or the one already queued. */
@@ -260,6 +278,12 @@ export interface WorkflowStartQueue {
   missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]>;
   /** Parked starts, oldest first (at most `limit`, default `DEFAULT_START_LIST_LIMIT`). */
   listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]>;
+  /**
+   * Queue depth per (workflow, version), ordered by name then version
+   * (versionless first). Ages are measured on the clock that stamps
+   * `enqueuedAt` (the database's in Postgres), so replicas agree.
+   */
+  metrics(): Promise<WorkflowStartQueueMetrics[]>;
   /** Remove a parked start (its run was failed). False when it is not parked. */
   discardParked(params: { readonly id: string }): Promise<boolean>;
   /**
@@ -456,6 +480,37 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     return params.workflowIds.filter((id) => !this.byWorkflowId.has(id));
   }
 
+  async metrics(): Promise<WorkflowStartQueueMetrics[]> {
+    this.reclaimStale();
+    const now = this.clock.currentTimeMs();
+    const byKey = new Map<string, WorkflowStartQueueMetrics & { oldest?: number }>();
+    for (const rec of this.records.values()) {
+      const key = `${rec.workflowName}\u0000${rec.version ?? ""}`;
+      const m = byKey.get(key) ?? {
+        workflowName: rec.workflowName,
+        ...(rec.version !== undefined && { version: rec.version }),
+        pending: 0,
+        claimed: 0,
+        parked: 0,
+        oldestPendingAgeMs: 0,
+      };
+      const counted = rec.parked
+        ? { ...m, parked: m.parked + 1 }
+        : rec.claimToken !== undefined
+          ? { ...m, claimed: m.claimed + 1 }
+          : {
+              ...m,
+              pending: m.pending + 1,
+              oldest: Math.min(m.oldest ?? rec.enqueuedAt, rec.enqueuedAt),
+            };
+      byKey.set(key, counted);
+    }
+    return [...byKey.values()].sort(compareStartMetrics).map(({ oldest, ...m }) => ({
+      ...m,
+      oldestPendingAgeMs: oldest === undefined ? 0 : Math.max(0, now - oldest),
+    }));
+  }
+
   async listParked(params: WorkflowStartListParams = {}): Promise<WorkflowStartRecord[]> {
     const limit = startListLimit(params);
     return [...this.records.values()].filter((r) => r.parked).slice(0, limit);
@@ -535,6 +590,16 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
       }
     }
   }
+}
+
+/** Order of `WorkflowStartQueue.metrics`: by name, then version (versionless first). */
+export function compareStartMetrics(
+  a: { readonly workflowName: string; readonly version?: string },
+  b: { readonly workflowName: string; readonly version?: string },
+): number {
+  if (a.workflowName !== b.workflowName) return a.workflowName < b.workflowName ? -1 : 1;
+  const [av, bv] = [a.version ?? "", b.version ?? ""];
+  return av === bv ? 0 : av < bv ? -1 : 1;
 }
 
 /** `lastError` of a start whose claim went stale (no heartbeat within the reclaim window). */

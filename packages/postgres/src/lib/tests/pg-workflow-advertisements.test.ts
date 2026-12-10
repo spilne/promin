@@ -81,7 +81,7 @@ postgresDescribe("PgWorkflowAdvertisementRegistry conformance", (pg) => {
       expect(distinct.map((w) => w.name)).toEqual(["stable"]);
     });
 
-    it("expires advertisements on the database clock: every replica agrees, prune deletes them", async () => {
+    it("expires advertisements on the database clock: every replica agrees, prune withdraws them", async () => {
       // Expiry is about the server's NOW(), so this test uses real time.
       const ttlMs = 300;
       const a = new PgWorkflowAdvertisementRegistry({ db: pg.db, ttlMs });
@@ -99,8 +99,10 @@ postgresDescribe("PgWorkflowAdvertisementRegistry conformance", (pg) => {
       expect(await b.prune()).toBe(1);
       const rows = await pg.sql<
         { worker_id: string }[]
-      >`SELECT worker_id FROM wf_workflow_advertisements`;
+      >`SELECT worker_id FROM wf_workflow_advertisements WHERE withdrawn_at IS NULL`;
       expect(rows.map((r) => r.worker_id)).toEqual(["live"]);
+      // Withdrawn, the expired workflow is still known.
+      expect((await a.known()).map((w) => w.name).sort()).toEqual(["gone", "here"]);
     });
   });
 });

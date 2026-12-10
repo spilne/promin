@@ -657,6 +657,9 @@ export const workflowAdvertisements = pgTable(
     steps: jsonb("steps").notNull(),
     sampleInput: jsonb("sample_input"),
     advertisedAt: timestamp("advertised_at", { withTimezone: true }).notNull().defaultNow(),
+    // Set when the worker withdrew the advertisement or it expired: out of
+    // the live views, still a known workflow for the retention.
+    withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
   },
   (t) => [
     // Composite uniqueness: a worker can advertise one (name, version)

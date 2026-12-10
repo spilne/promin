@@ -259,6 +259,73 @@ That catches a store you forgot to share. It cannot see inside your
 - Health-check every instance with `/api/ready` and take it out of the
   pool on 503 (see [probes](#health-and-readiness-probes)).
 
+### Autoscaling workers
+
+Worker-driven runs wait in the start queue until a worker that serves
+their workflow and version claims them, so the worker fleet can scale on
+queue depth, down to zero.
+
+- **Scale to zero.** A trigger, schedule tick or resume of a workflow is
+  accepted while no worker of it is online, as long as the workflow is
+  known: a worker advertised it within the last 7 days
+  (`knownRetentionMs` on the advertisement registry), or the version
+  registry has a version of it. The run is created and queued under the
+  promoted version, else the newest known version, and the first worker
+  that serves that version to start drains the queue. Measured: 20 queued
+  runs drained 0.7 s after a worker started (worker boot about 130 ms).
+  A name no worker ever advertised still answers 404
+  `workflow_not_found`. While live workers exist they choose the version,
+  so a version only a stopped worker served is not picked over them.
+- **Read the queue.** `GET /api/metrics/starts` (operator key, `usage:read`)
+  returns, per workflow and version, `pending` (waiting, claimable now or
+  backing off), `claimed`, `parked` and `oldestPendingAgeMs`. Ages are
+  measured on the queue's clock (the database's with Postgres), so every
+  instance reports the same. With `metrics: { prometheus: true }`, `/metrics`
+  carries the same values as gauges labelled `promin_workflow_name` and
+  `promin_workflow_version`: `promin_workflow_starts_pending`,
+  `promin_workflow_starts_claimed`, `promin_workflow_starts_parked` and
+  `promin_workflow_starts_oldest_pending_age_seconds`.
+- **Scale on age and backlog per slot.** Scale up when the oldest pending
+  start waits longer than your latency target, and size the fleet to
+  `ceil((pending + claimed) / concurrency)`, where `concurrency` is the
+  worker's `concurrency` (default 10). Scale to zero when `pending` and
+  `claimed` stay at 0. A KEDA example on the Prometheus gauges:
+
+  ```yaml
+  apiVersion: keda.sh/v1alpha1
+  kind: ScaledObject
+  metadata: { name: greet-workers }
+  spec:
+    scaleTargetRef: { name: greet-workers }
+    minReplicaCount: 0
+    maxReplicaCount: 20
+    cooldownPeriod: 300
+    triggers:
+      - type: prometheus
+        metadata:
+          serverAddress: http://prometheus:9090
+          # Backlog per worker slot (concurrency 10).
+          query: sum(promin_workflow_starts_pending{promin_workflow_name="greet"}
+            + promin_workflow_starts_claimed{promin_workflow_name="greet"}) / 10
+          threshold: "1"
+      - type: prometheus
+        metadata:
+          serverAddress: http://prometheus:9090
+          query: max(promin_workflow_starts_oldest_pending_age_seconds{promin_workflow_name="greet"})
+          threshold: "30"
+  ```
+
+- **What waits looks like.** A run queued while no live worker serves its
+  version shows "no live worker serves greet version 2" on its detail
+  page, and after 10 minutes (`maintenance.unservedAfterMs`) the
+  maintenance sweep reports it once through `onError`. Both clear when a
+  serving worker starts. Scale-to-zero with a long idle period trips this
+  report by design; raise `unservedAfterMs` if that is the normal state.
+- **`acceptAny`** on `QueuedWorkflows` accepts any workflow name, known or
+  not. Its runs are queued under the requested version, or under none
+  when no version is known; a versionless start can be claimed by any
+  worker of the name. Prefer the known-workflow admission above.
+
 ### Agents on several instances
 
 Any instance can take any agent request: a thread's turns may alternate

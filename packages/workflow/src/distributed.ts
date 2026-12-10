@@ -111,11 +111,14 @@ export {
   type AdvertisementEntry,
   InMemoryWorkflowAdvertisementRegistry,
   DEFAULT_ADVERTISEMENT_TTL_MS,
+  DEFAULT_KNOWN_WORKFLOW_RETENTION_MS,
   type InMemoryWorkflowAdvertisementRegistryConfig,
 } from "./lib/distributed/workflow-advertisements.ts";
 export {
   type WorkflowStartQueue,
   type WorkflowStartRecord,
+  type WorkflowStartQueueMetrics,
+  compareStartMetrics,
   type WorkerWorkflowSpec,
   type WorkflowStartClaimRef,
   type WorkflowStartClaimParams,

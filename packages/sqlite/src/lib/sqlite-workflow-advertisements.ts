@@ -6,8 +6,9 @@
 // re-advertise periodically; the server reads `distinct()` to route starts
 // and populate the Workflows page. This Sqlite impl persists across boots,
 // so a server restart keeps the catalog of live workers. An advertisement
-// not refreshed within `ttlMs` is left out of `list` / `distinct` and
-// deleted by `prune`.
+// withdrawn (`remove`) or not refreshed within `ttlMs` is left out of
+// `list` / `distinct` but stays in `known` until `knownRetentionMs` after
+// it was last advertised, when `prune` deletes it.
 //
 // Schema (auto-created on first use):
 //
@@ -18,6 +19,7 @@
 //     steps         TEXT NOT NULL,    -- JSON array
 //     sample_input  TEXT,             -- JSON
 //     advertised_at INTEGER NOT NULL,
+//     withdrawn_at  INTEGER,          -- set by remove / prune
 //     PRIMARY KEY (worker_id, workflow_name, COALESCE(version, ''))
 //   );
 // ---------------------------------------------------------------------------
@@ -25,6 +27,7 @@
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import {
   DEFAULT_ADVERTISEMENT_TTL_MS,
+  DEFAULT_KNOWN_WORKFLOW_RETENTION_MS,
   type AdvertisedWorkflow,
   type AdvertisementEntry,
   type WorkflowAdvertisementRegistry,
@@ -51,34 +54,30 @@ export interface SqliteWorkflowAdvertisementRegistryOptions {
    * `DEFAULT_ADVERTISEMENT_TTL_MS`; `Infinity` keeps them until `remove`.
    */
   ttlMs?: number;
+  /** How long `known` remembers an advertisement. Default `DEFAULT_KNOWN_WORKFLOW_RETENTION_MS`. */
+  knownRetentionMs?: number;
 }
 
 export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisementRegistry {
   private readonly _t: string;
   private readonly clock: WallClock;
   private readonly ttlMs: number;
+  private readonly knownRetentionMs: number;
+  private readonly db: SqliteDatabase;
 
-  private constructor(
-    private readonly db: SqliteDatabase,
-    table: string,
-    clock: WallClock,
-    ttlMs: number,
-  ) {
-    this._t = table;
-    this.clock = clock;
-    this.ttlMs = ttlMs;
+  private constructor(opts: SqliteWorkflowAdvertisementRegistryOptions) {
+    this.db = opts.db;
+    this._t = opts.tableName ?? "promin_workflow_advertisements";
+    this.clock = opts.clock ?? SystemWallClock;
+    this.ttlMs = opts.ttlMs ?? DEFAULT_ADVERTISEMENT_TTL_MS;
+    this.knownRetentionMs = opts.knownRetentionMs ?? DEFAULT_KNOWN_WORKFLOW_RETENTION_MS;
     this._setup();
   }
 
   static make(
     opts: SqliteWorkflowAdvertisementRegistryOptions,
   ): SqliteWorkflowAdvertisementRegistry {
-    return new SqliteWorkflowAdvertisementRegistry(
-      opts.db,
-      opts.tableName ?? "promin_workflow_advertisements",
-      opts.clock ?? SystemWallClock,
-      opts.ttlMs ?? DEFAULT_ADVERTISEMENT_TTL_MS,
-    );
+    return new SqliteWorkflowAdvertisementRegistry(opts);
   }
 
   private _setup(): void {
@@ -91,9 +90,14 @@ export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisemen
         steps         TEXT NOT NULL,
         sample_input  TEXT,
         advertised_at INTEGER NOT NULL,
+        withdrawn_at  INTEGER,
         PRIMARY KEY (worker_id, workflow_name, version)
       )
     `);
+    const columns = this.db.query<{ name: string }>(`PRAGMA table_info(${t})`).all();
+    if (!columns.some((c) => c.name === "withdrawn_at")) {
+      this.db.run(`ALTER TABLE ${t} ADD COLUMN withdrawn_at INTEGER`);
+    }
     this.db.run(`CREATE INDEX IF NOT EXISTS ${t}_workflow ON ${t} (workflow_name, version)`);
   }
 
@@ -132,13 +136,16 @@ export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisemen
   }
 
   async remove(workerId: string): Promise<void> {
-    this.db.query(`DELETE FROM ${this._t} WHERE worker_id = ?`).run(workerId);
+    this.db
+      .query(`UPDATE ${this._t} SET withdrawn_at = ? WHERE worker_id = ? AND withdrawn_at IS NULL`)
+      .run(this.clock.currentTimeMs(), workerId);
   }
 
   async list(): Promise<AdvertisementEntry[]> {
     const rows = this.db
       .query<Row>(
-        `SELECT * FROM ${this._t} WHERE advertised_at > ? ORDER BY worker_id, workflow_name`,
+        `SELECT * FROM ${this._t} WHERE advertised_at > ? AND withdrawn_at IS NULL
+          ORDER BY worker_id, workflow_name`,
       )
       .all(this.cutoff());
     const byWorker = new Map<string, AdvertisementEntry>();
@@ -162,15 +169,29 @@ export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisemen
   }
 
   async distinct(): Promise<AdvertisedWorkflow[]> {
-    // Dedupe on (workflow_name, version), keeping whichever row was
-    // advertised most recently. Mirrors InMemoryWorkflowAdvertisementRegistry.
+    return this.freshestPerWorkflow({ since: this.cutoff(), live: true });
+  }
+
+  async known(): Promise<AdvertisedWorkflow[]> {
+    return this.freshestPerWorkflow({
+      since: this.clock.currentTimeMs() - this.knownRetentionMs,
+      live: false,
+    });
+  }
+
+  /**
+   * One row per (workflow_name, version), the most recently advertised,
+   * of the rows advertised after `since` (and not withdrawn, with `live`).
+   * Mirrors InMemoryWorkflowAdvertisementRegistry.
+   */
+  private freshestPerWorkflow(params: { since: number; live: boolean }): AdvertisedWorkflow[] {
     const rows = this.db
       .query<Row>(
         `SELECT * FROM ${this._t}
-         WHERE advertised_at > ?
+         WHERE advertised_at > ? ${params.live ? "AND withdrawn_at IS NULL" : ""}
          ORDER BY workflow_name ASC, COALESCE(version, '') ASC, advertised_at DESC`,
       )
-      .all(this.cutoff());
+      .all(params.since);
     const byKey = new Map<string, AdvertisedWorkflow>();
     for (const r of rows) {
       const key = `${r.workflow_name}@${r.version ?? ""}`;
@@ -182,13 +203,18 @@ export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisemen
 
   async prune(): Promise<number> {
     const t = this._t;
+    const now = this.clock.currentTimeMs();
     const cutoff = this.cutoff();
     const workers = this.db
       .query<{ c: number }>(
-        `SELECT COUNT(DISTINCT worker_id) AS c FROM ${t} WHERE advertised_at <= ?`,
+        `SELECT COUNT(DISTINCT worker_id) AS c FROM ${t}
+          WHERE advertised_at <= ? AND withdrawn_at IS NULL`,
       )
       .get(cutoff);
-    this.db.query(`DELETE FROM ${t} WHERE advertised_at <= ?`).run(cutoff);
+    this.db
+      .query(`UPDATE ${t} SET withdrawn_at = ? WHERE advertised_at <= ? AND withdrawn_at IS NULL`)
+      .run(now, cutoff);
+    this.db.query(`DELETE FROM ${t} WHERE advertised_at <= ?`).run(now - this.knownRetentionMs);
     return Number(workers?.c ?? 0);
   }
 
