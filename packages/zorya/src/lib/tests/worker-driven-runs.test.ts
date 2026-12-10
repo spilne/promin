@@ -99,6 +99,8 @@ interface Deployment {
     workerId: string;
     concurrency?: number;
     errors?: ZoryaWorkerErrorEvent[];
+    /** Run-lock settings. Default: a 6 s lease, a 2 s heartbeat. */
+    lock?: { durationMs: number; heartbeatIntervalMs: number; maxHoldMs?: number };
   }) => ZoryaWorker;
 }
 
@@ -153,7 +155,7 @@ function deploy(params: { reclaimAfterMs?: number } = {}): Deployment {
       d.server = next.server;
       void d.queued.start();
     },
-    worker: ({ workflows, workerId, concurrency, errors }) => {
+    worker: ({ workflows, workerId, concurrency, errors, lock }) => {
       const client = new ZoryaClient({
         url: "http://zorya.test",
         clock,
@@ -175,7 +177,7 @@ function deploy(params: { reclaimAfterMs?: number } = {}): Deployment {
         controlSocket: false,
         pollWorkflowStarts: { intervalMs: 100, jitter: 0, claimHeartbeatMs: 2_000 },
         lockedRetryDelayMs: 500,
-        lock: { durationMs: 6_000, heartbeatIntervalMs: 2_000 },
+        lock: lock ?? { durationMs: 6_000, heartbeatIntervalMs: 2_000 },
         onError: (e) => errors?.push(e),
       });
       worker.start();
@@ -386,6 +388,39 @@ describe("worker-driven runs", () => {
       done: async () => (await dep.storage.loadWorkflowStatus("l-1"))?.status === "completed",
     });
     expect(second.activeCount).toBe(0);
+  });
+
+  it("a step that never settles is handed to another worker after maxHoldMs", async () => {
+    const dep = deploy();
+    // The same workflow on two workers: on "stuck" its step hangs and ignores
+    // its abort signal; on "healthy" it finishes.
+    const stuckWf = workflow<string>({ name: "flaky-step" })
+      .step("call", () => new Promise<string>(() => {}))
+      .build();
+    const healthyWf = workflow<string>({ name: "flaky-step" })
+      .step("call", () => succeed("answered"))
+      .build();
+    const stuck = dep.worker({
+      workflows: asDefs(stuckWf),
+      workerId: "stuck",
+      lock: { durationMs: 6_000, heartbeatIntervalMs: 2_000, maxHoldMs: 3_000 },
+    });
+    await driveUntil({ clock: dep.clock, done: async () => true, maxSteps: 5 });
+    await stuck.ready();
+    await dep.queued.trigger("flaky-step", "x", { workflowId: "h-1" });
+    await driveUntil({ clock: dep.clock, done: () => stuck.activeCount === 1 });
+
+    const healthy = dep.worker({ workflows: asDefs(healthyWf), workerId: "healthy" });
+    await healthy.ready();
+    await driveUntil({
+      clock: dep.clock,
+      done: async () => (await dep.storage.loadWorkflowStatus("h-1"))?.status === "completed",
+    });
+    expect((await dep.storage.loadWorkflow("h-1"))?.result).toBe("answered");
+    // The stuck worker freed its slot; its step's code is still running, detached.
+    expect(stuck.activeCount).toBe(0);
+    expect(stuck.stats.detachedRuns).toBe(1);
+    expect(stuck.stats.detachedRunning).toBe(1);
   });
 
   it("a worker started before the server comes up, and across a restart, (re)advertises on its own", async () => {

@@ -113,6 +113,12 @@ export interface WithLockOptions {
    */
   detachOnLockLoss?: boolean;
   /**
+   * With `detachOnLockLoss`: called when this call returns on lock loss while
+   * `fn` is still running, with its promise. User code that ignored its abort
+   * keeps running until it settles; the host can count and watch it.
+   */
+  onDetach?: (params: { readonly workflowId: string; readonly work: Promise<unknown> }) => void;
+  /**
    * Time source. Drives the heartbeat interval via `clock.setInterval`.
    * Default: real system clock. Tests pass a `FakeWallClock` so advancing
    * time fires heartbeats deterministically without real waits.
@@ -365,6 +371,8 @@ export async function withLock<T>(params: {
   }
 
   let work: Promise<T>;
+  /** Whether `fn`'s promise has settled (so a lock-loss return detached nothing). */
+  let settled = false;
   try {
     work = fn({
       fenceToken: token,
@@ -375,6 +383,14 @@ export async function withLock<T>(params: {
   } catch (error) {
     work = Promise.reject(error);
   }
+  work.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
 
   try {
     return leaseLost === undefined ? await work : await Promise.race([work, leaseLost]);
@@ -385,7 +401,16 @@ export async function withLock<T>(params: {
     // Once the lease is lost, the caller returns without waiting for user
     // code that ignored its signal. Keep its eventual rejection handled;
     // every late storage mutation still carries the stale fence token.
-    if (detachOnLockLoss && lost.signal.aborted) void work.catch(() => undefined);
+    if (detachOnLockLoss && lost.signal.aborted) {
+      void work.catch(() => undefined);
+      if (!settled) {
+        try {
+          params.options?.onDetach?.({ workflowId, work });
+        } catch {
+          // A host hook must not change how the lock is given up.
+        }
+      }
+    }
     // Never let a failed release replace fn's result or error; `release`
     // swallows it and the lock expires after the last heartbeat instead.
     await release();

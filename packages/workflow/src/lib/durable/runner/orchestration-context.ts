@@ -48,6 +48,11 @@ export interface RunLockOptions {
    * off so compensation and tracing finish at their established safe points.
    */
   readonly detachOnLockLoss?: boolean;
+  /** With `detachOnLockLoss`: told about user code left running after a lock loss (see `withLock`). */
+  readonly onDetach?: (params: {
+    readonly workflowId: string;
+    readonly work: Promise<unknown>;
+  }) => void;
 }
 
 /**

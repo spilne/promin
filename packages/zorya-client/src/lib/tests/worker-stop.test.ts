@@ -461,6 +461,14 @@ describe("ZoryaWorker.stop", () => {
     expect(worker.activeCount).toBe(0);
     expect((await storage.loadWorkflowStatus("run-quick"))?.status).toBe("completed");
     expect(errors).toEqual([]);
+    // The hung step's code is still running, detached: counted and visible.
+    expect(worker.stats.detachedRuns).toBe(1);
+    expect(worker.stats.detachedRunning).toBe(1);
+    const metadata = (
+      worker as unknown as { buildMetadata(): Record<string, unknown> }
+    ).buildMetadata();
+    expect(metadata.detachedRuns).toEqual(["run-hold"]);
+    expect(metadata.detachedCount).toBe(1);
 
     await worker.stop({ timeoutMs: 0 });
   });

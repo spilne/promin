@@ -233,6 +233,15 @@ export interface ZoryaWorkerStats {
   readonly controlSocketOpen: boolean;
   /** Failed or dropped control-socket connections. */
   readonly controlSocketFailures: number;
+  /**
+   * Runs this worker stopped driving after losing their lock (a step ran
+   * past `lock.maxHoldMs`, or the lease lapsed) while user code kept going.
+   * The slot and the run were handed back; the code runs until it settles,
+   * its late writes fenced out.
+   */
+  readonly detachedRuns: number;
+  /** Of `detachedRuns`, how many are still running user code now. */
+  readonly detachedRunning: number;
 }
 
 /** Pending claim wake-ups for released starts; past it the poll covers them. */
@@ -304,7 +313,10 @@ export class ZoryaWorker {
     wakeups: 0,
     wakeupsIgnored: 0,
     controlSocketFailures: 0,
+    detachedRuns: 0,
   };
+  /** User code still running for runs detached on lock loss, by workflow id. */
+  private readonly detached = new Map<string, Promise<unknown>>();
   private readonly pollOpenMs: number;
   private readonly pollFallbackMs: number;
   private controlOpen = false;
@@ -340,7 +352,11 @@ export class ZoryaWorker {
       // Queue workers must surrender capacity after a lease loss even when a
       // user promise ignores abort. The old holder's writes remain fenced;
       // external effects retain the documented at-least-once ambiguity.
-      lock: { ...config.lock, detachOnLockLoss: true },
+      lock: {
+        ...config.lock,
+        detachOnLockLoss: true,
+        onDetach: ({ workflowId, work }) => this.trackDetached({ workflowId, work }),
+      },
       ...(config.defaultStepTimeoutMs !== undefined && {
         defaultStepTimeoutMs: config.defaultStepTimeoutMs,
       }),
@@ -451,7 +467,11 @@ export class ZoryaWorker {
 
   /** Claim-path counters since construction. */
   get stats(): ZoryaWorkerStats {
-    return { ...this.counters, controlSocketOpen: this.controlOpen };
+    return {
+      ...this.counters,
+      controlSocketOpen: this.controlOpen,
+      detachedRunning: this.detached.size,
+    };
   }
 
   /**
@@ -1073,6 +1093,17 @@ export class ZoryaWorker {
    * The metadata record sent on register: auto-detected runtime info plus
    * live activity, overridden by user-supplied metadata on key collisions.
    */
+  /** Count a run detached on lock loss and watch its user code until it settles. */
+  private trackDetached(params: { workflowId: string; work: Promise<unknown> }): void {
+    const { workflowId, work } = params;
+    this.counters.detachedRuns++;
+    this.detached.set(workflowId, work);
+    const done = () => {
+      if (this.detached.get(workflowId) === work) this.detached.delete(workflowId);
+    };
+    work.then(done, done);
+  }
+
   private buildMetadata(): Record<string, unknown> {
     const cfg = this.config;
     const auto: Record<string, unknown> = {
@@ -1090,6 +1121,9 @@ export class ZoryaWorker {
         startedAt: new Date(rec.startedAt).toISOString(),
       })),
       activeCount: this.activeRuns.size,
+      // User code still running for runs handed back on lock loss.
+      detachedRuns: [...this.detached.keys()],
+      detachedCount: this.detached.size,
       completedCount: this.completedCount,
       failedCount: this.failedCount,
       recentRuns: [...this.recentRuns],

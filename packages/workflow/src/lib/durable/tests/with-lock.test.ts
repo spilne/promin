@@ -100,6 +100,47 @@ describe("withLock", () => {
     expect(abandoned).toMatchObject({ _tag: "WorkflowLockLostError" });
   });
 
+  it("hands user code that kept running past a lock loss to onDetach, and only that", async () => {
+    const detached: Array<{ workflowId: string; work: Promise<unknown> }> = [];
+    let finish!: () => void;
+    const controller = new AbortController();
+    const done = withLock({
+      storage,
+      workflowId: "wf-detached",
+      fn: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      options: {
+        signal: controller.signal,
+        detachOnLockLoss: true,
+        onDetach: (params) => detached.push(params),
+      },
+    });
+    const observed = done.catch(() => undefined);
+    await Promise.resolve();
+    await Promise.resolve();
+    controller.abort(new Error("worker is draining"));
+    await observed;
+    expect(detached.map((d) => d.workflowId)).toEqual(["wf-detached"]);
+
+    let settled = false;
+    void detached[0]!.work.then(() => (settled = true));
+    finish();
+    await detached[0]!.work;
+    expect(settled).toBe(true);
+
+    // A run that finished before it was abandoned detached nothing.
+    const quiet: unknown[] = [];
+    await withLock({
+      storage,
+      workflowId: "wf-finished",
+      fn: async () => "ok",
+      options: { detachOnLockLoss: true, onDetach: (params) => quiet.push(params) },
+    });
+    expect(quiet).toEqual([]);
+  });
+
   it("heartbeat extends lock during execution", async () => {
     // FakeWallClock drives both the heartbeat interval and fn's own sleep, so
     // advancing time fires callbacks deterministically — no real 150ms wait,

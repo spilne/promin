@@ -251,6 +251,7 @@ export async function runWorkflowOrchestration(
         ...(ctx.lock?.detachOnLockLoss !== undefined && {
           detachOnLockLoss: ctx.lock.detachOnLockLoss,
         }),
+        ...(ctx.lock?.onDetach !== undefined && { onDetach: ctx.lock.onDetach }),
         clock,
         loadState: true,
         watchCancel: true,
