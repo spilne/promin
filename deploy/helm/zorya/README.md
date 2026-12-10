@@ -38,11 +38,16 @@ Set `sandboxRunner.enabled=true` only after provisioning the sandbox namespace,
 a gVisor/Kata RuntimeClass, and isolated nodes labelled
 `promin.dev/sandbox-node=true`. Add `SANDBOX_RUNNER_SHARED_KEY` to the existing
 Secret. The runner gets a narrow Role in the sandbox namespace; the main Zorya
-service account intentionally has no Job or pod permissions. The default is a
-single runner replica because its bounded duplicate-suppression ledger and
-per-namespace quota are process-local; do not scale it until those controls use
-a shared coordinator. Session IDs suppress duplicate execution for 24 hours in
-one runner process; they are not authorization or durable idempotency keys.
+service account intentionally has no Job or pod permissions. Runner replicas
+coordinate session admission and per-namespace concurrency through Postgres,
+so `sandboxRunner.replicas` can be scaled without multiplying the quota or
+executing one session twice. Session IDs suppress duplicate execution for 24
+hours across restarts and replicas; they are not authorization keys.
+
+If a runner dies during execution, the reservation releases its concurrency
+slot after the requested sandbox TTL plus a 60-second cleanup margin. The
+session ID remains blocked for the replay window, so recovery favors preventing
+duplicate execution over rerunning a sandbox whose result is unknown.
 The chart installs a namespace-wide default-deny network policy and an admission
 policy that rejects sandbox Jobs without the configured RuntimeClass,
 digest-pinned image, resource ceilings, isolated-node placement and restricted

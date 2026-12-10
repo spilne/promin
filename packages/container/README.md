@@ -242,7 +242,10 @@ pod's complete process tree.
 
 `SandboxRunner` adds digest-pinned images, bounded duplicate suppression,
 per-namespace quotas, TTLs, session credential injection, and credential-free
-lifecycle audit. Session IDs are rejected for the configured replay window;
-they are not authorization or durable idempotency keys.
+lifecycle audit. It uses an in-memory coordinator by default for local and
+single-process use. Production hosts should provide a durable
+`SandboxCoordinator`; the reference host uses Postgres so session IDs and
+namespace quotas are shared across restarts and replicas. Session IDs are
+rejected for the configured replay window and are not authorization keys.
 `createSandboxRunnerFetchHandler` is the narrow authenticated boundary used by
 the separately deployed runner service.
