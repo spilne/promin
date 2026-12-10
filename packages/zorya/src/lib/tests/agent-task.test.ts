@@ -21,6 +21,7 @@ import type { LLMResponse } from "@promin/agent";
 import {
   createWorkflowRunner,
   InMemoryWorkflowStorage,
+  type Workflow,
   type WorkflowRunner,
 } from "@promin/workflow";
 import { runAgentTask } from "@promin/zorya-client";
@@ -37,12 +38,17 @@ function mockLLM(responses: LLMResponse[]) {
 }
 
 /**
- * Minimal stand-in for ZoryaWorker. runAgentTask only touches `runner` and
+ * Minimal stand-in for ZoryaWorker. runAgentTask only touches `run` and
  * `registerStream`, so the test doesn't need a full worker / WS / control
  * socket. The streams map mirrors what the real worker keeps.
  */
 function fakeWorker(): {
   runner: WorkflowRunner;
+  run: (params: {
+    workflow: Workflow<unknown, unknown>;
+    workflowId?: string;
+    input?: unknown;
+  }) => Promise<unknown>;
   streams: Map<string, (observer: (event: unknown) => void) => () => void>;
   registerStream: (
     workflowId: string,
@@ -51,8 +57,16 @@ function fakeWorker(): {
 } {
   const streams = new Map<string, (observer: (event: unknown) => void) => () => void>();
   const storage = new InMemoryWorkflowStorage();
+  const runner = createWorkflowRunner({ storage });
   return {
-    runner: createWorkflowRunner({ storage }),
+    runner,
+    // The real worker's `run` adds a slot and the hosting check around this.
+    run: (params) =>
+      runner.run({
+        workflow: params.workflow,
+        workflowId: params.workflowId!,
+        input: params.input,
+      }),
     streams,
     registerStream: (workflowId, subscribe) => {
       streams.set(workflowId, subscribe);

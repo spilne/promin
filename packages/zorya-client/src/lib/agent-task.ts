@@ -14,14 +14,16 @@
 //   - Future fancier agent-side features (auto-discovery, batch
 //     dispatch) can compose on top without disturbing the helper.
 //
+// The task runs through `worker.run`: it holds one of the worker's slots,
+// `stop` waits for it, and the worker must host the agent's workflow (list
+// `agentAction(config)` in its `workflows`) so that after a crash or an
+// approval suspension Zorya can queue the run for a worker that resumes it.
+//
 // Usage:
 //
-//   const result = await runAgentTask(worker, {
-//     name: "research",
-//     llm: anthropic("claude-sonnet-4-6"),
-//     tools: { search, readUrl },
-//     systemPrompt: "...",
-//   }, {
+//   const research = { name: "research", llm, tools: { search, readUrl }, systemPrompt: "..." };
+//   const worker = new ZoryaWorker({ client, workflows: [agentAction(research)] });
+//   const result = await runAgentTask(worker, research, {
 //     workflowId: "research-1",
 //     input: { task: "Summarize the latest paper on X" },
 //   });
@@ -32,6 +34,7 @@
 
 import { agentAction, SessionEventBus } from "@promin/agent";
 import type { AgentActionConfig, AgentInput, AgentResult } from "@promin/agent";
+import type { Workflow } from "@promin/workflow";
 import type { ZoryaWorker } from "./worker.ts";
 
 export interface RunAgentTaskParams {
@@ -57,7 +60,9 @@ export interface RunAgentTaskParams {
  *
  * Storage I/O routes through the worker's runner (which is bound to the
  * ZoryaClient's `RemoteWorkflowStorage`), so journaled activities + run
- * history land on the central server like any other workflow.
+ * history land on the central server like any other workflow. The run
+ * goes through `worker.run`: it takes a slot, `stop` waits for it, and the
+ * worker must host `agentAction(config)` (same name and version).
  */
 export async function runAgentTask<TOutput = unknown>(
   worker: ZoryaWorker,
@@ -82,8 +87,10 @@ export async function runAgentTask<TOutput = unknown>(
     bus.subscribe(observer),
   );
   try {
-    const result = (await worker.runner.run({
-      workflow: wf,
+    // `worker.run` refuses a task whose workflow the worker doesn't host:
+    // no worker could resume it.
+    const result = (await worker.run({
+      workflow: wf as unknown as Workflow<unknown, unknown>,
       workflowId: params.workflowId,
       input: params.input,
     })) as AgentResult & { output?: TOutput };

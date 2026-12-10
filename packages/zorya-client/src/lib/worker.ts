@@ -197,6 +197,13 @@ export class ZoryaWorkerStoppingError extends Error {
 }
 
 /** A run this worker is driving. */
+/** A run started in this process with `run` (no start), holding a slot. */
+interface LocalRun {
+  readonly abort: AbortController;
+  /** Settles once the run stopped, whatever its outcome. */
+  readonly done: Promise<void>;
+}
+
 interface InFlightRun {
   readonly claim: WorkflowStartClaim;
   readonly abort: AbortController;
@@ -332,6 +339,10 @@ export class ZoryaWorker {
   private readonly presence: PollLoop;
   private readonly claims?: PollLoop;
   private readonly inFlight = new Map<string, InFlightRun>();
+  /** Runs started with `run`, by workflow id: each holds a slot like a claimed run. */
+  private readonly localRuns = new Map<string, LocalRun>();
+  /** `run` calls waiting for a free slot, oldest first. */
+  private slotWaiters: Array<{ grant: () => void; refuse: (error: Error) => void }> = [];
   private started = false;
   private stopping = false;
   private advertised = false;
@@ -507,9 +518,9 @@ export class ZoryaWorker {
     return new Promise<void>((resolve) => this.readyWaiters.push(resolve));
   }
 
-  /** Runs being driven right now. */
+  /** Runs being driven right now: claimed ones and those started with `run`. */
   get activeCount(): number {
-    return this.inFlight.size;
+    return this.inFlight.size + this.localRuns.size;
   }
 
   /** Claim-path counters since construction. */
@@ -547,6 +558,9 @@ export class ZoryaWorker {
           Math.min(MAX_STOP_HANDOVER_MS, Math.floor(budgetMs * STOP_HANDOVER_SHARE));
     this.started = false;
     this.stopping = true;
+    const waiting = this.slotWaiters;
+    this.slotWaiters = [];
+    for (const waiter of waiting) waiter.refuse(new ZoryaWorkerStoppingError());
     this.releaseWakeTimer?.handle.clear();
     this.releaseWakeTimer = undefined;
     this.releaseWakeups = [];
@@ -581,10 +595,17 @@ export class ZoryaWorker {
 
     await this.waitUntil({ promises: [claimStopTask], deadlineAt: runsDeadlineAt });
 
-    const running = [...this.inFlight.values()].map((r) => r.done);
+    const running = [
+      ...[...this.inFlight.values()].map((r) => r.done),
+      ...[...this.localRuns.values()].map((r) => r.done),
+    ];
     if (running.length > 0) {
       const finished = await this.waitUntil({ promises: running, deadlineAt: runsDeadlineAt });
       if (!finished) {
+        // A run started with `run` has no start to release: aborted, the
+        // runner releases its lock, and Zorya's recovery queues it for a
+        // worker that hosts it.
+        for (const run of this.localRuns.values()) run.abort.abort(new ZoryaWorkerStoppingError());
         for (const run of this.inFlight.values()) run.abort.abort(new ZoryaWorkerStoppingError());
         // Mark the starts released synchronously before the first await.
         // The runner's abort releases its run lock under the fence; neither
@@ -594,7 +615,9 @@ export class ZoryaWorker {
             this.report({ phase: "stop", workflowId: run.claim.workflowId, error });
           }),
         );
-        await this.waitUntil({ promises: releases, deadlineAt });
+        // An aborted local run settles once its runner released the lock.
+        const abandoned = [...this.localRuns.values()].map((run) => run.done);
+        await this.waitUntil({ promises: [...releases, ...abandoned], deadlineAt });
       }
     }
 
@@ -620,23 +643,107 @@ export class ZoryaWorker {
   }
 
   /**
-   * Run one workflow instance in this process with this worker's runner
-   * (outside the start queue). Tracked on the Workers page.
+   * Run one workflow instance in this process, starting now rather than
+   * through the start queue. The run holds one of the worker's
+   * `concurrency` slots (waiting for one when all are busy), shows on the
+   * Workers page, and `stop` waits for it and abandons it at the deadline
+   * like a claimed run.
+   *
+   * The workflow must be one the worker hosts (by name and version; a
+   * definition object built per call, such as an agent task's with its
+   * own event bus, may be passed as long as the hosted one matches): after
+   * a crash, or when the run suspends, Zorya queues it for a worker that
+   * advertises it. The run id defaults to `<name>-<uuid>`.
    */
   async run(params: {
     workflow: string | Workflow<unknown, unknown>;
     workflowId?: string;
     input?: unknown;
   }): Promise<unknown> {
-    const def =
-      typeof params.workflow === "string" ? this.primary.get(params.workflow) : params.workflow;
-    if (!def) throw new Error(`Unknown workflow "${String(params.workflow)}"`);
-    const id = params.workflowId ?? `${def.name}-${this.clock.currentTimeMs().toString(36)}`;
-    return this.tracked({
-      workflowId: id,
-      workflowName: def.name,
-      run: () => this.runner.run({ workflow: def, workflowId: id, input: params.input }),
+    const def = this.hostedDefinition(params.workflow);
+    const workflowId = params.workflowId ?? `${def.name}-${crypto.randomUUID()}`;
+    if (this.localRuns.has(workflowId)) {
+      throw new Error(`run "${workflowId}" is already running on this worker`);
+    }
+    const abort = new AbortController();
+    let finished!: () => void;
+    const local: LocalRun = { abort, done: new Promise<void>((r) => (finished = r)) };
+    await this.acquireSlot({ workflowId, local });
+    try {
+      return await this.tracked({
+        workflowId,
+        workflowName: def.name,
+        run: () =>
+          this.runner.run({
+            workflow: def,
+            workflowId,
+            input: params.input,
+            signal: abort.signal,
+          }),
+      });
+    } finally {
+      this.localRuns.delete(workflowId);
+      finished();
+      this.slotFreed();
+    }
+  }
+
+  /**
+   * The definition `run` drives: a hosted one by name (the primary), or
+   * the given object when the worker hosts its name and version. Anything
+   * else is refused: no worker would resume it.
+   */
+  private hostedDefinition(
+    workflow: string | Workflow<unknown, unknown>,
+  ): Workflow<unknown, unknown> {
+    if (typeof workflow === "string") {
+      const def = this.primary.get(workflow);
+      if (!def) throw new Error(`Unknown workflow "${workflow}": the worker does not host it`);
+      return def;
+    }
+    if (!this.byNameAndVersion.get(workflow.name)?.has(workflow.version ?? VERSIONLESS)) {
+      throw new Error(
+        `the worker does not host workflow "${workflow.name}"` +
+          (workflow.version !== undefined ? ` version "${workflow.version}"` : "") +
+          `: add it to \`workflows\` so a worker can resume the run after a crash or a suspension`,
+      );
+    }
+    return workflow;
+  }
+
+  /** Slots neither a claimed run nor a `run` call holds. */
+  private freeSlots(): number {
+    return this.concurrency - this.inFlight.size - this.localRuns.size;
+  }
+
+  /**
+   * Take a slot for a `run` call, registering it, or wait for one: `run`
+   * calls are served oldest first and ahead of claims. Refused once the
+   * worker is stopping.
+   */
+  private acquireSlot(params: { workflowId: string; local: LocalRun }): Promise<void> {
+    if (this.stopping) return Promise.reject(new ZoryaWorkerStoppingError());
+    const take = () => this.localRuns.set(params.workflowId, params.local);
+    if (this.slotWaiters.length === 0 && this.freeSlots() > 0) {
+      take();
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      this.slotWaiters.push({
+        grant: () => {
+          take();
+          resolve();
+        },
+        refuse: reject,
+      });
     });
+  }
+
+  /** A slot was freed: hand it to a waiting `run` call, else claim now. */
+  private slotFreed(): void {
+    while (this.slotWaiters.length > 0 && this.freeSlots() > 0) this.slotWaiters.shift()!.grant();
+    // Claim again now instead of after the idle wait.
+    if (this.freeSlots() > 0) this.claims?.wake();
   }
 
   // -------------------------------------------------------------------------
@@ -702,7 +809,7 @@ export class ZoryaWorker {
     // Claim as many as there are free slots (the protocol caps one claim
     // at 100); a full batch claims again at once, so a backlog drains at
     // the worker's concurrency, not one batch per poll.
-    const free = this.concurrency - this.inFlight.size;
+    const free = this.freeSlots();
     if (free <= 0) return "idle";
     const limit = Math.min(free, 100);
     this.counters.claimCalls++;
@@ -763,7 +870,7 @@ export class ZoryaWorker {
   private onWorkAvailable(params: { counted: boolean }): void {
     if (params.counted) this.counters.wakeups++;
     if (!this.started || this.stopping || !this.claims) return;
-    if (this.inFlight.size >= this.concurrency) {
+    if (this.freeSlots() <= 0) {
       if (params.counted) this.counters.wakeupsIgnored++;
       return;
     }
@@ -852,8 +959,7 @@ export class ZoryaWorker {
     };
     (entry as { done: Promise<void> }).done = this.drive(entry).finally(() => {
       this.inFlight.delete(claim.id);
-      // A slot is free: claim again now instead of after the idle wait.
-      this.claims?.wake();
+      this.slotFreed();
     });
     this.inFlight.set(claim.id, entry);
   }
