@@ -312,7 +312,9 @@ export class ZoryaServer {
         ...(this.observability.agentTraceExporter && {
           traceExporter: this.observability.agentTraceExporter,
         }),
-        ...(this.observability.agentMetrics && { metrics: this.observability.agentMetrics }),
+        ...(this.observability.agentMetrics && {
+          metrics: this.observability.agentMetrics,
+        }),
       });
     }
     if (config.security && config.apiKeys !== undefined) {
@@ -378,6 +380,7 @@ export class ZoryaServer {
     this.workerWs = new WorkerWebSocketServer({
       authorize: (req) => this.planes.worker.check(req),
       identity: (req) => this.planes.workerScope(req)?.workerId,
+      namespaces: (req) => this.planes.workerScope(req)?.namespaces,
       clock,
       onError: (message, err) => this.logger.error(message, err),
     });
@@ -421,7 +424,9 @@ export class ZoryaServer {
     if (config.retention) {
       this.retention = new RunRetention({
         storage,
-        ...(config.evals?.live !== undefined && { liveScores: config.evals.live.store }),
+        ...(config.evals?.live !== undefined && {
+          liveScores: config.evals.live.store,
+        }),
         config: config.retention,
         cluster,
         clock,
@@ -783,9 +788,16 @@ export class ZoryaServer {
           await this.security.recordAudit({
             event: "worker.rpc",
             occurredAt: clock.now().toISOString(),
-            context: { actor: principal, effective: { kind: "worker", id: workerId } },
+            context: {
+              actor: principal,
+              effective: { kind: "worker", id: workerId },
+            },
             namespaceId: namespace ?? "org",
-            resource: { kind: "worker", namespaceId: namespace ?? "org", id: workerId },
+            resource: {
+              kind: "worker",
+              namespaceId: namespace ?? "org",
+              id: workerId,
+            },
             permission: { resource: "worker", action: "read" },
             decision: allowed
               ? { allowed: true, reason: "worker_run_allow" }

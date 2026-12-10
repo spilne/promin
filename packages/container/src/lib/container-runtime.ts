@@ -44,7 +44,7 @@ export interface ContainerResult {
 
 export interface ContainerRuntime {
   /** Security boundary provided by this runtime. */
-  readonly isolation: "none" | "container" | "sandbox";
+  readonly isolation?: "none" | "container" | "sandbox";
   /**
    * Run a container with the given spec and input.
    *

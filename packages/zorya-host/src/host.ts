@@ -28,7 +28,7 @@ import {
   oidcLoginProvider,
 } from "@promin/zorya/security";
 import { PostgresSecurityStore, migrateSecurityStore } from "@promin/zorya/security/postgres";
-import { PostgresRequestQuota } from "./quota.ts";
+import { PostgresRequestQuota, type RequestQuotaConfig } from "./quota.ts";
 import type { ReferenceHostSettings } from "./settings.ts";
 
 export interface ReferenceDatabase {
@@ -39,6 +39,18 @@ export interface ReferenceDatabase {
 export interface ReferenceHost {
   readonly server: ZoryaServer;
   close(): Promise<void>;
+}
+
+export function referenceRequestQuotaConfig(
+  settings: ReferenceHostSettings,
+  db: DrizzleDb,
+): RequestQuotaConfig {
+  return {
+    db,
+    perMinute: settings.rateLimitPerMinute,
+    perSourceDay: settings.sourceQuotaPerDay,
+    trustProxyHeaders: settings.trustProxyHeaders,
+  };
 }
 
 export function createReferenceDatabase(settings: ReferenceHostSettings): ReferenceDatabase {
@@ -67,11 +79,7 @@ export async function runReferenceMigrations(
   });
   if (settings.enablePgvector)
     await database.db.execute(sql`CREATE EXTENSION IF NOT EXISTS vector`);
-  await new PostgresRequestQuota({
-    db: database.db,
-    perMinute: settings.rateLimitPerMinute,
-    perNamespaceDay: settings.namespaceQuotaPerDay,
-  }).ensureSchema();
+  await new PostgresRequestQuota(referenceRequestQuotaConfig(settings, database.db)).ensureSchema();
 }
 
 export async function createReferenceHost(
@@ -79,13 +87,19 @@ export async function createReferenceHost(
   database = createReferenceDatabase(settings),
 ): Promise<ReferenceHost> {
   const db = database.db;
-  const storage = await PostgresWorkflowStorage.create({ db, instanceId: settings.instanceId });
+  const storage = await PostgresWorkflowStorage.create({
+    db,
+    instanceId: settings.instanceId,
+  });
   const workerRegistry = await PostgresWorkerRegistry.create({
     db,
     instanceId: settings.instanceId,
   });
   const versionRegistry = new PostgresWorkflowVersionRegistry(db);
-  const cluster = { instanceId: settings.instanceId, leases: new PgLeaderLeaseStore({ db }) };
+  const cluster = {
+    instanceId: settings.instanceId,
+    leases: new PgLeaderLeaseStore({ db }),
+  };
   const workflows = new QueuedWorkflows({
     storage,
     workflowStarts: new PgWorkflowStartQueue({ db }),
@@ -115,7 +129,9 @@ export async function createReferenceHost(
       : oidcLoginProvider({
           ...providerConfig,
           issuer: settings.oidc.issuer!,
-          ...(settings.oidc.groupsClaim && { groupsClaim: settings.oidc.groupsClaim }),
+          ...(settings.oidc.groupsClaim && {
+            groupsClaim: settings.oidc.groupsClaim,
+          }),
         });
   const security = createZoryaSecurity({
     store: securityStore,
@@ -126,12 +142,11 @@ export async function createReferenceHost(
     auditSink: audit,
     secret: settings.sessionSecret,
   });
-  const quota = new PostgresRequestQuota({
-    db,
-    perMinute: settings.rateLimitPerMinute,
-    perNamespaceDay: settings.namespaceQuotaPerDay,
+  const quota = new PostgresRequestQuota(referenceRequestQuotaConfig(settings, db));
+  const observability = createZoryaObservability({
+    tracing: true,
+    metrics: { prometheus: true },
   });
-  const observability = createZoryaObservability({ tracing: true, metrics: { prometheus: true } });
   const server = ZoryaServer.builder()
     .workflows(workflows)
     .scheduler(scheduler)

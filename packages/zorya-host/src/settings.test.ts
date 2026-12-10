@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { referenceRequestQuotaConfig } from "./host.ts";
 import { loadReferenceHostSettings } from "./settings.ts";
 
 const base = {
@@ -12,7 +13,11 @@ const base = {
   ZORYA_SESSION_SECRET: "s".repeat(32),
   ZORYA_AUDIT_HMAC_KEY: "a".repeat(32),
   ZORYA_WORKER_CREDENTIALS_JSON: JSON.stringify([
-    { key: "worker-key-0123456789", workerId: "worker-a", namespaces: ["acme"] },
+    {
+      key: "worker-key-0123456789",
+      workerId: "worker-a",
+      namespaces: ["acme"],
+    },
   ]),
 };
 
@@ -27,11 +32,15 @@ describe("loadReferenceHostSettings", () => {
       capabilities: ["storage", "registry", "starts"],
     });
     expect(settings.rateLimitPerMinute).toBe(600);
+    expect(settings.trustProxyHeaders).toBe(false);
   });
 
   it("rejects an HTTP public URL", () => {
     expect(() =>
-      loadReferenceHostSettings({ ...base, ZORYA_PUBLIC_BASE_URL: "http://zorya.example.com" }),
+      loadReferenceHostSettings({
+        ...base,
+        ZORYA_PUBLIC_BASE_URL: "http://zorya.example.com",
+      }),
     ).toThrow("must use https");
   });
 
@@ -43,7 +52,11 @@ describe("loadReferenceHostSettings", () => {
       loadReferenceHostSettings({
         ...base,
         ZORYA_WORKER_CREDENTIALS_JSON: JSON.stringify([
-          { key: "worker-key-0123456789", workerId: "worker-a", namespaces: [] },
+          {
+            key: "worker-key-0123456789",
+            workerId: "worker-a",
+            namespaces: [],
+          },
         ]),
       }),
     ).toThrow("namespaces must be a non-empty string array");
@@ -57,5 +70,14 @@ describe("loadReferenceHostSettings", () => {
     });
     expect(settings.oidc.provider).toBe("google");
     expect(settings.oidc.issuer).toBeUndefined();
+  });
+
+  it("wires trusted proxy handling into live request admission", () => {
+    const settings = loadReferenceHostSettings({
+      ...base,
+      ZORYA_TRUST_PROXY_HEADERS: "1",
+    });
+    const config = referenceRequestQuotaConfig(settings, {} as never);
+    expect(config.trustProxyHeaders).toBe(true);
   });
 });

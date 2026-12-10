@@ -8,7 +8,8 @@
 // Response (504): "timeout" — no worker replied within the timeout
 // Response (500): handler-throw "{ ok: false, error }" surfaced as 500
 //
-// The route broadcasts a `query` command to every connected worker and
+// The route broadcasts a `query` command to every connected worker whose
+// credential covers the run namespace and
 // returns the first `{ hosted: true, result }` reply. Workers not
 // hosting the workflow reply `{ hosted: false }` quickly so the server
 // can exit early once it has heard from every worker. If none host the
@@ -16,7 +17,12 @@
 // ---------------------------------------------------------------------------
 
 import type { WorkerWebSocketServer } from "../services/worker-ws-server.ts";
-import { SystemWallClock, type TimerHandle, type WallClock } from "@promin/workflow";
+import {
+  SystemWallClock,
+  type TimerHandle,
+  type WallClock,
+  type WorkflowStorage,
+} from "@promin/workflow";
 import { json, jsonError } from "../router.ts";
 import { QueryRunRequestSchema } from "../api-types.ts";
 import { parseBody, parseParams } from "../request-validation.ts";
@@ -27,19 +33,21 @@ const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
 
 export interface QueryRouteDeps {
   readonly workerWs: WorkerWebSocketServer;
+  readonly storage: WorkflowStorage;
   /** Time source for the overall query timeout. Default: `SystemWallClock`. */
   readonly clock?: WallClock;
 }
 
 export function queryRun(deps: QueryRouteDeps) {
-  const { workerWs } = deps;
+  const { workerWs, storage } = deps;
   const clock = deps.clock ?? SystemWallClock;
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
     const { id: workflowId } = parseParams({ params, schema: RunParamsSchema });
     const body = await parseBody({ req, schema: QueryRunRequestSchema });
     const timeoutMs = body.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
 
-    const workers = workerWs.connectedWorkers();
+    const state = await storage.loadWorkflow(workflowId);
+    const workers = workerWs.workersForNamespace(state?.namespace);
     if (workers.length === 0) {
       return jsonError(
         404,

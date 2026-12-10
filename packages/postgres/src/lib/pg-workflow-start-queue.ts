@@ -213,10 +213,13 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
 
       // 2. A retried call: the starts an earlier call with this id claimed.
       if (claimId !== undefined) {
+        const scope = namespaceCondition(params.namespaces);
         const already = (await tx
           .select()
           .from(workflowStarts)
-          .where(and(eq(workflowStarts.status, "claimed"), eq(workflowStarts.claimId, claimId)))
+          .where(
+            and(eq(workflowStarts.status, "claimed"), eq(workflowStarts.claimId, claimId), scope),
+          )
           .orderBy(asc(workflowStarts.enqueuedAt), asc(workflowStarts.id))) as StartRow[];
         if (already.length > 0) return already.map(rowToRecord);
       }
@@ -238,6 +241,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         const ordered = await claimOrder({
           db,
           specs: params.workflowSpecs,
+          namespaces: params.namespaces,
           perLane,
           exclude: ids,
         });
@@ -291,6 +295,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
           eq(workflowStarts.id, params.id),
           eq(workflowStarts.status, "claimed"),
           eq(workflowStarts.claimToken, params.claimToken),
+          namespaceCondition(params.namespaces),
+          claimOwnerCondition(params.claimedBy),
           sql`${workflowStarts.heartbeatAt} >= ${this.cutoff()}`,
         ),
       )
@@ -308,6 +314,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       WITH cur AS (
         SELECT id, requeued FROM wf_workflow_starts
         WHERE id = ${params.id} AND status = 'claimed' AND claim_token = ${params.claimToken}
+          AND ${namespaceSql("namespace", params.namespaces)}
+          AND ${claimOwnerSql("claimed_by", params.claimedBy)}
         FOR UPDATE
       ),
       flipped AS (
@@ -335,6 +343,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     const theClaim = and(
       eq(workflowStarts.id, params.id),
       eq(workflowStarts.claimToken, params.claimToken),
+      namespaceCondition(params.namespaces),
+      claimOwnerCondition(params.claimedBy),
     )!;
     if (params.error !== undefined) {
       const rows = await this.fail({
@@ -430,7 +440,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     const rows = await this.db
       .select()
       .from(workflowStarts)
-      .where(eq(workflowStarts.status, "parked"))
+      .where(and(eq(workflowStarts.status, "parked"), namespaceCondition(params?.namespaces)))
       .orderBy(asc(workflowStarts.enqueuedAt), asc(workflowStarts.id))
       .limit(startListLimit(params));
     return rows.map(rowToRecord);
@@ -485,6 +495,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     const rows = await this.db
       .select()
       .from(workflowStarts)
+      .where(namespaceCondition(params?.namespaces))
       .orderBy(asc(workflowStarts.enqueuedAt), asc(workflowStarts.id))
       .limit(startListLimit(params));
     return rows.map(rowToRecord);
@@ -555,6 +566,7 @@ const CLAIM_WINDOW_GROWTH = 4;
 async function claimOrder(params: {
   db: DrizzleDb;
   specs: readonly WorkerWorkflowSpec[];
+  namespaces?: readonly string[] | undefined;
   perLane: number;
   exclude: readonly string[];
 }): Promise<string[]> {
@@ -563,6 +575,7 @@ async function claimOrder(params: {
     params.exclude.length > 0
       ? sql`AND s.id <> ALL(${sql.raw(textArrayLiteral(params.exclude))})`
       : sql``;
+  const namespaceFilter = sql`AND ${namespaceSql("s.namespace", params.namespaces)}`;
   const rows = (await execRaw(
     params.db,
     sql`
@@ -571,7 +584,7 @@ async function claimOrder(params: {
         FROM unnest(${sql.raw(textArrayLiteral(names))}) AS nm(name)
         CROSS JOIN LATERAL (
           SELECT s.workflow_name, s.lane, s.version FROM wf_workflow_starts s
-          WHERE s.status = 'pending' AND s.workflow_name = nm.name
+          WHERE s.status = 'pending' AND s.workflow_name = nm.name ${namespaceFilter}
           ORDER BY s.lane LIMIT 1
         ) f
         UNION ALL
@@ -579,6 +592,7 @@ async function claimOrder(params: {
         CROSS JOIN LATERAL (
           SELECT s.workflow_name, s.lane, s.version FROM wf_workflow_starts s
           WHERE s.status = 'pending' AND s.workflow_name = l.workflow_name AND s.lane > l.lane
+            ${namespaceFilter}
           ORDER BY s.lane LIMIT 1
         ) n
       ),
@@ -589,7 +603,7 @@ async function claimOrder(params: {
         CROSS JOIN LATERAL (
           SELECT s.id, s.workflow_name, s.namespace, s.continuation, s.enqueued_at
           FROM wf_workflow_starts s
-          WHERE s.status = 'pending' AND s.workflow_name = l.workflow_name
+          WHERE s.status = 'pending' AND s.workflow_name = l.workflow_name ${namespaceFilter}
             AND s.lane = l.lane AND s.continuation = k.continuation
             AND (s.available_at IS NULL OR s.available_at <= NOW()) ${notHeld}
           ORDER BY s.enqueued_at, s.id
@@ -643,6 +657,26 @@ function laneServed(specs: readonly WorkerWorkflowSpec[]): SQL {
   return sql`(${sql.join(clauses, sql` OR `)})`;
 }
 
+function namespaceCondition(namespaces: readonly string[] | undefined): SQL | undefined {
+  if (namespaces === undefined || namespaces.includes("*")) return undefined;
+  if (namespaces.length === 0) return sql`false`;
+  return sql`${workflowStarts.namespace} = ANY(${sql.raw(textArrayLiteral(namespaces))})`;
+}
+
+function claimOwnerCondition(claimedBy: string | undefined): SQL | undefined {
+  return claimedBy === undefined ? undefined : eq(workflowStarts.claimedBy, claimedBy);
+}
+
+function namespaceSql(column: string, namespaces: readonly string[] | undefined): SQL {
+  if (namespaces === undefined || namespaces.includes("*")) return sql`true`;
+  if (namespaces.length === 0) return sql`false`;
+  return sql`${sql.raw(column)} = ANY(${sql.raw(textArrayLiteral(namespaces))})`;
+}
+
+function claimOwnerSql(column: string, claimedBy: string | undefined): SQL {
+  return claimedBy === undefined ? sql`true` : sql`${sql.raw(column)} = ${claimedBy}`;
+}
+
 function rowToRecord(r: StartRow): WorkflowStartRecord {
   return {
     id: r.id,
@@ -653,7 +687,9 @@ function rowToRecord(r: StartRow): WorkflowStartRecord {
     ...(r.namespace !== "" && { namespace: r.namespace }),
     ...(r.continuation && { continuation: true as const }),
     ...(r.metadata !== null &&
-      r.metadata !== undefined && { metadata: r.metadata as Record<string, unknown> }),
+      r.metadata !== undefined && {
+        metadata: r.metadata as Record<string, unknown>,
+      }),
     ...(r.availableAt !== null && { availableAt: r.availableAt.getTime() }),
     ...(r.claimedAt !== null && { claimedAt: r.claimedAt.getTime() }),
     ...(r.claimedBy !== null && { claimedBy: r.claimedBy }),

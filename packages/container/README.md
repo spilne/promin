@@ -143,8 +143,8 @@ import { MapStepRegistry } from "@promin/workflow/distributed";
 
 const runtime = new K8sRuntime({
   namespace: "ml-workflows",
+  runtimeClassName: "gvisor",
   nodeSelector: { "nvidia.com/gpu": "true" },
-  serviceAccount: "workflow-runner",
   imagePullSecrets: ["registry-creds"],
   ttlAfterFinished: 3600,
 });
@@ -158,6 +158,7 @@ const handler = containerStep({
     command: ["python", "train.py"],
     memoryLimit: "16Gi",
     cpuLimit: "8",
+    ephemeralStorageLimit: "20Gi",
     gpu: true,
     timeoutMs: 3600_000,
   },
@@ -208,7 +209,10 @@ const runner = createWorkflowRunner({
 
 // GPU worker runs the container step.
 const handler = containerStep({
-  spec: { image: "openai/whisper:latest", command: ["python", "-m", "whisper"] },
+  spec: {
+    image: "openai/whisper:latest",
+    command: ["python", "-m", "whisper"],
+  },
   runtime: new DockerRuntime(),
 });
 const gpuRegistry = new MapStepRegistry();
@@ -220,7 +224,11 @@ const gpuWorker = createWorker({
 });
 void gpuWorker.start();
 
-await runner.run({ workflow: processVideo, workflowId: "video-1", input: { videoId: "abc" } });
+await runner.run({
+  workflow: processVideo,
+  workflowId: "video-1",
+  input: { videoId: "abc" },
+});
 ```
 
 ## Untrusted sandboxes
@@ -232,7 +240,9 @@ default-deny `NetworkPolicy`; an optional `sessionEndpoint` selector opens one
 TCP destination. Cancellation deletes the Job with zero grace, terminating the
 pod's complete process tree.
 
-`SandboxRunner` adds digest-pinned images, one-time session IDs, per-namespace
-quotas, TTLs, session credential injection, and credential-free lifecycle
-audit. `createSandboxRunnerFetchHandler` is the narrow authenticated boundary
-used by the separately deployed runner service.
+`SandboxRunner` adds digest-pinned images, bounded duplicate suppression,
+per-namespace quotas, TTLs, session credential injection, and credential-free
+lifecycle audit. Session IDs are rejected for the configured replay window;
+they are not authorization or durable idempotency keys.
+`createSandboxRunnerFetchHandler` is the narrow authenticated boundary used by
+the separately deployed runner service.

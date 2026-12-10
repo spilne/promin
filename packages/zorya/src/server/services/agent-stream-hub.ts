@@ -12,8 +12,8 @@
 //      not by another instance, and not by this one after a restart. A
 //      worker still sending frames of a stream some other instance opened
 //      cannot land them on a stream here.
-//   2. Ask every connected worker `cmd: agent-stream-start { streamId,
-//      workflowId }`. The one hosting the workflow answers `hosted: true`
+//   2. Ask every connected worker authorized for the run namespace
+//      `cmd: agent-stream-start { streamId, workflowId }`. The one hosting it answers `hosted: true`
 //      and starts forwarding session events as `frame { streamId, payload }`
 //      over the existing WS. A worker that connects while the stream is
 //      open is asked too.
@@ -47,8 +47,8 @@ interface StreamSink {
 const HOSTED_REPLY_TIMEOUT_MS = 10_000;
 
 export class AgentStreamHub {
-  /** streamId → workflowId. Stable for the life of an SSE connection. */
-  private streamToWorkflow = new Map<string, string>();
+  /** streamId → workflow identity. Stable for the life of an SSE connection. */
+  private streams = new Map<string, { workflowId: string; namespace?: string }>();
   /** streamId → set of subscribed SSE sinks. */
   private sinks = new Map<string, Set<StreamSink>>();
   /** streamId → workers that said they host its workflow, on their current connection. */
@@ -83,8 +83,9 @@ export class AgentStreamHub {
       // its previous socket no longer counts, and it is asked again.
       for (const hosts of this.sources.values()) hosts.delete(workerId);
       if (!connected) return;
-      for (const [streamId, workflowId] of this.streamToWorkflow) {
-        this.askWorker({ workerId, streamId, workflowId });
+      for (const [streamId, stream] of this.streams) {
+        if (!this.workerWs.workersForNamespace(stream.namespace).includes(workerId)) continue;
+        this.askWorker({ workerId, streamId, ...stream });
       }
     });
   }
@@ -108,7 +109,7 @@ export class AgentStreamHub {
       }
     }
     this.sinks.clear();
-    this.streamToWorkflow.clear();
+    this.streams.clear();
     this.sources.clear();
   }
 
@@ -118,9 +119,10 @@ export class AgentStreamHub {
    * asks every connected worker to start the stream; subsequent
    * subscribers reuse the existing stream.
    */
-  subscribe(params: { workflowId: string; sink: StreamSink }): () => void {
-    const { workflowId, sink } = params;
-    const streamId = this.findExistingStreamId(workflowId) ?? this.openStream(workflowId);
+  subscribe(params: { workflowId: string; namespace?: string; sink: StreamSink }): () => void {
+    const { workflowId, namespace, sink } = params;
+    const streamId =
+      this.findExistingStreamId(workflowId) ?? this.openStream({ workflowId, namespace });
     let subs = this.sinks.get(streamId);
     if (!subs) {
       subs = new Set();
@@ -134,9 +136,10 @@ export class AgentStreamHub {
       set.delete(sink);
       if (set.size === 0) {
         this.sinks.delete(streamId);
-        this.streamToWorkflow.delete(streamId);
+        const stream = this.streams.get(streamId);
+        this.streams.delete(streamId);
         this.sources.delete(streamId);
-        for (const workerId of this.workerWs.connectedWorkers()) {
+        for (const workerId of this.workerWs.workersForNamespace(stream?.namespace)) {
           this.workerWs.send({
             workerId,
             message: {
@@ -156,18 +159,18 @@ export class AgentStreamHub {
   // -------------------------------------------------------------------------
 
   private findExistingStreamId(workflowId: string): string | undefined {
-    for (const [sid, wid] of this.streamToWorkflow) {
-      if (wid === workflowId) return sid;
+    for (const [sid, stream] of this.streams) {
+      if (stream.workflowId === workflowId) return sid;
     }
     return undefined;
   }
 
-  private openStream(workflowId: string): string {
+  private openStream(params: { workflowId: string; namespace?: string }): string {
     const streamId = crypto.randomUUID();
-    this.streamToWorkflow.set(streamId, workflowId);
+    this.streams.set(streamId, params);
     this.sources.set(streamId, new Set());
-    for (const workerId of this.workerWs.connectedWorkers()) {
-      this.askWorker({ workerId, streamId, workflowId });
+    for (const workerId of this.workerWs.workersForNamespace(params.namespace)) {
+      this.askWorker({ workerId, streamId, ...params });
     }
     return streamId;
   }
@@ -177,8 +180,13 @@ export class AgentStreamHub {
    * `hosted: true` becomes a source of it; anything else (not hosted, no
    * answer, gone) leaves it out.
    */
-  private askWorker(params: { workerId: string; streamId: string; workflowId: string }): void {
-    const { workerId, streamId, workflowId } = params;
+  private askWorker(params: {
+    workerId: string;
+    streamId: string;
+    workflowId: string;
+    namespace?: string;
+  }): void {
+    const { workerId, streamId, workflowId, namespace } = params;
     this.workerWs
       .request<{ hosted?: unknown }>({
         workerId,
@@ -190,7 +198,9 @@ export class AgentStreamHub {
         (reply) => {
           if (reply?.hosted !== true) return;
           // The stream may have closed, or the worker reconnected, meanwhile.
-          if (this.workerWs.isConnected(workerId)) this.sources.get(streamId)?.add(workerId);
+          if (this.workerWs.workersForNamespace(namespace).includes(workerId)) {
+            this.sources.get(streamId)?.add(workerId);
+          }
         },
         () => {
           // Not connected, timed out or failed: not a source.

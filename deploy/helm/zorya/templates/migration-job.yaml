@@ -43,8 +43,8 @@ spec:
               value: {{ .Values.config.enablePgvector | quote }}
             - name: ZORYA_RATE_LIMIT_PER_MINUTE
               value: {{ .Values.config.rateLimitPerMinute | quote }}
-            - name: ZORYA_NAMESPACE_QUOTA_PER_DAY
-              value: {{ .Values.config.namespaceQuotaPerDay | quote }}
+            - name: ZORYA_SOURCE_QUOTA_PER_DAY
+              value: {{ .Values.config.sourceQuotaPerDay | quote }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
 {{- end }}

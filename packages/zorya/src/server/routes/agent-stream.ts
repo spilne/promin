@@ -39,7 +39,7 @@ export function streamAgentEvents(deps: AgentStreamRouteDeps) {
     if (state?.metadata?.[AGENT_STREAM_PROTOCOL_METADATA_KEY] === AGENT_STREAM_PROTOCOL_VERSION) {
       return durableAgentEvents({ ...deps, req, workflowId });
     }
-    return legacyAgentEvents(deps.hub)(req, params);
+    return legacyAgentEvents(deps.hub, state?.namespace)(req, params);
   };
 }
 
@@ -245,7 +245,7 @@ async function lastDurableEventType(
   return typeof type === "string" ? type : undefined;
 }
 
-function legacyAgentEvents(hub: AgentStreamHub) {
+function legacyAgentEvents(hub: AgentStreamHub, namespace: string | undefined) {
   return async (_req: Request, params: Record<string, string>): Promise<Response> => {
     const workflowId = params.id;
     if (!workflowId) return new Response("missing_id", { status: 400 });
@@ -269,7 +269,11 @@ function legacyAgentEvents(hub: AgentStreamHub) {
           }
         };
         push({ type: "ready", data: { workflowId } });
-        unsubscribe = hub.subscribe({ workflowId, sink: { push, close } });
+        unsubscribe = hub.subscribe({
+          workflowId,
+          ...(namespace !== undefined && { namespace }),
+          sink: { push, close },
+        });
       },
       cancel() {
         unsubscribe?.();

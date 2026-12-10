@@ -39,5 +39,19 @@ a gVisor/Kata RuntimeClass, and isolated nodes labelled
 `promin.dev/sandbox-node=true`. Add `SANDBOX_RUNNER_SHARED_KEY` to the existing
 Secret. The runner gets a narrow Role in the sandbox namespace; the main Zorya
 service account intentionally has no Job or pod permissions. The default is a
-single runner replica because its replay ledger and per-namespace quota are
-process-local; do not scale it until those controls use a shared coordinator.
+single runner replica because its bounded duplicate-suppression ledger and
+per-namespace quota are process-local; do not scale it until those controls use
+a shared coordinator. Session IDs suppress duplicate execution for 24 hours in
+one runner process; they are not authorization or durable idempotency keys.
+The chart installs a namespace-wide default-deny network policy and an admission
+policy that rejects sandbox Jobs without the configured RuntimeClass,
+digest-pinned image, resource ceilings, isolated-node placement and restricted
+security context. When `createNamespace=false`, apply the Kubernetes Pod
+Security `restricted` labels to the existing namespace before enabling the
+runner.
+
+Forwarded client IP headers are ignored by default. Set
+`config.trustProxyHeaders=1` only when the ingress removes caller-supplied
+forwarding headers and writes its own trusted value. The reference host's
+pre-authentication request limits are per trusted transport source. Enforce
+tenant budgets only after authentication in an authorization or budget layer.

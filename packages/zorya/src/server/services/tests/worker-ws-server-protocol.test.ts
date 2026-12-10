@@ -9,7 +9,12 @@ import { FakeWallClock } from "@promin/workflow";
 import { WorkerWebSocketServer } from "../worker-ws-server.ts";
 
 interface SocketDouble {
-  data: { workerId?: string; lastPongAt: number; lastSeenAt: number };
+  data: {
+    workerId?: string;
+    credentialNamespaces?: readonly string[];
+    lastPongAt: number;
+    lastSeenAt: number;
+  };
   sent: Array<Record<string, unknown>>;
   closed: { code: number; reason: string } | null;
   send(text: string): void;
@@ -62,7 +67,9 @@ describe("WorkerWebSocketServer — inbound validation", () => {
 
   for (const [label, frame] of hostile) {
     it(`rejects ${label} with a protocol error and closes without throwing`, () => {
-      const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+      const server = new WorkerWebSocketServer({
+        clock: FakeWallClock.create(0),
+      });
       const ws = open(server);
       expect(() => raw(server, ws, frame)).not.toThrow();
       expect(ws.sent).toEqual([
@@ -74,14 +81,26 @@ describe("WorkerWebSocketServer — inbound validation", () => {
   }
 
   it("rejects a frame over maxFrameBytes with frame_too_large / 1009", () => {
-    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0), maxFrameBytes: 64 });
+    const server = new WorkerWebSocketServer({
+      clock: FakeWallClock.create(0),
+      maxFrameBytes: 64,
+    });
     const ws = open(server);
     raw(
       server,
       ws,
-      Buffer.from(JSON.stringify({ kind: "frame", streamId: "s", payload: "x".repeat(100) })),
+      Buffer.from(
+        JSON.stringify({
+          kind: "frame",
+          streamId: "s",
+          payload: "x".repeat(100),
+        }),
+      ),
     );
-    expect(ws.sent[0]).toMatchObject({ kind: "error", error: "frame_too_large" });
+    expect(ws.sent[0]).toMatchObject({
+      kind: "error",
+      error: "frame_too_large",
+    });
     expect(ws.closed?.code).toBe(1009);
   });
 
@@ -91,7 +110,9 @@ describe("WorkerWebSocketServer — inbound validation", () => {
   });
 
   it("accepts binary frames that decode to a valid message", () => {
-    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const server = new WorkerWebSocketServer({
+      clock: FakeWallClock.create(0),
+    });
     const ws = open(server);
     raw(server, ws, Buffer.from(JSON.stringify({ kind: "identify", workerId: "w-1" })));
     expect(ws.closed).toBeNull();
@@ -99,7 +120,9 @@ describe("WorkerWebSocketServer — inbound validation", () => {
   });
 
   it("lists as claiming only sockets that identified with claimsStarts", () => {
-    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const server = new WorkerWebSocketServer({
+      clock: FakeWallClock.create(0),
+    });
     const events: unknown[] = [];
     server.onConnection((e) => events.push(e));
     raw(server, open(server), '{"kind":"identify","workerId":"claimer","claimsStarts":true}');
@@ -110,6 +133,25 @@ describe("WorkerWebSocketServer — inbound validation", () => {
       { workerId: "claimer", connected: true, claimsStarts: true },
       { workerId: "agent-only", connected: true, claimsStarts: false },
     ]);
+  });
+
+  it("routes only to workers whose credential covers the run namespace", () => {
+    const server = new WorkerWebSocketServer({
+      clock: FakeWallClock.create(0),
+    });
+    const tenantA = open(server);
+    tenantA.data.credentialNamespaces = ["tenant-a"];
+    raw(server, tenantA, '{"kind":"identify","workerId":"a"}');
+    const wildcard = open(server);
+    wildcard.data.credentialNamespaces = ["*"];
+    raw(server, wildcard, '{"kind":"identify","workerId":"wildcard"}');
+    const legacy = open(server);
+    raw(server, legacy, '{"kind":"identify","workerId":"legacy"}');
+
+    expect(server.workersForNamespace("tenant-a").sort()).toEqual(["a", "legacy", "wildcard"]);
+    expect(server.workersForNamespace("tenant-b").sort()).toEqual(["legacy", "wildcard"]);
+    expect(server.workersForNamespace(undefined).sort()).toEqual(["legacy", "wildcard"]);
+    expect(server.connectedWorkers().sort()).toEqual(["a", "legacy", "wildcard"]);
   });
 
   it("contains a throwing subscriber and reports nothing fatal", () => {
@@ -136,18 +178,32 @@ describe("WorkerWebSocketServer — replies", () => {
     const intruder = open(server);
     raw(server, intruder, '{"kind":"identify","workerId":"w-2"}');
 
-    const result = server.request({ workerId: "w-1", cmd: "echo", timeoutMs: 1_000 });
+    const result = server.request({
+      workerId: "w-1",
+      cmd: "echo",
+      timeoutMs: 1_000,
+    });
     const cmd = worker.sent.find((m) => m.kind === "cmd")!;
 
     raw(
       server,
       intruder,
-      JSON.stringify({ kind: "reply", requestId: cmd.requestId, ok: true, result: "spoofed" }),
+      JSON.stringify({
+        kind: "reply",
+        requestId: cmd.requestId,
+        ok: true,
+        result: "spoofed",
+      }),
     );
     raw(
       server,
       worker,
-      JSON.stringify({ kind: "reply", requestId: cmd.requestId, ok: true, result: "real" }),
+      JSON.stringify({
+        kind: "reply",
+        requestId: cmd.requestId,
+        ok: true,
+        result: "real",
+      }),
     );
     expect(await result).toBe("real");
   });
@@ -157,7 +213,11 @@ describe("WorkerWebSocketServer — replies", () => {
     const server = new WorkerWebSocketServer({ clock });
     const worker = open(server);
     raw(server, worker, '{"kind":"identify","workerId":"w-1"}');
-    const result = server.request({ workerId: "w-1", cmd: "echo", timeoutMs: 60_000 });
+    const result = server.request({
+      workerId: "w-1",
+      cmd: "echo",
+      timeoutMs: 60_000,
+    });
     worker.close(1000, "bye");
     await expect(result).rejects.toThrow('Worker "w-1" disconnected');
     expect(clock.pendingCount()).toBe(0);
@@ -204,7 +264,9 @@ describe("WorkerWebSocketServer — worker ids", () => {
   });
 
   it("a socket identifying again under another id stops routing the old one", () => {
-    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const server = new WorkerWebSocketServer({
+      clock: FakeWallClock.create(0),
+    });
     const events: string[] = [];
     server.onConnection((e) => events.push(`${e.workerId}:${e.connected}`));
     const ws = open(server);
@@ -216,7 +278,9 @@ describe("WorkerWebSocketServer — worker ids", () => {
   });
 
   it("a send the socket dropped counts as not sent", () => {
-    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const server = new WorkerWebSocketServer({
+      clock: FakeWallClock.create(0),
+    });
     const ws = open(server);
     identify(server, ws, "w1");
     (ws as unknown as { send: () => number }).send = () => 0;

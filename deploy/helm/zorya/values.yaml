@@ -68,7 +68,8 @@ config:
   poolMax: "20"
   statementTimeoutMs: "30000"
   rateLimitPerMinute: "600"
-  namespaceQuotaPerDay: "100000"
+  sourceQuotaPerDay: "100000"
+  trustProxyHeaders: "0"
   enablePgvector: "1"
   otelServiceName: zorya
   otelExporterOtlpEndpoint: ""
@@ -97,6 +98,8 @@ sandboxRunner:
   replicas: 1
   maxConcurrentPerNamespace: 4
   maxTtlMs: 900000
+  admissionPolicy:
+    enabled: true
   resources:
     requests:
       cpu: 100m

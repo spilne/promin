@@ -4,13 +4,16 @@ import { execRaw, type DrizzleDb } from "@spilne/perfect-postgres";
 export interface RequestQuotaConfig {
   readonly db: DrizzleDb;
   readonly perMinute: number;
-  readonly perNamespaceDay: number;
+  readonly perSourceDay: number;
   readonly now?: () => number;
+  /** Trust ingress-sanitized forwarding headers. Disabled by default. */
+  readonly trustProxyHeaders?: boolean;
 }
 
 /** Replica-safe fixed-window request limits stored in Postgres. */
 export class PostgresRequestQuota {
   private readonly now: () => number;
+  private lastCleanupAt = 0;
 
   constructor(private readonly config: RequestQuotaConfig) {
     this.now = config.now ?? Date.now;
@@ -40,26 +43,36 @@ export class PostgresRequestQuota {
     const now = this.now();
     const minuteMs = 60_000;
     const dayMs = 86_400_000;
-    const source = request.headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim() || "direct";
-    const namespace =
-      request.headers.get("x-promin-namespace")?.trim() || pathNamespace(path) || "org";
+    await this.cleanup(now, dayMs);
+    const scopes = requestQuotaScopes(request, this.config.trustProxyHeaders === true);
+    // Admission runs before authentication. Both limits therefore use only
+    // the trusted transport source; tenant quotas belong after authorization.
     const rateAllowed = await this.consume(
       "source-minute",
-      source,
+      scopes.minute,
       now,
       minuteMs,
       this.config.perMinute,
     );
     if (!rateAllowed) return limited("rate_limit_exceeded", secondsUntil(now, minuteMs));
     const quotaAllowed = await this.consume(
-      "namespace-day",
-      namespace,
+      "source-day",
+      scopes.day,
       now,
       dayMs,
-      this.config.perNamespaceDay,
+      this.config.perSourceDay,
     );
-    if (!quotaAllowed) return limited("namespace_quota_exceeded", secondsUntil(now, dayMs));
+    if (!quotaAllowed) return limited("request_quota_exceeded", secondsUntil(now, dayMs));
     return undefined;
+  }
+
+  private async cleanup(now: number, dayMs: number): Promise<void> {
+    if (now - this.lastCleanupAt < 60 * 60_000) return;
+    this.lastCleanupAt = now;
+    await execRaw(
+      this.config.db,
+      sql`DELETE FROM zorya_host_request_quota WHERE window_start < ${now - 2 * dayMs}`,
+    );
   }
 
   private async consume(
@@ -83,9 +96,20 @@ export class PostgresRequestQuota {
   }
 }
 
-function pathNamespace(path: string): string | undefined {
-  const match = /^\/ns\/([^/]+)(?:\/|$)/.exec(path);
-  return match?.[1] ? decodeURIComponent(match[1]) : undefined;
+export function requestSource(request: Request, trustProxyHeaders: boolean): string {
+  if (trustProxyHeaders) {
+    const forwarded = request.headers.get("x-forwarded-for")?.split(",", 1)[0]?.trim();
+    if (forwarded) return `proxy:${forwarded}`;
+  }
+  return "direct";
+}
+
+export function requestQuotaScopes(
+  request: Request,
+  trustProxyHeaders: boolean,
+): { readonly minute: string; readonly day: string } {
+  const source = requestSource(request, trustProxyHeaders);
+  return { minute: source, day: source };
 }
 
 function secondsUntil(now: number, windowMs: number): number {

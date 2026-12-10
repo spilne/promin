@@ -14,7 +14,8 @@ data:
   PG_POOL_MAX: {{ .Values.config.poolMax | quote }}
   PG_STATEMENT_TIMEOUT_MS: {{ .Values.config.statementTimeoutMs | quote }}
   ZORYA_RATE_LIMIT_PER_MINUTE: {{ .Values.config.rateLimitPerMinute | quote }}
-  ZORYA_NAMESPACE_QUOTA_PER_DAY: {{ .Values.config.namespaceQuotaPerDay | quote }}
+  ZORYA_SOURCE_QUOTA_PER_DAY: {{ .Values.config.sourceQuotaPerDay | quote }}
+  ZORYA_TRUST_PROXY_HEADERS: {{ .Values.config.trustProxyHeaders | quote }}
   ZORYA_ENABLE_PGVECTOR: {{ .Values.config.enablePgvector | quote }}
   OTEL_SERVICE_NAME: {{ .Values.config.otelServiceName | quote }}
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otelExporterOtlpEndpoint | quote }}

@@ -78,6 +78,10 @@ export interface WorkflowStartRecord {
 export interface WorkflowStartClaimRef {
   readonly id: string;
   readonly claimToken: string;
+  /** Restrict the mutation to records in these namespaces. `*` allows every namespace. */
+  readonly namespaces?: readonly string[];
+  /** When set, mutate only a claim owned by this worker. */
+  readonly claimedBy?: string;
 }
 
 /** Params of `WorkflowStartQueue.release`. */
@@ -168,12 +172,16 @@ export interface WorkflowStartClaimParams {
    * an earlier call returns the starts that call claimed and still holds.
    */
   readonly claimId?: string;
+  /** Restrict claims to these namespaces. `*` allows every namespace. */
+  readonly namespaces?: readonly string[];
 }
 
 /** Params of `WorkflowStartQueue.list`. */
 export interface WorkflowStartListParams {
   /** Most records returned. Default: `DEFAULT_START_LIST_LIMIT`. */
   readonly limit?: number;
+  /** Restrict the snapshot to these namespaces. `*` allows every namespace. */
+  readonly namespaces?: readonly string[];
 }
 
 /** Default page size of `WorkflowStartQueue.list`. */
@@ -441,7 +449,10 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
         this.records.set(existing, pendingKeepingHistory(rec));
       }
       if (params.continuation) {
-        this.records.set(existing, { ...this.records.get(existing)!, continuation: true });
+        this.records.set(existing, {
+          ...this.records.get(existing)!,
+          continuation: true,
+        });
       }
       return { id: existing, created: false, claimable };
     }
@@ -468,8 +479,10 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     if (params.claimId !== undefined) {
       const claimId = params.claimId;
       claimTokenFor({ claimId, index: 0 }); // validates the id
-      const already = [...this.records.values()].filter((r) =>
-        isTokenOfClaim({ token: r.claimToken, claimId }),
+      const already = [...this.records.values()].filter(
+        (r) =>
+          isTokenOfClaim({ token: r.claimToken, claimId }) &&
+          startNamespaceAllowed(r.namespace, params.namespaces),
       );
       if (already.length > 0) return already;
     }
@@ -478,6 +491,7 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const now = this.clock.currentTimeMs();
     const claimable = [...this.records.values()].filter((rec) => {
       if (rec.claimToken !== undefined || rec.parked) return false;
+      if (!startNamespaceAllowed(rec.namespace, params.namespaces)) return false;
       const spec = specByName.get(rec.workflowName);
       if (!spec || !startMatchesSpec({ version: rec.version, spec })) return false;
       return rec.availableAt === undefined || rec.availableAt <= now;
@@ -505,7 +519,10 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     this.reclaimStale();
     const rec = this.current(params);
     if (!rec) return false;
-    this.records.set(params.id, { ...rec, heartbeatAt: this.clock.currentTimeMs() });
+    this.records.set(params.id, {
+      ...rec,
+      heartbeatAt: this.clock.currentTimeMs(),
+    });
     return true;
   }
 
@@ -528,7 +545,12 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     if (params.error !== undefined) {
       this.records.set(
         params.id,
-        this.failed({ rec, error: params.error, backoff: true, delayMs: params.delayMs }),
+        this.failed({
+          rec,
+          error: params.error,
+          backoff: true,
+          delayMs: params.delayMs,
+        }),
       );
       return true;
     }
@@ -614,7 +636,11 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const { rec } = params;
     const lastError = boundedStartError(params.error);
     const claimCount = rec.claimCount ?? 0;
-    const base = { ...unclaimed(rec), ...(claimCount > 0 && { claimCount }), lastError };
+    const base = {
+      ...unclaimed(rec),
+      ...(claimCount > 0 && { claimCount }),
+      lastError,
+    };
     if (claimCount >= this.maxClaims) return { ...base, parked: true };
     const delayMs =
       !params.backoff || rec.requeued
@@ -644,6 +670,7 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const out: WorkflowStartRecord[] = [];
     for (const rec of this.records.values()) {
       if (out.length >= limit) break;
+      if (!startNamespaceAllowed(rec.namespace, params.namespaces)) continue;
       out.push(rec);
     }
     return out;
@@ -652,7 +679,12 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
   /** The record, if `ref` is its current claim. */
   private current(ref: WorkflowStartClaimRef): WorkflowStartRecord | undefined {
     const rec = this.records.get(ref.id);
-    return rec && rec.claimToken === ref.claimToken ? rec : undefined;
+    return rec &&
+      rec.claimToken === ref.claimToken &&
+      (ref.claimedBy === undefined || rec.claimedBy === ref.claimedBy) &&
+      startNamespaceAllowed(rec.namespace, ref.namespaces)
+      ? rec
+      : undefined;
   }
 
   /** Move stale claims back to pending so a dead worker doesn't strand a start. */
@@ -665,6 +697,15 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
       }
     }
   }
+}
+
+/** Whether a record is visible to an optional namespace scope. */
+export function startNamespaceAllowed(
+  namespace: string | undefined,
+  namespaces: readonly string[] | undefined,
+): boolean {
+  if (namespaces === undefined || namespaces.includes("*")) return true;
+  return namespace !== undefined && namespaces.includes(namespace);
 }
 
 /** Order of `WorkflowStartQueue.metrics`: by name, then version (versionless first). */

@@ -38,7 +38,7 @@ try {
   await new PostgresRequestQuota({
     db,
     perMinute: positiveInt("ZORYA_RATE_LIMIT_PER_MINUTE", 600),
-    perNamespaceDay: positiveInt("ZORYA_NAMESPACE_QUOTA_PER_DAY", 100_000),
+    perSourceDay: positiveInt("ZORYA_SOURCE_QUOTA_PER_DAY", 100_000),
   }).ensureSchema();
 } finally {
   await client.end({ timeout: 5 });

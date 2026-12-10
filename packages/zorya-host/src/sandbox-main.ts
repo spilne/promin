@@ -8,11 +8,15 @@ function required(name: string): string {
 }
 
 const sharedKey = required("SANDBOX_RUNNER_SHARED_KEY");
+if (Buffer.byteLength(sharedKey, "utf8") < 32) {
+  throw new Error("SANDBOX_RUNNER_SHARED_KEY must be at least 32 bytes");
+}
 const port = Number(process.env.PORT ?? "4200");
 const runtime = new K8sRuntime({
   inCluster: true,
   namespace: process.env.SANDBOX_NAMESPACE ?? "promin-sandboxes",
   runtimeClassName: process.env.SANDBOX_RUNTIME_CLASS ?? "gvisor",
+  manageNetworkPolicy: false,
   ttlAfterFinished: Number(process.env.SANDBOX_TTL_AFTER_FINISHED_SECONDS ?? "60"),
   nodeSelector: { "promin.dev/sandbox-node": "true" },
 });
@@ -30,6 +34,9 @@ function authentic(request: Request): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-const fetch = createSandboxRunnerFetchHandler({ runner, authenticate: authentic });
+const fetch = createSandboxRunnerFetchHandler({
+  runner,
+  authenticate: authentic,
+});
 Bun.serve({ hostname: "0.0.0.0", port, fetch });
 console.info(JSON.stringify({ component: "sandbox-runner", event: "listening", port }));

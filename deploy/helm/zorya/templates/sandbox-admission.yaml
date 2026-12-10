@@ -1,0 +1,58 @@
+{{- if and .Values.sandboxRunner.enabled .Values.sandboxRunner.admissionPolicy.enabled }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-jobs
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs"]
+  matchConditions:
+    - name: sandbox-namespace
+      expression: {{ printf "object.metadata.namespace == '%s'" .Values.sandboxRunner.namespace | quote }}
+  validations:
+    - expression: {{ printf "object.spec.template.spec.runtimeClassName == '%s'" .Values.sandboxRunner.runtimeClassName | quote }}
+      message: sandbox jobs must use the configured RuntimeClass
+    - expression: "has(object.metadata.labels) && object.metadata.labels['promin.dev/component'] == 'sandbox' && has(object.spec.template.metadata.labels) && object.spec.template.metadata.labels['promin.dev/component'] == 'sandbox' && object.spec.template.metadata.labels['promin.dev/session'].startsWith('s-')"
+      message: sandbox jobs must carry the runner's isolation labels
+    - expression: "object.spec.template.spec.automountServiceAccountToken == false"
+      message: sandbox jobs cannot receive Kubernetes credentials
+    - expression: "object.spec.template.spec.hostNetwork == false && object.spec.template.spec.hostPID == false && object.spec.template.spec.hostIPC == false"
+      message: sandbox jobs cannot join host namespaces
+    - expression: "object.spec.template.spec.nodeSelector['promin.dev/sandbox-node'] == 'true'"
+      message: sandbox jobs must run on isolated sandbox nodes
+    - expression: "object.spec.template.spec.dnsPolicy == 'None' && object.spec.template.spec.enableServiceLinks == false"
+      message: sandbox jobs must disable cluster DNS and service discovery
+    - expression: "object.spec.template.spec.containers.size() == 1 && object.spec.template.spec.containers[0].name == 'sandbox'"
+      message: sandbox jobs must contain exactly one sandbox container
+    - expression: "(!has(object.spec.parallelism) || object.spec.parallelism == 1) && (!has(object.spec.completions) || object.spec.completions == 1)"
+      message: sandbox jobs may create exactly one pod
+    - expression: "!has(object.spec.template.spec.initContainers) || object.spec.template.spec.initContainers.size() == 0"
+      message: sandbox jobs cannot contain init containers
+    - expression: "object.spec.template.spec.containers.all(c, c.image.matches('^[^@]+@sha256:[a-fA-F0-9]{64}$'))"
+      message: sandbox images must be digest pinned
+    - expression: "object.spec.template.spec.containers.all(c, (!has(c.envFrom) || c.envFrom.size() == 0) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))))"
+      message: sandbox jobs cannot import Kubernetes secrets or external environment sources
+    - expression: "object.spec.template.spec.containers.all(c, c.securityContext.runAsNonRoot == true && c.securityContext.allowPrivilegeEscalation == false && c.securityContext.privileged == false && c.securityContext.readOnlyRootFilesystem == true && c.securityContext.capabilities.drop.size() == 1 && c.securityContext.capabilities.drop[0] == 'ALL')"
+      message: sandbox containers must use the restricted security profile
+    - expression: "object.spec.template.spec.securityContext.runAsNonRoot == true && object.spec.template.spec.securityContext.seccompProfile.type == 'RuntimeDefault'"
+      message: sandbox pods must use the restricted pod security profile
+    - expression: "object.spec.template.spec.containers.all(c, has(c.resources) && has(c.resources.limits) && has(c.resources.requests) && 'memory' in c.resources.limits && 'cpu' in c.resources.limits && 'ephemeral-storage' in c.resources.limits && c.resources.limits.memory <= quantity('2Gi') && c.resources.limits.cpu <= quantity('2') && c.resources.limits['ephemeral-storage'] <= quantity('10Gi') && c.resources.requests == c.resources.limits)"
+      message: sandbox jobs must carry CPU, memory and ephemeral-storage limits
+    - expression: "object.spec.template.spec.volumes.all(v, has(v.configMap) || has(v.emptyDir))"
+      message: sandbox jobs may use only ConfigMap and emptyDir volumes
+    - expression: "object.spec.backoffLimit == 0 && object.spec.activeDeadlineSeconds > 0 && object.spec.activeDeadlineSeconds <= 900 && object.spec.ttlSecondsAfterFinished > 0 && object.spec.ttlSecondsAfterFinished <= 3600"
+      message: sandbox jobs must have bounded execution and retention
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-jobs
+spec:
+  policyName: {{ include "zorya.fullname" . }}-sandbox-jobs
+  validationActions: [Deny]
+{{- end }}

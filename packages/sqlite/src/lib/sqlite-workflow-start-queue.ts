@@ -259,12 +259,14 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
         claimTokenFor({ claimId: params.claimId, index: 0 }); // validates the id
         // An exact prefix compare: `_` in a claim id is a LIKE wildcard.
         const prefix = `${params.claimId}:`;
+        const scope = sqliteNamespaceScope(params.namespaces);
         const already = this.db
           .query<Row>(
             `SELECT * FROM ${t} WHERE status = 'claimed' AND substr(claim_token, 1, ?) = ?
+             ${scope.sql}
              ORDER BY enqueued_at ASC, id ASC`,
           )
-          .all(prefix.length, prefix);
+          .all(prefix.length, prefix, ...scope.args);
         if (already.length > 0) {
           this.db.run("COMMIT");
           return already.map(rowToRecord);
@@ -275,14 +277,19 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       for (const spec of params.workflowSpecs) specByName.set(spec.name, spec);
       const names = [...specByName.keys()];
       const placeholders = names.map(() => "?").join(", ");
+      const scope = sqliteNamespaceScope(params.namespaces);
       // The lanes (workflow, version, namespace) holding pending starts of
       // these names; the version-set match runs here, once per lane.
       const lanes = this.db
-        .query<{ workflow_name: string; version: string | null; namespace: string }>(
+        .query<{
+          workflow_name: string;
+          version: string | null;
+          namespace: string;
+        }>(
           `SELECT DISTINCT workflow_name, version, namespace FROM ${t}
-           WHERE status = 'pending' AND workflow_name IN (${placeholders})`,
+           WHERE status = 'pending' AND workflow_name IN (${placeholders}) ${scope.sql}`,
         )
-        .all(...names)
+        .all(...names, ...scope.args)
         .filter((lane) => {
           const spec = specByName.get(lane.workflow_name);
           return spec !== undefined && startMatchesSpec({ version: lane.version, spec });
@@ -357,14 +364,24 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
 
   async heartbeat(params: WorkflowStartClaimRef): Promise<boolean> {
     const now = this.clock.currentTimeMs();
+    const scope = sqliteNamespaceScope(params.namespaces);
+    const owner = sqliteClaimOwner(params.claimedBy);
     this.db
       .query(
         `UPDATE ${this._t}
            SET heartbeat_at = ?
          WHERE id = ? AND status = 'claimed' AND claim_token = ?
+           ${scope.sql} ${owner.sql}
            AND COALESCE(heartbeat_at, claimed_at) >= ?`,
       )
-      .run(now, params.id, params.claimToken, now - this.reclaimAfterMs);
+      .run(
+        now,
+        params.id,
+        params.claimToken,
+        ...scope.args,
+        ...owner.args,
+        now - this.reclaimAfterMs,
+      );
     return this._changes() > 0;
   }
 
@@ -375,6 +392,8 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     // process lands before or after it, never between the two checks.
     this.db.run("BEGIN IMMEDIATE");
     try {
+      const scope = sqliteNamespaceScope(params.namespaces);
+      const owner = sqliteClaimOwner(params.claimedBy);
       this.db
         .query(
           `UPDATE ${this._t}
@@ -383,17 +402,19 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
                  claim_count = 0, last_error = NULL,
                  -- Enqueued again during the drive: the run is in flight.
                  continuation = 1
-           WHERE id = ? AND status = 'claimed' AND claim_token = ? AND requeued = 1`,
+           WHERE id = ? AND status = 'claimed' AND claim_token = ? ${scope.sql} ${owner.sql}
+             AND requeued = 1`,
         )
-        .run(params.id, params.claimToken);
+        .run(params.id, params.claimToken, ...scope.args, ...owner.args);
       let done = this._changes() > 0;
       if (!done) {
         this.db
           .query(
             `DELETE FROM ${this._t}
-             WHERE id = ? AND status = 'claimed' AND claim_token = ? AND requeued = 0`,
+             WHERE id = ? AND status = 'claimed' AND claim_token = ? ${scope.sql} ${owner.sql}
+               AND requeued = 0`,
           )
-          .run(params.id, params.claimToken);
+          .run(params.id, params.claimToken, ...scope.args, ...owner.args);
         done = this._changes() > 0;
       }
       this.db.run("COMMIT");
@@ -406,10 +427,12 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
 
   async release(params: WorkflowStartReleaseParams): Promise<boolean> {
     const now = this.clock.currentTimeMs();
+    const scope = sqliteNamespaceScope(params.namespaces);
+    const owner = sqliteClaimOwner(params.claimedBy);
     if (params.error !== undefined) {
       this._fail({
-        where: "id = ? AND claim_token = ?",
-        args: [params.id, params.claimToken],
+        where: `id = ? AND claim_token = ? ${scope.sql} ${owner.sql}`,
+        args: [params.id, params.claimToken, ...scope.args, ...owner.args],
         error: params.error,
         backoffFloorMs: Math.max(0, params.delayMs ?? 0),
         now,
@@ -428,9 +451,9 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
                available_at = CASE WHEN requeued = 1 THEN NULL ELSE ? END, claimed_at = NULL,
                claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL,
                claim_count = MAX(0, claim_count - 1)
-         WHERE id = ? AND status = 'claimed' AND claim_token = ?`,
+         WHERE id = ? AND status = 'claimed' AND claim_token = ? ${scope.sql} ${owner.sql}`,
       )
-      .run(availableAt, params.id, params.claimToken);
+      .run(availableAt, params.id, params.claimToken, ...scope.args, ...owner.args);
     return this._changes() > 0;
   }
 
@@ -504,11 +527,13 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
   }
 
   async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
+    const scope = sqliteNamespaceScope(params?.namespaces);
     const rows = this.db
       .query<Row>(
-        `SELECT * FROM ${this._t} WHERE status = 'parked' ORDER BY enqueued_at ASC, id ASC LIMIT ?`,
+        `SELECT * FROM ${this._t} WHERE status = 'parked' ${scope.sql}
+         ORDER BY enqueued_at ASC, id ASC LIMIT ?`,
       )
-      .all(startListLimit(params));
+      .all(...scope.args, startListLimit(params));
     return rows.map(rowToRecord);
   }
 
@@ -563,9 +588,13 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     // claimable set, matching the in-memory impl's behaviour.
     this._sweepStale(this.clock.currentTimeMs());
 
+    const scope = sqliteNamespaceScope(params?.namespaces);
     const rows = this.db
-      .query<Row>(`SELECT * FROM ${this._t} ORDER BY enqueued_at ASC, id ASC LIMIT ?`)
-      .all(startListLimit(params));
+      .query<Row>(
+        `SELECT * FROM ${this._t} WHERE 1 = 1 ${scope.sql}
+         ORDER BY enqueued_at ASC, id ASC LIMIT ?`,
+      )
+      .all(...scope.args, startListLimit(params));
     return rows.map(rowToRecord);
   }
 
@@ -587,6 +616,27 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
   }
 }
 
+function sqliteNamespaceScope(namespaces: readonly string[] | undefined): {
+  readonly sql: string;
+  readonly args: string[];
+} {
+  if (namespaces === undefined || namespaces.includes("*")) return { sql: "", args: [] };
+  if (namespaces.length === 0) return { sql: "AND 0 = 1", args: [] };
+  return {
+    sql: `AND namespace IN (${namespaces.map(() => "?").join(", ")})`,
+    args: [...namespaces],
+  };
+}
+
+function sqliteClaimOwner(claimedBy: string | undefined): {
+  readonly sql: string;
+  readonly args: string[];
+} {
+  return claimedBy === undefined
+    ? { sql: "", args: [] }
+    : { sql: "AND claimed_by = ?", args: [claimedBy] };
+}
+
 function rowToRecord(r: Row): WorkflowStartRecord {
   return {
     id: r.id,
@@ -596,7 +646,9 @@ function rowToRecord(r: Row): WorkflowStartRecord {
     ...(r.version !== null && { version: r.version }),
     ...(r.namespace !== "" && { namespace: r.namespace }),
     ...(r.continuation === 1 && { continuation: true as const }),
-    ...(r.metadata !== null && { metadata: JSON.parse(r.metadata) as Record<string, unknown> }),
+    ...(r.metadata !== null && {
+      metadata: JSON.parse(r.metadata) as Record<string, unknown>,
+    }),
     ...(r.available_at !== null && { availableAt: r.available_at }),
     ...(r.claimed_at !== null && { claimedAt: r.claimed_at }),
     ...(r.claimed_by !== null && { claimedBy: r.claimed_by }),

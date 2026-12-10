@@ -42,8 +42,20 @@ export interface SandboxRunnerConfig {
   runtime: ContainerRuntime;
   maxConcurrentPerNamespace?: number;
   maxTtlMs?: number;
+  maxReplayEntries?: number;
+  /** Duplicate-suppression window. This is not durable idempotency. Default: 24 hours. */
+  replayTtlMs?: number;
+  maxMemoryBytes?: number;
+  maxCpuMillicores?: number;
+  maxEphemeralStorageBytes?: number;
+  maxPids?: number;
+  maxCommandArgs?: number;
+  maxEnvVars?: number;
+  maxInputBytes?: number;
+  now?: () => number;
   issueCredential?: (
     request: Pick<SandboxRequest, "namespace" | "sessionId">,
+    signal?: AbortSignal,
   ) => Promise<SandboxSessionCredential>;
   audit?: (event: SandboxAuditEvent) => void | Promise<void>;
   /** Only for local development. Production refuses non-sandbox runtimes. */
@@ -54,9 +66,12 @@ export interface SandboxRunnerConfig {
 
 export class SandboxRunner {
   private readonly active = new Map<string, number>();
-  private readonly sessions = new Set<string>();
+  private readonly sessions = new Map<string, number>();
   private readonly maxConcurrent: number;
   private readonly maxTtlMs: number;
+  private readonly maxReplayEntries: number;
+  private readonly replayTtlMs: number;
+  private readonly now: () => number;
 
   constructor(private readonly config: SandboxRunnerConfig) {
     if (config.runtime.isolation !== "sandbox" && !config.allowContainerBoundary) {
@@ -64,19 +79,26 @@ export class SandboxRunner {
     }
     this.maxConcurrent = config.maxConcurrentPerNamespace ?? 4;
     this.maxTtlMs = config.maxTtlMs ?? 15 * 60_000;
+    this.maxReplayEntries = config.maxReplayEntries ?? 100_000;
+    this.replayTtlMs = config.replayTtlMs ?? 24 * 60 * 60_000;
+    this.now = config.now ?? Date.now;
   }
 
   async run(request: SandboxRequest, signal?: AbortSignal): Promise<ContainerResult> {
     this.validate(request);
     const key = `${request.namespace}\0${request.sessionId}`;
-    if (this.sessions.has(key)) throw new Error("Sandbox session IDs cannot be replayed");
+    this.pruneSessions();
+    if (this.sessions.has(key))
+      throw new Error("Sandbox session ID was already used inside the replay window");
+    if (this.sessions.size >= this.maxReplayEntries) {
+      throw new Error("Sandbox replay ledger is full");
+    }
     const active = this.active.get(request.namespace) ?? 0;
     if (active >= this.maxConcurrent)
       throw new Error(`Sandbox quota exceeded for namespace ${request.namespace}`);
-    this.sessions.add(key);
+    this.sessions.set(key, this.now() + this.replayTtlMs);
     this.active.set(request.namespace, active + 1);
-    const startedAt = Date.now();
-    await this.emit("requested", request);
+    const startedAt = this.now();
     const controller = new AbortController();
     let expired = false;
     let cancelled = false;
@@ -91,10 +113,16 @@ export class SandboxRunner {
       controller.abort(new Error("Sandbox TTL expired"));
     }, request.ttlMs);
     try {
-      const credential = await this.config.issueCredential?.({
-        namespace: request.namespace,
-        sessionId: request.sessionId,
-      });
+      await this.emit("requested", request);
+      const credential = await this.config.issueCredential?.(
+        {
+          namespace: request.namespace,
+          sessionId: request.sessionId,
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted)
+        throw controller.signal.reason ?? new Error("Sandbox cancelled");
       const env = { ...request.env };
       if (credential) {
         env.PROMIN_SESSION_ENDPOINT = credential.endpoint;
@@ -111,13 +139,21 @@ export class SandboxRunner {
         pidsLimit: request.pidsLimit ?? 128,
         timeoutMs: request.ttlMs,
       };
-      const result = await this.config.runtime.run({
+      const runtimeResult = await this.config.runtime.run({
         spec,
         input: request.input,
         stepName: request.sessionId,
         workflowId: request.namespace,
         signal: controller.signal,
       });
+      const result = controller.signal.aborted
+        ? {
+            exitCode: -1,
+            stdout: runtimeResult.stdout,
+            stderr: expired ? "Sandbox TTL expired" : "Sandbox cancelled",
+            durationMs: runtimeResult.durationMs,
+          }
+        : runtimeResult;
       const event: SandboxLifecycle = expired
         ? "expired"
         : cancelled
@@ -126,28 +162,42 @@ export class SandboxRunner {
             ? "completed"
             : "failed";
       await this.emit(event, request, {
-        durationMs: Date.now() - startedAt,
+        durationMs: this.now() - startedAt,
         exitCode: result.exitCode,
       });
       return result;
     } catch (error) {
       await this.emit(expired ? "expired" : cancelled ? "cancelled" : "failed", request, {
-        durationMs: Date.now() - startedAt,
+        durationMs: this.now() - startedAt,
       });
       throw error;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      this.active.set(
-        request.namespace,
-        Math.max(0, (this.active.get(request.namespace) ?? 1) - 1),
-      );
-      await this.emit("destroyed", request, { durationMs: Date.now() - startedAt });
+      const remaining = Math.max(0, (this.active.get(request.namespace) ?? 1) - 1);
+      if (remaining === 0) this.active.delete(request.namespace);
+      else this.active.set(request.namespace, remaining);
+      await this.emit("destroyed", request, {
+        durationMs: this.now() - startedAt,
+      });
     }
   }
 
   private validate(request: SandboxRequest): void {
-    if (!request.namespace || !request.sessionId || request.command.length === 0)
+    if (
+      typeof request.namespace !== "string" ||
+      request.namespace.length === 0 ||
+      request.namespace.length > 256 ||
+      typeof request.sessionId !== "string" ||
+      request.sessionId.length === 0 ||
+      request.sessionId.length > 256 ||
+      typeof request.image !== "string" ||
+      request.image.length > 2_048 ||
+      !Array.isArray(request.command) ||
+      request.command.length === 0 ||
+      request.command.some((argument) => typeof argument !== "string" || argument.length > 4_096) ||
+      typeof request.input !== "string"
+    )
       throw new Error("Invalid sandbox request");
     if (!this.config.allowMutableImages && !/@sha256:[a-f0-9]{64}$/i.test(request.image)) {
       throw new Error("Sandbox images must be pinned by sha256 digest");
@@ -158,6 +208,55 @@ export class SandboxRunner {
       request.ttlMs > this.maxTtlMs
     ) {
       throw new Error(`Sandbox TTL must be between 1 and ${this.maxTtlMs}ms`);
+    }
+    requireLimit(
+      "memory",
+      parseByteQuantity(request.memoryLimit),
+      this.config.maxMemoryBytes ?? 2 * 1024 ** 3,
+    );
+    requireLimit(
+      "ephemeral storage",
+      parseByteQuantity(request.ephemeralStorageLimit),
+      this.config.maxEphemeralStorageBytes ?? 10 * 1024 ** 3,
+    );
+    requireLimit(
+      "CPU",
+      parseCpuMillicores(request.cpuLimit),
+      this.config.maxCpuMillicores ?? 2_000,
+    );
+    const pids = request.pidsLimit ?? 128;
+    if (!Number.isSafeInteger(pids) || pids < 1 || pids > (this.config.maxPids ?? 256)) {
+      throw new Error(`Sandbox process limit must be between 1 and ${this.config.maxPids ?? 256}`);
+    }
+    if (request.command.length > (this.config.maxCommandArgs ?? 64)) {
+      throw new Error("Sandbox command has too many arguments");
+    }
+    if (
+      request.env !== undefined &&
+      (typeof request.env !== "object" ||
+        request.env === null ||
+        Array.isArray(request.env) ||
+        Object.entries(request.env).some(
+          ([name, value]) =>
+            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+            typeof value !== "string" ||
+            value.length > 16_384,
+        ))
+    ) {
+      throw new Error("Sandbox environment is invalid");
+    }
+    if (Object.keys(request.env ?? {}).length > (this.config.maxEnvVars ?? 64)) {
+      throw new Error("Sandbox environment has too many variables");
+    }
+    if (Buffer.byteLength(request.input, "utf8") > (this.config.maxInputBytes ?? 1_048_576)) {
+      throw new Error("Sandbox input is too large");
+    }
+  }
+
+  private pruneSessions(): void {
+    const now = this.now();
+    for (const [key, expiresAt] of this.sessions) {
+      if (expiresAt <= now) this.sessions.delete(key);
     }
   }
 
@@ -174,6 +273,46 @@ export class SandboxRunner {
       image: request.image,
       ...extra,
     });
+  }
+}
+
+function parseByteQuantity(value: string): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|k|m|g|t|K|M|G|T)?$/.exec(value.trim());
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const unit = match[2] ?? "";
+  const factors: Record<string, number> = {
+    "": 1,
+    Ki: 1024,
+    Mi: 1024 ** 2,
+    Gi: 1024 ** 3,
+    Ti: 1024 ** 4,
+    k: 1_000,
+    K: 1_000,
+    m: 1_000_000,
+    M: 1_000_000,
+    g: 1_000_000_000,
+    G: 1_000_000_000,
+    t: 1_000_000_000_000,
+    T: 1_000_000_000_000,
+  };
+  const bytes = amount * factors[unit]!;
+  return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : undefined;
+}
+
+function parseCpuMillicores(value: string): number | undefined {
+  if (typeof value !== "string") return undefined;
+  const match = /^(\d+(?:\.\d+)?)(m)?$/.exec(value.trim());
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const millicores = match[2] ? amount : amount * 1_000;
+  return Number.isFinite(millicores) && millicores > 0 ? millicores : undefined;
+}
+
+function requireLimit(name: string, value: number | undefined, maximum: number): void {
+  if (value === undefined || value > maximum) {
+    throw new Error(`Sandbox ${name} limit is invalid or exceeds ${maximum}`);
   }
 }
 

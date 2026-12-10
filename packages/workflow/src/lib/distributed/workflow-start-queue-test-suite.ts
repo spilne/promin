@@ -48,7 +48,10 @@ export function workflowStartQueueTestSuite(
   options: WorkflowStartQueueSuiteOptions = {},
 ): void {
   const clockIt = options.serverClock ? it.skip : it;
-  async function makeWithClock(): Promise<{ q: WorkflowStartQueue; clock: FakeWallClock }> {
+  async function makeWithClock(): Promise<{
+    q: WorkflowStartQueue;
+    clock: FakeWallClock;
+  }> {
     const clock = FakeWallClock.create(SUITE_START_TIME);
     const q = await factory({ clock, reclaimAfterMs: RECLAIM_AFTER_MS });
     return { q, clock };
@@ -65,8 +68,16 @@ export function workflowStartQueueTestSuite(
       for (const id of ["run-1", "run-2", "run-3"]) {
         await q.enqueue({ workflowId: id, workflowName: "wf" });
       }
-      const deadClaims = await q.claim({ workflowSpecs: specs, workerId: "dead", limit: 2 });
-      const liveClaims = await q.claim({ workflowSpecs: specs, workerId: "live", limit: 5 });
+      const deadClaims = await q.claim({
+        workflowSpecs: specs,
+        workerId: "dead",
+        limit: 2,
+      });
+      const liveClaims = await q.claim({
+        workflowSpecs: specs,
+        workerId: "live",
+        limit: 5,
+      });
       expect(deadClaims).toHaveLength(2);
       expect(liveClaims).toHaveLength(1);
       const deadIds = deadClaims.map((r) => r.workflowId).sort();
@@ -79,7 +90,11 @@ export function workflowStartQueueTestSuite(
       expect(await q.heartbeat({ id: stale.id, claimToken: stale.claimToken! })).toBe(false);
       expect(await q.complete({ id: stale.id, claimToken: stale.claimToken! })).toBe(false);
       // Its starts are claimable at once; the live worker's claim is untouched.
-      const retaken = await q.claim({ workflowSpecs: specs, workerId: "peer", limit: 5 });
+      const retaken = await q.claim({
+        workflowSpecs: specs,
+        workerId: "peer",
+        limit: 5,
+      });
       expect(retaken.map((r) => r.workflowId).sort()).toEqual(deadIds);
       const live = liveClaims[0]!;
       expect(await q.heartbeat({ id: live.id, claimToken: live.claimToken! })).toBe(true);
@@ -91,7 +106,11 @@ export function workflowStartQueueTestSuite(
       expect(await q.find({ workflowId: "a" })).toBeUndefined();
       await q.enqueue({ workflowId: "a", workflowName: "wf", version: "3" });
       const pending = await q.find({ workflowId: "a" });
-      expect(pending).toMatchObject({ workflowId: "a", workflowName: "wf", version: "3" });
+      expect(pending).toMatchObject({
+        workflowId: "a",
+        workflowName: "wf",
+        version: "3",
+      });
       expect(pending?.claimToken).toBeUndefined();
       const [claimed] = await q.claim({
         workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
@@ -114,7 +133,9 @@ export function workflowStartQueueTestSuite(
         limit: 1,
       });
       expect(
-        await q.missingStarts({ workflowIds: ["lost-b", "queued", "claimed", "lost-a", "it's"] }),
+        await q.missingStarts({
+          workflowIds: ["lost-b", "queued", "claimed", "lost-a", "it's"],
+        }),
       ).toEqual(["lost-b", "lost-a", "it's"]);
     });
 
@@ -124,14 +145,28 @@ export function workflowStartQueueTestSuite(
       await q.enqueue({ workflowId: "a", workflowName: "wf", version: "1" });
       await q.enqueue({ workflowId: "b", workflowName: "wf", version: "1" });
       await q.enqueue({ workflowId: "d", workflowName: "other", version: "2" });
-      await q.claim({ workflowSpecs: [{ name: "wf", versions: ["1"] }], workerId: "w", limit: 1 });
-      await q.claim({ workflowSpecs: [{ name: "other", versions: [] }], workerId: "w", limit: 1 });
+      await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ["1"] }],
+        workerId: "w",
+        limit: 1,
+      });
+      await q.claim({
+        workflowSpecs: [{ name: "other", versions: [] }],
+        workerId: "w",
+        limit: 1,
+      });
       // Queued after the claims: a versionless start matches a versioned claim too.
       await q.enqueue({ workflowId: "c", workflowName: "wf" });
 
       const metrics = await q.metrics();
       expect(metrics.map(({ oldestPendingAgeMs: _age, ...m }) => m)).toEqual([
-        { workflowName: "other", version: "2", pending: 0, claimed: 1, parked: 0 },
+        {
+          workflowName: "other",
+          version: "2",
+          pending: 0,
+          claimed: 1,
+          parked: 0,
+        },
         { workflowName: "wf", pending: 1, claimed: 0, parked: 0 },
         { workflowName: "wf", version: "1", pending: 1, claimed: 1, parked: 0 },
       ]);
@@ -145,7 +180,10 @@ export function workflowStartQueueTestSuite(
       clock.advance(5_000);
       await q.enqueue({ workflowId: "new", workflowName: "wf" });
       clock.advance(1_000);
-      expect((await q.metrics())[0]).toMatchObject({ pending: 2, oldestPendingAgeMs: 6_000 });
+      expect((await q.metrics())[0]).toMatchObject({
+        pending: 2,
+        oldestPendingAgeMs: 6_000,
+      });
     });
 
     it("starts empty", async () => {
@@ -251,7 +289,12 @@ export function workflowStartQueueTestSuite(
       });
       const claimedId = claimed[0]!.id;
       expect((await q.list()).length).toBe(1);
-      expect(await q.complete({ id: claimedId, claimToken: claimed[0]!.claimToken! })).toBe(true);
+      expect(
+        await q.complete({
+          id: claimedId,
+          claimToken: claimed[0]!.claimToken!,
+        }),
+      ).toBe(true);
       expect((await q.list()).length).toBe(0);
     });
 
@@ -398,8 +441,15 @@ export function workflowStartQueueTestSuite(
         workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
         limit: 1,
       });
-      const whileClaimed = await q.enqueue({ workflowId: "a", workflowName: "wf" });
-      expect(whileClaimed).toEqual({ id: first.id, created: false, claimable: false });
+      const whileClaimed = await q.enqueue({
+        workflowId: "a",
+        workflowName: "wf",
+      });
+      expect(whileClaimed).toEqual({
+        id: first.id,
+        created: false,
+        claimable: false,
+      });
       expect((await q.list()).length).toBe(1);
 
       // Enqueued again while claimed: completing the claim puts the start
@@ -455,9 +505,13 @@ export function workflowStartQueueTestSuite(
         limit: 1,
       });
       expect(first?.workflowId).toBe("a");
-      expect(await q.release({ id: first!.id, claimToken: first!.claimToken!, delayMs: 500 })).toBe(
-        true,
-      );
+      expect(
+        await q.release({
+          id: first!.id,
+          claimToken: first!.claimToken!,
+          delayMs: 500,
+        }),
+      ).toBe(true);
       const listed = (await q.list()).find((r) => r.id === first!.id);
       expect(listed?.claimToken).toBeUndefined();
       expect(listed?.availableAt).toBe(clock.currentTimeMs() + 500);
@@ -494,12 +548,24 @@ export function workflowStartQueueTestSuite(
     it("claims round-robin across a workflow's namespaces: a deep backlog cannot starve another", async () => {
       const { q, clock } = await makeWithClock();
       for (let i = 0; i < 5; i++) {
-        await q.enqueue({ workflowId: `a-${i}`, workflowName: "wf", namespace: "tenant-a" });
+        await q.enqueue({
+          workflowId: `a-${i}`,
+          workflowName: "wf",
+          namespace: "tenant-a",
+        });
         clock.advance(1);
       }
-      await q.enqueue({ workflowId: "b-0", workflowName: "wf", namespace: "tenant-b" });
+      await q.enqueue({
+        workflowId: "b-0",
+        workflowName: "wf",
+        namespace: "tenant-b",
+      });
       clock.advance(1);
-      await q.enqueue({ workflowId: "b-1", workflowName: "wf", namespace: "tenant-b" });
+      await q.enqueue({
+        workflowId: "b-1",
+        workflowName: "wf",
+        namespace: "tenant-b",
+      });
       clock.advance(1);
       await q.enqueue({ workflowId: "none-0", workflowName: "wf" });
       const spec = [{ name: "wf", versions: ANY_VERSION }];
@@ -509,6 +575,71 @@ export function workflowStartQueueTestSuite(
       expect(first.map((r) => r.namespace)).toEqual(["tenant-a", "tenant-b", undefined]);
       const second = await q.claim({ workflowSpecs: spec, limit: 3 });
       expect(second.map((r) => r.workflowId)).toEqual(["a-1", "b-1", "a-2"]);
+    });
+
+    it("scopes claims, claim mutations and listings to explicit namespaces", async () => {
+      const q = await make();
+      await q.enqueue({
+        workflowId: "a",
+        workflowName: "wf",
+        namespace: "tenant-a",
+      });
+      await q.enqueue({
+        workflowId: "b",
+        workflowName: "wf",
+        namespace: "tenant-b",
+      });
+      await q.enqueue({ workflowId: "none", workflowName: "wf" });
+      const spec = [{ name: "wf", versions: ANY_VERSION }];
+
+      const [a] = await q.claim({
+        workflowSpecs: spec,
+        namespaces: ["tenant-a"],
+        limit: 10,
+      });
+      expect(a?.workflowId).toBe("a");
+      expect(await q.claim({ workflowSpecs: spec, namespaces: [], limit: 10 })).toEqual([]);
+      expect((await q.list({ namespaces: ["tenant-a"] })).map((r) => r.workflowId)).toEqual(["a"]);
+      expect((await q.list({ namespaces: ["tenant-b"] })).map((r) => r.workflowId)).toEqual(["b"]);
+
+      const ref = { id: a!.id, claimToken: a!.claimToken! };
+      expect(await q.heartbeat({ ...ref, namespaces: ["tenant-b"] })).toBe(false);
+      expect(await q.complete({ ...ref, namespaces: ["tenant-b"] })).toBe(false);
+      expect(await q.release({ ...ref, namespaces: ["tenant-b"] })).toBe(false);
+      expect(await q.heartbeat({ ...ref, namespaces: ["tenant-a"] })).toBe(true);
+      expect(await q.release({ ...ref, namespaces: ["tenant-a"] })).toBe(true);
+
+      expect(
+        (await q.claim({ workflowSpecs: spec, namespaces: ["*"], limit: 10 }))
+          .map((r) => r.workflowId)
+          .sort(),
+      ).toEqual(["a", "b", "none"]);
+    });
+
+    it("fences claim mutations to the worker that owns the claim", async () => {
+      const q = await make();
+      await q.enqueue({
+        workflowId: "a",
+        workflowName: "wf",
+        namespace: "tenant-a",
+      });
+      const [claimed] = await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
+        workerId: "worker-a",
+        namespaces: ["tenant-a"],
+        limit: 1,
+      });
+      const ref = {
+        id: claimed!.id,
+        claimToken: claimed!.claimToken!,
+        namespaces: ["tenant-a"],
+      };
+
+      expect(await q.heartbeat({ ...ref, claimedBy: "worker-b" })).toBe(false);
+      expect(await q.complete({ ...ref, claimedBy: "worker-b" })).toBe(false);
+      expect(await q.release({ ...ref, claimedBy: "worker-b" })).toBe(false);
+      expect(await q.heartbeat({ ...ref, claimedBy: "worker-a" })).toBe(true);
+      expect(await q.complete({ ...ref, claimedBy: "worker-a" })).toBe(true);
     });
 
     it("lanes are per workflow: another workflow's namespace does not share a lane", async () => {
@@ -531,10 +662,18 @@ export function workflowStartQueueTestSuite(
     it("claims continuations (runs already in flight) before newer triggers", async () => {
       const { q, clock } = await makeWithClock();
       for (let i = 0; i < 3; i++) {
-        await q.enqueue({ workflowId: `new-${i}`, workflowName: "wf", namespace: "t" });
+        await q.enqueue({
+          workflowId: `new-${i}`,
+          workflowName: "wf",
+          namespace: "t",
+        });
         clock.advance(1);
       }
-      await q.enqueue({ workflowId: "woken", workflowName: "wf", continuation: true });
+      await q.enqueue({
+        workflowId: "woken",
+        workflowName: "wf",
+        continuation: true,
+      });
       const [first] = await q.claim({
         workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
         limit: 1,
@@ -545,11 +684,19 @@ export function workflowStartQueueTestSuite(
 
     it("an enqueue during a claim makes the start a continuation once the claim completes", async () => {
       const { q, clock } = await makeWithClock();
-      await q.enqueue({ workflowId: "driven", workflowName: "wf", namespace: "t" });
+      await q.enqueue({
+        workflowId: "driven",
+        workflowName: "wf",
+        namespace: "t",
+      });
       const spec = [{ name: "wf", versions: ANY_VERSION }];
       const [held] = await q.claim({ workflowSpecs: spec, limit: 1 });
       clock.advance(1);
-      await q.enqueue({ workflowId: "fresh", workflowName: "wf", namespace: "u" });
+      await q.enqueue({
+        workflowId: "fresh",
+        workflowName: "wf",
+        namespace: "u",
+      });
       clock.advance(1);
       // A wake-up lands while the worker still drives the run.
       await q.enqueue({ workflowId: "driven", workflowName: "wf" });
@@ -564,12 +711,22 @@ export function workflowStartQueueTestSuite(
     it("a version-filtered claim skips starts it cannot run without starving them", async () => {
       const q = await make();
       for (let i = 0; i < 5; i++) {
-        await q.enqueue({ workflowId: `v1-${i}`, workflowName: "wf", version: "1" });
+        await q.enqueue({
+          workflowId: `v1-${i}`,
+          workflowName: "wf",
+          version: "1",
+        });
       }
       await q.enqueue({ workflowId: "v2", workflowName: "wf", version: "2" });
-      const v2 = await q.claim({ workflowSpecs: [{ name: "wf", versions: ["2"] }], limit: 1 });
+      const v2 = await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ["2"] }],
+        limit: 1,
+      });
       expect(v2.map((r) => r.workflowId)).toEqual(["v2"]);
-      const v1 = await q.claim({ workflowSpecs: [{ name: "wf", versions: ["1"] }], limit: 10 });
+      const v1 = await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ["1"] }],
+        limit: 10,
+      });
       expect(v1.length).toBe(5);
     });
 
@@ -597,12 +754,22 @@ export function workflowStartQueueTestSuite(
       const specs = [{ name: "wf", versions: ANY_VERSION }];
       await q.enqueue({ workflowId: "d", workflowName: "wf" });
       const [rec] = await q.claim({ workflowSpecs: specs, limit: 1 });
-      await q.release({ id: rec!.id, claimToken: rec!.claimToken!, delayMs: 3_600_000 });
+      await q.release({
+        id: rec!.id,
+        claimToken: rec!.claimToken!,
+        delayMs: 3_600_000,
+      });
       expect(await q.claim({ workflowSpecs: specs, limit: 1 })).toHaveLength(0);
 
       // A scheduled wake-up keeps the worker's delay: not claimable.
       expect(
-        (await q.enqueue({ workflowId: "d", workflowName: "wf", keepAvailableAt: true })).claimable,
+        (
+          await q.enqueue({
+            workflowId: "d",
+            workflowName: "wf",
+            keepAvailableAt: true,
+          })
+        ).claimable,
       ).toBe(false);
       expect(await q.claim({ workflowSpecs: specs, limit: 1 })).toHaveLength(0);
 
@@ -625,7 +792,11 @@ export function workflowStartQueueTestSuite(
       // then releases with a delay chosen from the state it read before.
       await q.enqueue({ workflowId: "h", workflowName: "wf" });
       expect(
-        await q.release({ id: rec!.id, claimToken: rec!.claimToken!, delayMs: 3_600_000 }),
+        await q.release({
+          id: rec!.id,
+          claimToken: rec!.claimToken!,
+          delayMs: 3_600_000,
+        }),
       ).toBe(true);
 
       const [again] = await q.claim({ workflowSpecs: specs, limit: 1 });
@@ -710,7 +881,11 @@ export function workflowStartQueueTestSuite(
       const SPECS = [{ name: "wf", versions: ANY_VERSION }];
 
       async function claimOne(q: WorkflowStartQueue, workerId = "w") {
-        const [rec] = await q.claim({ workflowSpecs: SPECS, workerId, limit: 1 });
+        const [rec] = await q.claim({
+          workflowSpecs: SPECS,
+          workerId,
+          limit: 1,
+        });
         return rec;
       }
 
@@ -739,7 +914,11 @@ export function workflowStartQueueTestSuite(
         await q.enqueue({ workflowId: "a", workflowName: "wf" });
         const first = await claimOne(q);
         expect(
-          await q.release({ id: first!.id, claimToken: first!.claimToken!, error: "bad input" }),
+          await q.release({
+            id: first!.id,
+            claimToken: first!.claimToken!,
+            error: "bad input",
+          }),
         ).toBe(true);
         const listed = (await q.list()).find((r) => r.id === first!.id);
         expect(listed?.claimCount).toBe(1);
@@ -754,7 +933,11 @@ export function workflowStartQueueTestSuite(
         await q.enqueue({ workflowId: "a", workflowName: "wf" });
         const first = await claimOne(q);
         const error = "x".repeat(MAX_START_ERROR_CHARS * 2);
-        await q.release({ id: first!.id, claimToken: first!.claimToken!, error });
+        await q.release({
+          id: first!.id,
+          claimToken: first!.claimToken!,
+          error,
+        });
         const listed = (await q.list()).find((r) => r.id === first!.id);
         expect(listed?.lastError).toHaveLength(MAX_START_ERROR_CHARS);
       });

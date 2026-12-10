@@ -32,6 +32,11 @@ import type {
   WorkflowStartRecord,
 } from "@promin/workflow/distributed";
 
+interface WorkerClaimScope {
+  readonly workerId: string;
+  readonly namespaces?: readonly string[];
+}
+
 /**
  * `POST /api/worker-protocol/claim-starts`. `onClaimed` hears every claimed
  * start (the wake-ups stop following up on it).
@@ -44,6 +49,7 @@ export function claimWorkflowStarts(
     start: WorkflowStartRecord,
     workerId: string | undefined,
   ) => boolean | Promise<boolean>,
+  namespaceScope?: (req: Request) => readonly string[] | undefined,
 ) {
   return async (req: Request): Promise<Response> => {
     const { workflowSpecs, workerId, limit, claimId } = await parseBody({
@@ -53,8 +59,10 @@ export function claimWorkflowStarts(
     if (workflowSpecs.length === 0) {
       return json(200, { starts: [], reclaimAfterMs: queue.reclaimAfterMs });
     }
+    const namespaces = namespaceScope?.(req);
     const claimed = await queue.claim({
       workflowSpecs,
+      ...(namespaces !== undefined && { namespaces }),
       ...(workerId !== undefined && { workerId }),
       ...(claimId !== undefined && { claimId }),
       limit: limit ?? 10,
@@ -106,27 +114,57 @@ export function claimWorkflowStarts(
 }
 
 /** `POST /api/worker-protocol/heartbeat-start/:id` — `{ ok: false }` once the claim is lost. */
-export function heartbeatWorkflowStart(queue: WorkflowStartQueue) {
+export function heartbeatWorkflowStart(
+  queue: WorkflowStartQueue,
+  workerScope?: (req: Request) => WorkerClaimScope | undefined,
+) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
-    return json(200, { ok: await queue.heartbeat(await readClaimRef({ req, params })) });
+    const scope = workerScope?.(req);
+    return json(200, {
+      ok: await queue.heartbeat({
+        ...(await readClaimRef({ req, params })),
+        ...(scope?.namespaces !== undefined && {
+          namespaces: scope.namespaces,
+        }),
+        ...(scope?.workerId !== undefined && { claimedBy: scope.workerId }),
+      }),
+    });
   };
 }
 
 /** `POST /api/worker-protocol/complete-start/:id` — `{ ok: false }` when the token is stale. */
-export function completeWorkflowStart(queue: WorkflowStartQueue) {
+export function completeWorkflowStart(
+  queue: WorkflowStartQueue,
+  workerScope?: (req: Request) => WorkerClaimScope | undefined,
+) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
-    return json(200, { ok: await queue.complete(await readClaimRef({ req, params })) });
+    const scope = workerScope?.(req);
+    return json(200, {
+      ok: await queue.complete({
+        ...(await readClaimRef({ req, params })),
+        ...(scope?.namespaces !== undefined && {
+          namespaces: scope.namespaces,
+        }),
+        ...(scope?.workerId !== undefined && { claimedBy: scope.workerId }),
+      }),
+    });
   };
 }
 
 /** `POST /api/worker-protocol/release-start/:id` — `{ ok: false }` when the token is stale. */
-export function releaseWorkflowStart(queue: WorkflowStartQueue) {
+export function releaseWorkflowStart(
+  queue: WorkflowStartQueue,
+  workerScope?: (req: Request) => WorkerClaimScope | undefined,
+) {
   return async (req: Request, params: Record<string, string>): Promise<Response> => {
     const { id } = parseParams({ params, schema: StartParamsSchema });
     const body = await parseBody({ req, schema: ReleaseStartRequestSchema });
+    const scope = workerScope?.(req);
     const ok = await queue.release({
       id,
       claimToken: body.claimToken,
+      ...(scope?.namespaces !== undefined && { namespaces: scope.namespaces }),
+      ...(scope?.workerId !== undefined && { claimedBy: scope.workerId }),
       ...(body.delayMs !== undefined && { delayMs: body.delayMs }),
       ...(body.error !== undefined && { error: body.error }),
     });
@@ -138,18 +176,38 @@ async function readClaimRef(args: {
   req: Request;
   params: Record<string, string>;
 }): Promise<WorkflowStartClaimRef> {
-  const { id } = parseParams({ params: args.params, schema: StartParamsSchema });
-  const { claimToken } = await parseBody({ req: args.req, schema: StartClaimRequestSchema });
+  const { id } = parseParams({
+    params: args.params,
+    schema: StartParamsSchema,
+  });
+  const { claimToken } = await parseBody({
+    req: args.req,
+    schema: StartClaimRequestSchema,
+  });
   return { id, claimToken };
 }
 
-const ListStartsQuerySchema = z.object({ limit: limitQuery({ fallback: 100 }) });
+const ListStartsQuerySchema = z.object({
+  limit: limitQuery({ fallback: 100 }),
+});
 
 /** `GET /api/worker-protocol/starts?limit=` — the oldest `limit` starts (default 100, max 500). */
-export function listWorkflowStarts(queue: WorkflowStartQueue) {
+export function listWorkflowStarts(
+  queue: WorkflowStartQueue,
+  namespaceScope?: (req: Request) => readonly string[] | undefined,
+) {
   return async (req: Request): Promise<Response> => {
     const { limit } = parseQuery({ req, schema: ListStartsQuerySchema });
-    const starts = await queue.list({ limit });
-    return json(200, { starts });
+    const namespaces = namespaceScope?.(req);
+    const starts = await queue.list({
+      limit,
+      ...(namespaces !== undefined && { namespaces }),
+    });
+    return json(200, { starts: starts.map(redactClaimSecrets) });
   };
+}
+
+function redactClaimSecrets(start: WorkflowStartRecord): WorkflowStartRecord {
+  const { claimToken: _claimToken, ...safe } = start;
+  return safe;
 }

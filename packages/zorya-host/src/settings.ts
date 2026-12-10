@@ -23,7 +23,8 @@ export interface ReferenceHostSettings {
   readonly poolMax: number;
   readonly statementTimeoutMs: number;
   readonly rateLimitPerMinute: number;
-  readonly namespaceQuotaPerDay: number;
+  readonly sourceQuotaPerDay: number;
+  readonly trustProxyHeaders: boolean;
   readonly workflowMigrations: string;
   readonly securityMigrations: string;
   readonly migrateOnly: boolean;
@@ -63,7 +64,9 @@ export function loadReferenceHostSettings(
       ...(issuer !== undefined && { issuer }),
       clientId: required(env, "ZORYA_OIDC_CLIENT_ID"),
       clientSecret: required(env, "ZORYA_OIDC_CLIENT_SECRET"),
-      ...(env.ZORYA_OIDC_GROUPS_CLAIM && { groupsClaim: env.ZORYA_OIDC_GROUPS_CLAIM }),
+      ...(env.ZORYA_OIDC_GROUPS_CLAIM && {
+        groupsClaim: env.ZORYA_OIDC_GROUPS_CLAIM,
+      }),
     },
     allowedDomains,
     adminEmails: list(env.ZORYA_ADMIN_EMAILS ?? ""),
@@ -74,7 +77,8 @@ export function loadReferenceHostSettings(
     poolMax: positiveInt(env, "PG_POOL_MAX", 20),
     statementTimeoutMs: positiveInt(env, "PG_STATEMENT_TIMEOUT_MS", 30_000),
     rateLimitPerMinute: positiveInt(env, "ZORYA_RATE_LIMIT_PER_MINUTE", 600),
-    namespaceQuotaPerDay: positiveInt(env, "ZORYA_NAMESPACE_QUOTA_PER_DAY", 100_000),
+    sourceQuotaPerDay: positiveInt(env, "ZORYA_SOURCE_QUOTA_PER_DAY", 100_000),
+    trustProxyHeaders: env.ZORYA_TRUST_PROXY_HEADERS === "1",
     workflowMigrations: optional(env, "ZORYA_WORKFLOW_MIGRATIONS", "/app/migrations/workflow"),
     securityMigrations: optional(env, "ZORYA_SECURITY_MIGRATIONS", "/app/migrations/security"),
     migrateOnly: env.ZORYA_MIGRATE_ONLY === "1",

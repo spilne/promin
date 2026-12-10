@@ -108,7 +108,9 @@ export function mountRpc(params: {
           ? params.authorizeWorkerChild({
               workflowId,
               parentWorkflowId,
-              ...(typeof record.namespace === "string" && { namespace: record.namespace }),
+              ...(typeof record.namespace === "string" && {
+                namespace: record.namespace,
+              }),
               ...(record.securityContext !== undefined && {
                 securityContext: record.securityContext as RunSecurityContext,
               }),
@@ -216,12 +218,9 @@ export function mountRpc(params: {
         startWorkerRun(params.startWorkerRun),
         async ({ req, scope }) => {
           const body = (await req.clone().json()) as Record<string, unknown>;
-          return (
-            typeof body.namespace !== "string" ||
-            !scope.namespaces ||
-            scope.namespaces.includes("*") ||
-            scope.namespaces.includes(body.namespace)
-          );
+          if (!scope.namespaces) return true;
+          if (scope.namespaces.includes("*")) return true;
+          return typeof body.namespace === "string" && scope.namespaces.includes(body.namespace);
         },
       ),
     });
@@ -246,7 +245,10 @@ export function mountRpc(params: {
           params.canWorkerClaim
             ? (start, workerId) => params.canWorkerClaim!(start.workflowId, workerId)
             : undefined,
+          (req) => params.workerScope?.(req)?.namespaces,
         ),
+        undefined,
+        true,
       ),
     });
     router.route({
@@ -258,7 +260,7 @@ export function mountRpc(params: {
         "starts",
         "heartbeat-start",
         () => undefined,
-        heartbeatWorkflowStart(workflowStarts),
+        heartbeatWorkflowStart(workflowStarts, (req) => params.workerScope?.(req)),
       ),
     });
     router.route({
@@ -270,7 +272,7 @@ export function mountRpc(params: {
         "starts",
         "complete-start",
         () => undefined,
-        completeWorkflowStart(workflowStarts),
+        completeWorkflowStart(workflowStarts, (req) => params.workerScope?.(req)),
       ),
     });
     router.route({
@@ -282,7 +284,7 @@ export function mountRpc(params: {
         "starts",
         "release-start",
         () => undefined,
-        releaseWorkflowStart(workflowStarts),
+        releaseWorkflowStart(workflowStarts, (req) => params.workerScope?.(req)),
       ),
     });
     router.route({
@@ -294,7 +296,7 @@ export function mountRpc(params: {
         "starts",
         "list-starts",
         () => undefined,
-        listWorkflowStarts(workflowStarts),
+        listWorkflowStarts(workflowStarts, (req) => params.workerScope?.(req)?.namespaces),
       ),
     });
   }
@@ -377,13 +379,15 @@ function scopedWorkerHandler(
   }) => string | undefined | Promise<string | undefined>,
   handler: (req: Request, routeParams: Record<string, string>) => Response | Promise<Response>,
   extra?: (params: { req: Request; scope: WorkerCredentialScope }) => boolean | Promise<boolean>,
+  identityRequired = false,
 ) {
   return async (req: Request, routeParams: Record<string, string>): Promise<Response> => {
     const scope = mount.workerScope?.(req);
     if (!scope) return handler(req, routeParams);
     const capabilityAllowed = !scope.capabilities || scope.capabilities.includes(surface);
     const claimedIdentity = await identity({ req, routeParams });
-    const identityAllowed = claimedIdentity === undefined || claimedIdentity === scope.workerId;
+    const identityAllowed =
+      claimedIdentity === scope.workerId || (!identityRequired && claimedIdentity === undefined);
     const extraAllowed = extra ? await extra({ req, scope }) : true;
     const allowed = capabilityAllowed && identityAllowed && extraAllowed;
     await audit(mount, scope, surface, method, undefined, allowed);

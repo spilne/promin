@@ -4,6 +4,12 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ .Values.sandboxRunner.namespace }}
+  labels:
+    promin.dev/sandbox-namespace: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 ---
 {{- end }}
 apiVersion: v1
@@ -11,6 +17,17 @@ kind: ServiceAccount
 metadata:
   name: {{ include "zorya.fullname" . }}-sandbox-runner
 automountServiceAccountToken: true
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-default-deny
+  namespace: {{ .Values.sandboxRunner.namespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -30,9 +47,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  - apiGroups: ["networking.k8s.io"]
-    resources: ["networkpolicies"]
-    verbs: ["create", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -56,11 +70,13 @@ spec:
   replicas: {{ .Values.sandboxRunner.replicas }}
   selector:
     matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
       app.kubernetes.io/name: {{ include "zorya.name" . }}
       app.kubernetes.io/component: sandbox-runner
   template:
     metadata:
       labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/name: {{ include "zorya.name" . }}
         app.kubernetes.io/component: sandbox-runner
     spec:
@@ -95,6 +111,7 @@ metadata:
   name: {{ include "zorya.fullname" . }}-sandbox-runner
 spec:
   selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/name: {{ include "zorya.name" . }}
     app.kubernetes.io/component: sandbox-runner
   ports: [{ name: http, port: 4200, targetPort: http }]

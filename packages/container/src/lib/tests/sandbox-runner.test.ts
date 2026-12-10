@@ -1,7 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { ContainerResult, ContainerRuntime } from "../container-runtime.ts";
 import { buildDockerRunArgs } from "../docker-runtime.ts";
-import { buildSandboxJob, buildSandboxNetworkPolicy } from "../k8s-runtime.ts";
+import {
+  buildSandboxJob,
+  buildSandboxNetworkPolicy,
+  sandboxLabels,
+  sandboxResourceNames,
+  withKubernetesRequestDeadline,
+} from "../k8s-runtime.ts";
 import {
   SandboxRunner,
   createSandboxRunnerFetchHandler,
@@ -31,9 +37,16 @@ class FakeRuntime implements ContainerRuntime {
     if (this.release === undefined)
       await new Promise<void>((resolve) => {
         this.release = resolve;
-        params.signal?.addEventListener("abort", () => resolve(), { once: true });
+        params.signal?.addEventListener("abort", () => resolve(), {
+          once: true,
+        });
       });
-    return { exitCode: params.signal?.aborted ? -1 : 0, stdout: "", stderr: "", durationMs: 1 };
+    return {
+      exitCode: params.signal?.aborted ? -1 : 0,
+      stdout: "",
+      stderr: "",
+      durationMs: 1,
+    };
   }
 }
 
@@ -92,7 +105,10 @@ describe("sandbox security manifests", () => {
   });
 
   it("network policy denies lateral movement and all egress except the session endpoint", () => {
-    const denied = buildSandboxNetworkPolicy({ name: "network", sessionId: "one" });
+    const denied = buildSandboxNetworkPolicy({
+      name: "network",
+      sessionId: "one",
+    });
     expect(denied.spec?.ingress).toEqual([]);
     expect(denied.spec?.egress).toEqual([]);
     const scoped = buildSandboxNetworkPolicy({
@@ -107,6 +123,47 @@ describe("sandbox security manifests", () => {
     expect(scoped.spec?.egress).toHaveLength(1);
     expect(scoped.spec?.egress?.[0]?.ports).toEqual([{ protocol: "TCP", port: 8443 }]);
   });
+
+  it("keeps long resource names unique and within Kubernetes limits", () => {
+    const session = "tenant/" + "a".repeat(200);
+    const one = sandboxResourceNames(session, "11111111-1111-1111-1111-111111111111");
+    const two = sandboxResourceNames(session, "22222222-2222-2222-2222-222222222222");
+    expect(one).not.toEqual(two);
+    expect(Object.values(one).every((name) => name.length <= 63)).toBe(true);
+    expect(sandboxLabels(session)["promin.dev/session"]!.length).toBeLessThanOrEqual(63);
+  });
+
+  it("aborts Kubernetes control-plane calls on cancellation and deadline", async () => {
+    const hangingCall = (seen: AbortSignal[]) =>
+      withKubernetesRequestDeadline(
+        async (options) => {
+          let signal: AbortSignal | undefined;
+          const context = {
+            setSignal(value: AbortSignal) {
+              signal = value;
+            },
+          };
+          await options.middleware![0]!.pre(context as never).toPromise();
+          seen.push(signal!);
+          if (signal!.aborted) throw signal!.reason;
+          await new Promise<void>((_resolve, reject) => {
+            signal!.addEventListener("abort", () => reject(signal!.reason), {
+              once: true,
+            });
+          });
+        },
+        seen.length === 0 ? AbortSignal.abort(new Error("cancelled")) : undefined,
+        5,
+      );
+
+    const cancelled: AbortSignal[] = [];
+    await expect(hangingCall(cancelled)).rejects.toThrow("cancelled");
+    expect(cancelled[0]?.aborted).toBe(true);
+
+    const timedOut: AbortSignal[] = [new AbortController().signal];
+    await expect(hangingCall(timedOut)).rejects.toThrow("timed out");
+    expect(timedOut[1]?.aborted).toBe(true);
+  });
 });
 
 describe("SandboxRunner", () => {
@@ -120,7 +177,7 @@ describe("SandboxRunner", () => {
     await expect(runner.run(request({ image: "latest" }))).rejects.toThrow("pinned");
   });
 
-  it("enforces per-namespace quota and one-time session IDs", async () => {
+  it("enforces per-namespace quota and rejects duplicate IDs inside the replay window", async () => {
     const runtime = new FakeRuntime();
     const runner = new SandboxRunner({ runtime, maxConcurrentPerNamespace: 1 });
     const first = runner.run(request());
@@ -128,7 +185,37 @@ describe("SandboxRunner", () => {
     await expect(runner.run(request({ sessionId: "session-2" }))).rejects.toThrow("quota");
     runtime.release?.();
     await first;
-    await expect(runner.run(request())).rejects.toThrow("replayed");
+    await expect(runner.run(request())).rejects.toThrow("replay window");
+  });
+
+  it("rejects malformed or excessive caller-supplied resource limits", async () => {
+    const runner = new SandboxRunner({ runtime: new FakeRuntime() });
+    await expect(runner.run(request({ memoryLimit: "unlimited" }))).rejects.toThrow("memory");
+    await expect(
+      runner.run(request({ sessionId: "large-memory", memoryLimit: "3Gi" })),
+    ).rejects.toThrow("memory");
+    await expect(
+      runner.run(request({ sessionId: "large-cpu", cpuLimit: "2500m" })),
+    ).rejects.toThrow("CPU");
+    await expect(
+      runner.run(request({ sessionId: "large-pids", pidsLimit: 10_000 })),
+    ).rejects.toThrow("process");
+  });
+
+  it("bounds the replay ledger without evicting live session IDs", async () => {
+    let now = 0;
+    const runtime = new FakeRuntime();
+    runtime.release = () => {};
+    const runner = new SandboxRunner({
+      runtime,
+      maxReplayEntries: 1,
+      replayTtlMs: 100,
+      now: () => now,
+    });
+    await runner.run(request());
+    await expect(runner.run(request({ sessionId: "session-2" }))).rejects.toThrow("ledger");
+    now = 101;
+    await expect(runner.run(request())).resolves.toMatchObject({ exitCode: 0 });
   });
 
   it("expires a sandbox, with credentials excluded from lifecycle audit", async () => {
@@ -137,7 +224,10 @@ describe("SandboxRunner", () => {
     const runner = new SandboxRunner({
       runtime,
       maxTtlMs: 100,
-      issueCredential: async () => ({ endpoint: "https://callback", token: "do-not-audit" }),
+      issueCredential: async () => ({
+        endpoint: "https://callback",
+        token: "do-not-audit",
+      }),
       audit: (event) => {
         events.push(event);
       },
@@ -151,6 +241,25 @@ describe("SandboxRunner", () => {
       ]),
     );
     expect(JSON.stringify(events)).not.toContain("do-not-audit");
+  });
+
+  it("never returns success when a runtime ignores cancellation", async () => {
+    const runtime: ContainerRuntime = {
+      isolation: "sandbox",
+      run: async ({ signal }) => {
+        await new Promise<void>((resolve) =>
+          signal?.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        return { exitCode: 0, stdout: "late", stderr: "", durationMs: 1 };
+      },
+    };
+    const runner = new SandboxRunner({ runtime, maxTtlMs: 100 });
+    await expect(runner.run(request({ sessionId: "ignored-abort", ttlMs: 5 }))).resolves.toEqual({
+      exitCode: -1,
+      stdout: "late",
+      stderr: "Sandbox TTL expired",
+      durationMs: 1,
+    });
   });
 
   it("HTTP boundary authenticates before requesting a sandbox", async () => {
