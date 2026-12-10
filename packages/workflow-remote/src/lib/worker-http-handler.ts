@@ -44,6 +44,8 @@ export function createWorkerApiHandler(config: {
    * those methods return a "worker_registry_not_configured" error.
    */
   workerRegistry?: WorkerRegistry;
+  /** Method-level authorization. Refused calls return 403 before dispatch. */
+  allow?: (params: { method: WorkerMethod; req: Request }) => boolean;
 }): (req: Request) => Promise<Response> {
   const { stepQueue, workerRegistry } = config;
 
@@ -137,6 +139,12 @@ export function createWorkerApiHandler(config: {
     const fn = dispatchers[envelope.method];
     if (!fn) {
       return jsonResponse({ ok: false, error: `Unknown method "${envelope.method}"` }, 404);
+    }
+    if (config.allow && !config.allow({ method: envelope.method, req })) {
+      return jsonResponse(
+        { ok: false, error: `Method "${envelope.method}" is not allowed for this caller` },
+        403,
+      );
     }
 
     try {

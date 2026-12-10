@@ -54,6 +54,15 @@ describe("createWorkerApiHandler", () => {
     expect((await reply(res)).ok).toBe(false);
   });
 
+  it("refuses a disallowed registry maintenance method before dispatch", async () => {
+    const denied = createWorkerApiHandler({
+      allow: ({ method }) => method !== "gcWorkers",
+    });
+    const res = await post(denied, "gcWorkers", { retainMs: 0 });
+    expect(res.status).toBe(403);
+    expect((await reply(res)).ok).toBe(false);
+  });
+
   it("claim returns available tasks", async () => {
     await queue.enqueue({ workflowId: "wf-1", stepName: "step-a", input: {} });
 

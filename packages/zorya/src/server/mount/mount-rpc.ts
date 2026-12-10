@@ -107,7 +107,11 @@ export function mountRpc(params: {
 
   // Every worker registers and heartbeats here, whatever it runs; the
   // Workers page reads the same registry.
-  const workerHandler = createWorkerApiHandler({ workerRegistry: params.workerRegistry });
+  const workerHandler = createWorkerApiHandler({
+    workerRegistry: params.workerRegistry,
+    // Fleet maintenance is an operator action, never a worker-key action.
+    allow: ({ method }) => method !== "detectDeadWorkers" && method !== "gcWorkers",
+  });
   router.route({
     method: "POST",
     path: "/rpc/worker",
