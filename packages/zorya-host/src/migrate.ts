@@ -5,6 +5,7 @@ import type { DrizzleDb } from "@spilne/perfect-postgres";
 import { migrate } from "@promin/postgres";
 import { migrateSecurityStore } from "@promin/zorya/security/postgres";
 import { PostgresRequestQuota } from "./quota.ts";
+import { PostgresSandboxCoordinator } from "./sandbox-coordinator.ts";
 
 const databaseUrl = process.env.DATABASE_URL?.trim();
 if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -40,6 +41,7 @@ try {
     perMinute: positiveInt("ZORYA_RATE_LIMIT_PER_MINUTE", 600),
     perSourceDay: positiveInt("ZORYA_SOURCE_QUOTA_PER_DAY", 100_000),
   }).ensureSchema();
+  await new PostgresSandboxCoordinator({ db }).ensureSchema();
 } finally {
   await client.end({ timeout: 5 });
 }

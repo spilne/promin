@@ -31,7 +31,8 @@
     "postgres": "^3.4.5"
   },
   "devDependencies": {
-    "@types/bun": "catalog:"
+    "@types/bun": "catalog:",
+    "testcontainers": "^11.13.0"
   },
   "nx": {
     "targets": {
