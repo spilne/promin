@@ -193,7 +193,7 @@ export function boundedStartError(error: string): string {
     : error;
 }
 
-/** Shape of a `claimId`: safe inside a claim token and a SQL LIKE pattern. */
+/** Shape of a `claimId`: safe inside a claim token (`<claimId>:<index>:<uuid>`). */
 export const CLAIM_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**

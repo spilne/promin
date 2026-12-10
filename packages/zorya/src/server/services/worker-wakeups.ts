@@ -20,8 +20,9 @@
 //     starts (plus `WAKE_MARGIN`), taken round-robin, not every matching
 //     worker — a fleet of idle workers would otherwise answer every trigger
 //     with a claim each. A start not claimed within `followUpMs` (the woken
-//     workers were busy, a message was lost) wakes every matching worker
-//     once more; after that the workers' polls cover it
+//     workers were busy, a message was lost) wakes as many more, plus
+//     `FOLLOW_UP_MARGIN`, continuing the rotation, so other workers get
+//     it; after that the workers' polls cover it
 //   - coalesced: the first notice after a quiet spell is sent at once;
 //     notices within `coalesceMs` of a send merge into one trailing send
 //   - bounded: at most `MAX_PENDING_STARTS` notices wait between sends and
@@ -72,8 +73,8 @@ export interface WorkerWakeupsConfig {
    */
   readonly coalesceMs?: number;
   /**
-   * A start not claimed this long after its wake-up wakes every matching
-   * worker (ms). Default: `DEFAULT_WAKEUP_FOLLOW_UP_MS`.
+   * A start not claimed this long after its wake-up wakes more matching
+   * workers, once (ms). Default: `DEFAULT_WAKEUP_FOLLOW_UP_MS`.
    */
   readonly followUpMs?: number;
   /** How long one read of the advertisements is reused (ms). Default 1000. */
@@ -89,6 +90,8 @@ export const DEFAULT_WAKEUP_FOLLOW_UP_MS = 250;
 
 /** Extra workers woken per send beyond its number of starts. */
 const WAKE_MARGIN = 1;
+/** Workers a follow-up wakes beyond one per unclaimed start. */
+const FOLLOW_UP_MARGIN = 3;
 /** Notices held between sends; past it, the next send wakes every connected worker. */
 const MAX_PENDING_STARTS = 1_024;
 /** Starts awaiting their claim; past it, a send wakes every matching worker untracked. */
@@ -303,24 +306,42 @@ export class WorkerWakeups {
     this.followUpTimer = { handle, dueAt };
   }
 
-  /** Starts still unclaimed past their follow-up: wake every matching worker, once. */
+  /**
+   * Starts still unclaimed past their follow-up, once: per (name, version),
+   * as many more matching workers as there are such starts plus
+   * `FOLLOW_UP_MARGIN`, continuing the rotation — not every matching
+   * worker, which on a large fleet is a claim from each per start.
+   */
   private async followUp(): Promise<void> {
     const now = this.clock.currentTimeMs();
-    const due: QueuedStartNotice[] = [];
+    const due = new Map<string, { notice: QueuedStartNotice; count: number }>();
     for (const [workflowId, start] of this.tracked) {
       if (start.dueAt > now) break;
       this.tracked.delete(workflowId);
-      due.push(start.notice);
+      const key = `${start.notice.workflowName}@${start.notice.version ?? ""}`;
+      const group = due.get(key);
+      if (group) group.count++;
+      else due.set(key, { notice: start.notice, count: 1 });
     }
     try {
-      if (due.length > 0) {
+      if (due.size > 0) {
         const connected = this.sockets.claimingWorkers();
         const byWorker = await this.coverageByWorker();
         if (this.stopped) return;
-        for (const workerId of connected) {
-          const coverage = byWorker.get(workerId);
-          if (due.some((notice) => covers({ coverage, notice }))) this.wake(workerId);
+        const targets = new Set<string>();
+        for (const { notice, count } of due.values()) {
+          const matching = connected.filter((workerId) =>
+            covers({ coverage: byWorker.get(workerId), notice }),
+          );
+          if (matching.length === 0) continue;
+          for (const workerId of this.rotate({
+            workers: matching,
+            count: count + FOLLOW_UP_MARGIN,
+          })) {
+            targets.add(workerId);
+          }
         }
+        for (const workerId of targets) this.wake(workerId);
       }
     } catch (error) {
       this.report(error);

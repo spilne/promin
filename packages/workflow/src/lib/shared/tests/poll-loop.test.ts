@@ -227,6 +227,45 @@ describe("PollLoop", () => {
     expect(clock.pendingCount()).toBe(0);
   });
 
+  it("jitter spreads backoff waits too, never past maxBackoffMs", async () => {
+    const clock = FakeWallClock.create(0);
+    let ticks = 0;
+    const loop = new PollLoop({
+      name: "failing",
+      intervalMs: 1_000,
+      maxBackoffMs: 4_000,
+      jitter: 0.5,
+      // Always the top of the spread.
+      random: () => 0.999_999,
+      clock,
+      onError: () => {},
+      tick: async () => {
+        ticks++;
+        throw new Error("down");
+      },
+    });
+
+    void loop.start();
+    // 1st failure: 1000 × 1.5 → 1500.
+    await waitFor(() => ticks === 1 && clock.pendingCount() === 1);
+    clock.advance(1_499);
+    expect(ticks).toBe(1);
+    clock.advance(1);
+    // 2nd: 2000 × 1.5 → 3000.
+    await waitFor(() => ticks === 2 && clock.pendingCount() === 1);
+    clock.advance(2_999);
+    expect(ticks).toBe(2);
+    clock.advance(1);
+    // 3rd: 4000 × 1.5 capped at 4000.
+    await waitFor(() => ticks === 3 && clock.pendingCount() === 1);
+    clock.advance(3_999);
+    expect(ticks).toBe(3);
+    clock.advance(1);
+    await waitFor(() => ticks === 4);
+
+    await loop.stop();
+  });
+
   it("jitter draws each idle wait from intervalMs × [1 - jitter, 1 + jitter]", async () => {
     const clock = FakeWallClock.create(0);
     const draws = [0, 0.5, 0.999];

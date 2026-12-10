@@ -585,6 +585,23 @@ export function workflowStartQueueTestSuite(
       await expect(q.claim({ ...params, claimId: "bad id%" })).rejects.toThrow(/claimId/);
     });
 
+    it("an `_` in a claimId matches only itself, not as a wildcard", async () => {
+      const q = await make();
+      for (const id of ["a", "b"]) {
+        await q.enqueue({ workflowId: id, workflowName: "wf" });
+      }
+      const params = {
+        workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
+        workerId: "w1",
+        limit: 1,
+      };
+      const [first] = await q.claim({ ...params, claimId: "claimXa" });
+      // `claim_a` would match `claimXa:…` were `_` a wildcard.
+      const [second] = await q.claim({ ...params, claimId: "claim_a" });
+      expect(second?.workflowId).toBeDefined();
+      expect(second?.workflowId).not.toBe(first?.workflowId);
+    });
+
     it("list returns both pending and inflight records", async () => {
       const q = await make();
       await q.enqueue({ workflowId: "a", workflowName: "wf" });

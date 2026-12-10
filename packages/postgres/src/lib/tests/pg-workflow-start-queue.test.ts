@@ -6,6 +6,7 @@
 
 import { beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
+import { FakeWallClock } from "@promin/workflow";
 import {
   workflowStartQueueTestSuite,
   type WorkflowStartQueueSuiteFactoryParams,
@@ -260,6 +261,48 @@ postgresDescribe("PgWorkflowStartQueue conformance", (pg) => {
       expect(second?.id).toBe(first!.id);
       expect(second?.claimedBy).toBe("worker-b");
       expect(await q.complete(ref)).toBe(false);
+    });
+
+    it("an instance sweeps stale claims at most once per staleSweepIntervalMs", async () => {
+      const clock = FakeWallClock.create(0);
+      const q = new PgWorkflowStartQueue({
+        db: pg.db,
+        reclaimAfterMs: 200,
+        staleSweepIntervalMs: 10_000,
+        clock,
+      });
+      const specs = [{ name: "wf", versions: [] as string[] }];
+      await q.enqueue({ workflowId: "swept-1", workflowName: "wf" });
+      const [first] = await q.claim({ workflowSpecs: specs, workerId: "worker-a", limit: 1 });
+      await sleep(300);
+      // Stale by the database clock, so lost to its claimant...
+      expect(await q.heartbeat({ id: first!.id, claimToken: first!.claimToken! })).toBe(false);
+      // ...but this instance swept a moment ago (by its clock): not yet pending.
+      expect(await q.claim({ workflowSpecs: specs, workerId: "worker-b", limit: 1 })).toEqual([]);
+      clock.advance(10_000);
+      const [second] = await q.claim({ workflowSpecs: specs, workerId: "worker-b", limit: 1 });
+      expect(second?.id).toBe(first!.id);
+    });
+
+    it("a retried claim call finds its starts by claim id", async () => {
+      const q = new PgWorkflowStartQueue({ db: pg.db });
+      const specs = [{ name: "wf", versions: [] as string[] }];
+      for (const id of ["r-1", "r-2", "r-3"]) {
+        await q.enqueue({ workflowId: id, workflowName: "wf" });
+      }
+      const first = await q.claim({ workflowSpecs: specs, limit: 2, claimId: "call-1" });
+      const rows = (await pg.db.execute(
+        sql`SELECT claim_id FROM wf_workflow_starts WHERE status = 'claimed'`,
+      )) as unknown as Array<{ claim_id: string | null }>;
+      expect([...rows].map((r) => r.claim_id)).toEqual(["call-1", "call-1"]);
+      const again = await q.claim({ workflowSpecs: specs, limit: 2, claimId: "call-1" });
+      expect(again.map((r) => r.id).sort()).toEqual(first.map((r) => r.id).sort());
+      // A claim that ends clears its claim id.
+      await q.release({ id: first[0]!.id, claimToken: first[0]!.claimToken! });
+      const [released] = (await pg.db.execute(
+        sql`SELECT claim_id FROM wf_workflow_starts WHERE id = ${first[0]!.id}`,
+      )) as unknown as Array<{ claim_id: string | null }>;
+      expect(released?.claim_id).toBeNull();
     });
 
     it("a heartbeat keeps a claim past the window; release with a delay hides it until due", async () => {

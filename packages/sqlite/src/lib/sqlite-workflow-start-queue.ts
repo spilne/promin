@@ -227,12 +227,14 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       // A retried call: the starts an earlier call with this id claimed.
       if (params.claimId !== undefined) {
         claimTokenFor({ claimId: params.claimId, index: 0 }); // validates the id
+        // An exact prefix compare: `_` in a claim id is a LIKE wildcard.
+        const prefix = `${params.claimId}:`;
         const already = this.db
           .query<Row>(
-            `SELECT * FROM ${t} WHERE status = 'claimed' AND claim_token LIKE ?
+            `SELECT * FROM ${t} WHERE status = 'claimed' AND substr(claim_token, 1, ?) = ?
              ORDER BY enqueued_at ASC, id ASC`,
           )
-          .all(`${params.claimId}:%`);
+          .all(prefix.length, prefix);
         if (already.length > 0) {
           this.db.run("COMMIT");
           return already.map(rowToRecord);

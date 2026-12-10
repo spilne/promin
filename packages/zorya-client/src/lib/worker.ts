@@ -217,6 +217,14 @@ export const DEFAULT_POLL_INTERVAL_MS = 5_000;
 export const DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS = 1_000;
 /** Default spread of the idle poll wait (fraction of the interval). */
 export const DEFAULT_POLL_JITTER = 0.2;
+
+/**
+ * Ceiling of the presence and claim loops' error backoff (ms): failures
+ * back off past the idle poll rate, jittered, so a fleet doesn't hammer a
+ * struggling server in step. A control socket that reconnects claims and
+ * re-advertises at once, whatever the backoff.
+ */
+const MAX_ERROR_BACKOFF_MS = 30_000;
 /** Default run-lock lease of a worker-driven run (ms). */
 export const DEFAULT_WORKER_LOCK_DURATION_MS = 30_000;
 /** Default run-lock heartbeat of a worker-driven run (ms). */
@@ -405,7 +413,7 @@ export class ZoryaWorker {
       // Spread a fleet's ticks so a restart's workers don't beat in step.
       jitter: DEFAULT_POLL_JITTER,
       clock: this.clock,
-      maxBackoffMs: 5_000,
+      maxBackoffMs: MAX_ERROR_BACKOFF_MS,
       tick: () => this.refreshPresence(),
       onError: (error, info) => {
         if (info.consecutiveFailures === 1 || !isNetworkError(error)) {
@@ -432,7 +440,7 @@ export class ZoryaWorker {
         intervalMs: this.pollFallbackMs,
         jitter: poll.jitter ?? DEFAULT_POLL_JITTER,
         clock: this.clock,
-        maxBackoffMs: 5_000,
+        maxBackoffMs: MAX_ERROR_BACKOFF_MS,
         tick: () => this.claimTick(),
         onError: (error, info) => {
           // The server is down: re-advertise as soon as it is back, since

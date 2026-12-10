@@ -176,6 +176,43 @@ recipe versions, and remote-deployment expiry runs on the database clock. For re
 Namespaces section) pass `namespaces: new PostgresNamespaceRegistry({ db })`;
 every instance then sees the same namespaces and archive states.
 
+#### Connection pool
+
+`createPostgresDb(url)` opens a postgres.js pool with the driver's defaults:
+10 connections per process, an unbounded in-process queue of statements
+waiting for one, and no statement timeout. For production, build the pool
+yourself so both are explicit:
+
+```ts
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
+import type { DrizzleDb } from "@spilne/perfect-postgres";
+
+const sql = postgres(process.env.DATABASE_URL!, {
+  max: 20,
+  connection: { statement_timeout: 30_000 },
+});
+const db = drizzle(sql) as unknown as DrizzleDb;
+```
+
+What the pool carries per Zorya instance, besides the API's own reads:
+
+- each connected worker, idle: one presence request every 10 s (two
+  primary-key updates) and one claim transaction per fallback poll (5 s
+  ±20% with the control socket open, 1 s while it is down);
+- each run a worker drives: its storage calls over `/rpc/storage`, a claim
+  heartbeat and a run-lock heartbeat every 10 s;
+- the leader's maintenance sweep, the sleep and signal scanners and the
+  scheduler, a few statements each per second.
+
+Start at 10–20 connections per instance and raise `max` when the
+`/metrics` request latency grows while Postgres itself is idle (the
+queue, not the database, is the bottleneck); keep instances × `max` under
+the server's `max_connections`, or put PgBouncer in transaction mode in
+between. The statement timeout bounds a stuck statement instead of
+letting it hold a connection, and a lock, forever. `e2e/host.ts` reads
+both from `PG_POOL_MAX` and `PG_STATEMENT_TIMEOUT_MS`.
+
 ### Leases and clustering
 
 With `cluster` set, the instances elect one leader per background loop
@@ -236,7 +273,10 @@ That catches a store you forgot to share. It cannot see inside your
   5 s ±20%), so in a cluster start latency is a few milliseconds for
   workers on the enqueuing instance and up to one poll interval for the
   others. To tighten it, lower `pollWorkflowStarts.intervalMs` on the
-  workers (each poll is one claim query), or route triggers and workers to
+  workers (each poll is one short claim transaction: a lookup of the
+  call's claim id, then a `SKIP LOCKED` select of claimable starts; stale
+  claims are swept at most every few seconds per instance, not per poll),
+  or route triggers and workers to
   the same instance. There is no shared notification bus between
   instances yet (a Postgres `LISTEN/NOTIFY` or Redis pub/sub fan-out would
   close this gap). The follow-up wake-up of an unclaimed start only knows

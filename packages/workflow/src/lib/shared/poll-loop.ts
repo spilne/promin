@@ -57,10 +57,12 @@ export interface PollLoopConfig {
   /** Time source for every wait. Default: `SystemWallClock`. */
   readonly clock?: WallClock;
   /**
-   * Spread of the idle wait, as a fraction of `intervalMs`: each idle wait
-   * is drawn uniformly from `intervalMs × [1 - jitter, 1 + jitter]`, so many
-   * loops started together don't poll in lockstep. Backoff waits after a
-   * failure are not jittered. Default 0; clamped to [0, 1].
+   * Spread of every wait, as a fraction of it: an idle wait is drawn
+   * uniformly from `intervalMs × [1 - jitter, 1 + jitter]`, and a backoff
+   * wait after a failure from `backoff × [1 - jitter, 1 + jitter]` (never
+   * past `maxBackoffMs`), so many loops started together — or failing
+   * together against a server that went down — don't poll in lockstep.
+   * Default 0; clamped to [0, 1].
    */
   readonly jitter?: number;
   /** Random source in [0, 1) for the jitter. Default: `Math.random`. */
@@ -157,7 +159,7 @@ export class PollLoop {
         if (result === "again") continue;
       } catch (error) {
         consecutiveFailures += 1;
-        delayMs = Math.min(this.maxBackoffMs, this.intervalMs * 2 ** (consecutiveFailures - 1));
+        delayMs = this.backoffDelayMs(consecutiveFailures);
         try {
           this.onError(error, { name: this.name, consecutiveFailures, nextDelayMs: delayMs });
         } catch {
@@ -171,9 +173,19 @@ export class PollLoop {
 
   /** The wait after an iteration that did not fail, jittered. */
   private idleDelayMs(): number {
-    if (this.jitter === 0) return this.intervalMs;
-    const spread = this.intervalMs * this.jitter;
-    return Math.max(0, Math.round(this.intervalMs - spread + 2 * spread * this.random()));
+    return this.jittered(this.intervalMs);
+  }
+
+  /** The wait after the n-th failure in a row: doubling, capped, jittered under the cap. */
+  private backoffDelayMs(consecutiveFailures: number): number {
+    const backoff = Math.min(this.maxBackoffMs, this.intervalMs * 2 ** (consecutiveFailures - 1));
+    return Math.min(this.maxBackoffMs, this.jittered(backoff));
+  }
+
+  private jittered(ms: number): number {
+    if (this.jitter === 0) return ms;
+    const spread = ms * this.jitter;
+    return Math.max(0, Math.round(ms - spread + 2 * spread * this.random()));
   }
 
   private sleep(ms: number): Promise<void> {

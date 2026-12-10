@@ -28,6 +28,7 @@
 // ---------------------------------------------------------------------------
 
 import { and, asc, eq, or, sql, type SQL } from "drizzle-orm";
+import { SystemWallClock, type WallClock } from "@promin/workflow";
 import {
   DEAD_WORKER_START_ERROR,
   DEFAULT_START_MAX_CLAIMS,
@@ -63,9 +64,22 @@ export interface PgWorkflowStartQueueConfig {
   reclaimAfterMs?: number;
   /** Claims a start may get without completing before it is parked. Default `DEFAULT_START_MAX_CLAIMS`. */
   maxClaims?: number;
+  /**
+   * Least time between two stale-claim sweeps from this instance: a claim
+   * call, `list` and `metrics` sweep only when the last sweep is older,
+   * so an idle fleet's polls don't each run one. Whether a claim is stale
+   * is still decided on the database clock. Default: a quarter of
+   * `reclaimAfterMs`, at most 5 s.
+   */
+  staleSweepIntervalMs?: number;
+  /** Time source for the sweep cadence. Default: `SystemWallClock`. */
+  clock?: WallClock;
 }
 
 type StartRow = typeof workflowStarts.$inferSelect;
+
+/** Ceiling of the default `staleSweepIntervalMs`. */
+const MAX_STALE_SWEEP_INTERVAL_MS = 5_000;
 
 export class PgWorkflowStartQueue implements WorkflowStartQueue {
   /** Drizzle schema export — include in your migration pipeline. */
@@ -74,11 +88,18 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
   private readonly db: DrizzleDb;
   readonly reclaimAfterMs: number;
   readonly maxClaims: number;
+  private readonly staleSweepIntervalMs: number;
+  private readonly clock: WallClock;
+  /** When this instance last swept stale claims (its clock). */
+  private lastStaleSweep = Number.NEGATIVE_INFINITY;
 
   constructor(config: PgWorkflowStartQueueConfig) {
     this.db = config.db;
     this.reclaimAfterMs = config.reclaimAfterMs ?? DEFAULT_START_RECLAIM_AFTER_MS;
     this.maxClaims = config.maxClaims ?? DEFAULT_START_MAX_CLAIMS;
+    this.staleSweepIntervalMs =
+      config.staleSweepIntervalMs ?? Math.min(this.reclaimAfterMs / 4, MAX_STALE_SWEEP_INTERVAL_MS);
+    this.clock = config.clock ?? SystemWallClock;
   }
 
   /**
@@ -158,7 +179,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     if (claimId !== undefined) claimTokenFor({ claimId, index: 0 }); // validates the id
 
     return this.db.transaction(async (tx) => {
-      // 1. Sweep stale claims back to pending.
+      // 1. Sweep stale claims back to pending (at most once per interval
+      //    from this instance).
       await this.sweepStale(tx as unknown as DrizzleDb);
 
       // 2. A retried call: the starts an earlier call with this id claimed.
@@ -166,12 +188,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         const already = (await tx
           .select()
           .from(workflowStarts)
-          .where(
-            and(
-              eq(workflowStarts.status, "claimed"),
-              sql`${workflowStarts.claimToken} LIKE ${`${claimId}:%`}`,
-            ),
-          )
+          .where(and(eq(workflowStarts.status, "claimed"), eq(workflowStarts.claimId, claimId)))
           .orderBy(asc(workflowStarts.enqueuedAt), asc(workflowStarts.id))) as StartRow[];
         if (already.length > 0) return already.map(rowToRecord);
       }
@@ -208,6 +225,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
                claimed_at = NOW(),
                claimed_by = ${params.workerId ?? null},
                claim_token = v.token,
+               claim_id = ${claimId ?? null},
                heartbeat_at = NOW(),
                claim_count = s.claim_count + 1
           FROM unnest(${sql.raw(textArrayLiteral(ids))}, ${sql.raw(textArrayLiteral(tokens))})
@@ -252,7 +270,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       flipped AS (
         UPDATE wf_workflow_starts AS s
            SET status = 'pending', requeued = false, available_at = NULL, claimed_at = NULL,
-               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL,
+               claimed_by = NULL, claim_token = NULL, claim_id = NULL, heartbeat_at = NULL,
                claim_count = 0, last_error = NULL
           FROM cur WHERE s.id = cur.id AND cur.requeued
         RETURNING s.id
@@ -432,8 +450,15 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     return sql`NOW() - ${intervalMs(this.reclaimAfterMs)}`;
   }
 
-  /** Move claims whose last heartbeat is past the reclaim window back to pending. */
+  /**
+   * Move claims whose last heartbeat is past the reclaim window back to
+   * pending, unless this instance swept less than `staleSweepIntervalMs`
+   * ago. A stale claim is lost either way: `heartbeat` refuses it.
+   */
   private async sweepStale(db: Pick<DrizzleDb, "update">): Promise<void> {
+    const now = this.clock.currentTimeMs();
+    if (now - this.lastStaleSweep < this.staleSweepIntervalMs) return;
+    this.lastStaleSweep = now;
     // A claim gone stale (no heartbeat) counts as a failed one: its worker
     // most likely died.
     await this.fail({
@@ -453,6 +478,7 @@ function pendingAgain(availableAt: SQL | null) {
     claimedAt: null,
     claimedBy: null,
     claimToken: null,
+    claimId: null,
     heartbeatAt: null,
   } as const;
 }
@@ -513,6 +539,7 @@ interface RawStartRow {
   claimed_at: Date | string | null;
   claimed_by: string | null;
   claim_token: string | null;
+  claim_id: string | null;
   heartbeat_at: Date | string | null;
   requeued: boolean;
   claim_count: number;
@@ -533,6 +560,7 @@ function rawToRecord(r: RawStartRow): WorkflowStartRecord {
     claimedAt: time(r.claimed_at),
     claimedBy: r.claimed_by,
     claimToken: r.claim_token,
+    claimId: r.claim_id,
     heartbeatAt: time(r.heartbeat_at),
     requeued: r.requeued,
     claimCount: Number(r.claim_count),

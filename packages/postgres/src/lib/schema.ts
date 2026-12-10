@@ -705,6 +705,9 @@ export const workflowStarts = pgTable(
     // act when they carry it, so a claimant whose claim went stale can't
     // touch the start another worker now owns.
     claimToken: text("claim_token"),
+    // The claim call's id, when it sent one: a retried call finds the
+    // starts the earlier one took by it.
+    claimId: text("claim_id"),
     // Last proof of life from the claimant (set on claim, refreshed by
     // `heartbeat`). A claim whose heartbeat is older than `reclaimAfterMs`
     // goes back to pending.
@@ -741,6 +744,10 @@ export const workflowStarts = pgTable(
     // reclaim window.
     index("wf_workflow_starts_heartbeat_idx")
       .on(t.heartbeatAt)
+      .where(sql`${t.status} = 'claimed'`),
+    // A retried claim call: the starts claimed under its claim id.
+    index("wf_workflow_starts_claim_id_idx")
+      .on(t.claimId)
       .where(sql`${t.status} = 'claimed'`),
     // Parked starts, for the maintenance sweep that fails their runs.
     index("wf_workflow_starts_parked_idx")

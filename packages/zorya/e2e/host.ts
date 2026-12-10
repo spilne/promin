@@ -32,7 +32,14 @@ if (!url) throw new Error("DATABASE_URL is required");
 const port = env("PORT", 4310);
 const instanceId = process.env.INSTANCE_ID ?? `host-${process.pid}`;
 
-const sql = postgres(url, { max: 10, onnotice: () => {} });
+// An explicit pool and statement timeout (see DEPLOYMENT.md, "Connection
+// pool"): postgres.js otherwise queues without bound behind 10 connections
+// and lets a statement run forever.
+const sql = postgres(url, {
+  max: env("PG_POOL_MAX", 10),
+  connection: { statement_timeout: env("PG_STATEMENT_TIMEOUT_MS", 30_000) },
+  onnotice: () => {},
+});
 const db = drizzle(sql) as unknown as DrizzleDb;
 
 const storage = await PostgresWorkflowStorage.create({ db, instanceId });

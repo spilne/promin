@@ -243,14 +243,16 @@ describe("WorkerWakeups — how many", () => {
     wakeups.stop();
   });
 
-  it("an unclaimed start wakes every matching worker after followUpMs, once", async () => {
+  it("an unclaimed start wakes a few more matching workers after followUpMs, once", async () => {
     const { sockets, connect, wakeups, clock } = setup({ followUpMs: 250 });
-    for (const id of ["a", "b", "c", "d"]) await connect(id, [ad("x")]);
+    const fleet = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for (const id of fleet) await connect(id, [ad("x")]);
     await connect("other", [ad("y")]);
 
     wakeups.notify(start("x"));
     await wakeups.idle();
-    expect(Object.keys(sockets.counts())).toHaveLength(2);
+    const first = Object.keys(sockets.counts());
+    expect(first).toHaveLength(2);
     sockets.reset();
 
     clock.advance(249);
@@ -259,7 +261,13 @@ describe("WorkerWakeups — how many", () => {
     clock.advance(1);
     for (let i = 0; i < 10; i++) await Promise.resolve();
     await wakeups.idle();
-    expect(sockets.counts()).toEqual({ a: 1, b: 1, c: 1, d: 1 });
+    // One per start plus the follow-up margin (3), the rotation continued:
+    // not the first two again, never the worker of another workflow, and
+    // not the whole fleet.
+    const followed = Object.keys(sockets.counts());
+    expect(followed).toHaveLength(4);
+    expect(followed.some((id) => first.includes(id))).toBe(false);
+    expect(followed).not.toContain("other");
 
     // Followed up once: nothing more, no timer left.
     sockets.reset();

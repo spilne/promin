@@ -120,6 +120,13 @@
       "when": 1797120000000,
       "tag": "0016_advertisement_withdrawn",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797206400000,
+      "tag": "0017_start_claim_id",
+      "breakpoints": true
     }
   ]
 }
