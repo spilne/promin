@@ -526,6 +526,7 @@ describe("clustered configuration", () => {
       requeued: 0,
       expiredWorkers: 0,
       childWakes: 0,
+      unstartable: 0,
       skipped: "not_leader",
     });
     expect((await a.maintain()).skipped).toBeUndefined();

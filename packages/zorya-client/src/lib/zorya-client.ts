@@ -31,7 +31,7 @@ import {
   type WorkflowRunner,
   type WorkflowStorage,
 } from "@promin/workflow";
-import type { WorkerRegistry } from "@promin/workflow/distributed";
+import { boundedStartError, type WorkerRegistry } from "@promin/workflow/distributed";
 import {
   RemoteWorkerRegistry,
   RemoteWorkflowStorage,
@@ -360,13 +360,15 @@ export class ZoryaClient {
 
   /**
    * Give a claimed workflow-start back without completing it: claimable
-   * again once `delayMs` has passed. Returns false when the claim token is
-   * stale.
+   * again once `delayMs` has passed. With `error` the claim counts as a
+   * failed attempt: the start backs off, and is parked after too many.
+   * Returns false when the claim token is stale.
    */
   async releaseWorkflowStart(params: {
     id: string;
     claimToken: string;
     delayMs?: number;
+    error?: string;
   }): Promise<boolean> {
     return this.postStartClaim({ action: "release-start", ...params });
   }
@@ -376,6 +378,7 @@ export class ZoryaClient {
     id: string;
     claimToken: string;
     delayMs?: number;
+    error?: string;
   }): Promise<boolean> {
     const req = new Request(
       `${this.url}/api/worker-protocol/${params.action}/${encodeURIComponent(params.id)}`,
@@ -385,6 +388,7 @@ export class ZoryaClient {
         body: JSON.stringify({
           claimToken: params.claimToken,
           ...(params.delayMs !== undefined && { delayMs: params.delayMs }),
+          ...(params.error !== undefined && { error: boundedStartError(params.error) }),
         }),
       },
     );

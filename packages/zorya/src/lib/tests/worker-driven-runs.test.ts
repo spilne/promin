@@ -19,7 +19,10 @@ import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
 import { ZoryaClient, ZoryaWorker, type ZoryaWorkerErrorEvent } from "@promin/zorya-client";
 import { ZoryaServer } from "../../server/server.ts";
 import type { Logger } from "../../server/server-config.ts";
-import { QueuedWorkflows } from "../../server/services/workflows/index.ts";
+import {
+  QueuedWorkflows,
+  RUN_UNSTARTABLE_ERROR_TAG,
+} from "../../server/services/workflows/index.ts";
 import { InMemoryWorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
 import { InMemoryWorkflowStartQueue } from "@promin/workflow/distributed";
 
@@ -390,6 +393,49 @@ describe("worker-driven runs", () => {
     // Dead detection (3 s + a sweep) plus the dead worker's run lock (6 s
     // lease here): far inside the 10 min reclaim window.
     expect(dep.clock.currentTimeMs() - crashedAt).toBeLessThan(30_000);
+  });
+
+  it("a start that fails on every claim backs off, is parked, and its run fails as unstartable", async () => {
+    const dep = deploy();
+    const greet = workflow<string>({ name: "greet", version: "2" })
+      .step("say", () => succeed("hi"))
+      .build();
+    const worker = dep.worker({ workflows: asDefs(greet), workerId: "w1" });
+    await driveUntil({ clock: dep.clock, done: async () => true, maxSteps: 5 });
+    await worker.ready();
+    // A run stored without a version: any worker of the name may claim it,
+    // and a versioned definition refuses it every time.
+    await dep.storage.createWorkflow({ workflowId: "poison", workflowName: "greet", input: "x" });
+    await dep.workflowStarts.enqueue({ workflowId: "poison", workflowName: "greet" });
+    // A healthy run beside it is not held up.
+    await dep.queued.trigger("greet", "y", { workflowId: "healthy" });
+
+    const claims: number[] = [];
+    await driveUntil({
+      clock: dep.clock,
+      stepMs: 1_000,
+      maxSteps: 1_000,
+      done: async () => {
+        const start = (await dep.workflowStarts.list()).find((r) => r.workflowId === "poison");
+        if (start?.claimCount !== undefined && claims.at(-1) !== start.claimCount) {
+          claims.push(start.claimCount);
+        }
+        return (await dep.storage.loadWorkflowStatus("poison"))?.status === "failed";
+      },
+    });
+    expect((await dep.storage.loadWorkflowStatus("healthy"))?.status).toBe("completed");
+    const run = await dep.storage.loadWorkflow("poison");
+    expect(run?.errorTag).toBe(RUN_UNSTARTABLE_ERROR_TAG);
+    expect(run?.error).toContain(`${dep.workflowStarts.maxClaims} attempts`);
+    expect(run?.error).toContain("WorkflowVersionMismatchError");
+    // Claimed exactly maxClaims times, then dropped.
+    expect(Math.max(...claims)).toBeLessThanOrEqual(dep.workflowStarts.maxClaims);
+    expect(await dep.workflowStarts.list()).toEqual([]);
+    expect(await dep.workflowStarts.listParked()).toEqual([]);
+    // The failures backed off: ten claims took minutes, not ten seconds.
+    expect(dep.clock.currentTimeMs() - Date.parse("2026-01-01T00:00:00Z")).toBeGreaterThan(
+      4 * 60_000,
+    );
   });
 
   it("stop({ timeoutMs }) abandons runs in flight and releases them to another worker", async () => {

@@ -44,6 +44,15 @@ export interface WorkflowStartRecord {
   readonly claimToken?: string;
   /** Epoch ms. Last heartbeat of the current claim (the claim time until the first one). */
   readonly heartbeatAt?: number;
+  /** How many times the start has been claimed since it was (re)queued. Absent: never. */
+  readonly claimCount?: number;
+  /** Why its last claim ended without completing (bounded to `MAX_START_ERROR_CHARS`). */
+  readonly lastError?: string;
+  /**
+   * Claimed `maxClaims` times without completing: no longer handed out. The
+   * maintenance sweep fails the run (`RunUnstartableError`) and discards it.
+   */
+  readonly parked?: true;
   /**
    * The run was enqueued again while this claim held it: completing the
    * claim puts the start back to pending instead of removing it, so the
@@ -62,6 +71,12 @@ export interface WorkflowStartClaimRef {
 export interface WorkflowStartReleaseParams extends WorkflowStartClaimRef {
   /** The start is claimable again this many ms from now. Default: 0 (at once). */
   readonly delayMs?: number;
+  /**
+   * The claim failed with this error: it is kept as the start's `lastError`,
+   * the start backs off (`startBackoffMs`, or `delayMs` when longer), and
+   * once it has been claimed `maxClaims` times it is parked instead.
+   */
+  readonly error?: string;
 }
 
 /** Params of `WorkflowStartQueue.enqueue`. */
@@ -75,7 +90,9 @@ export interface WorkflowStartEnqueueParams {
    * is. Default: the start becomes claimable at once — a resume, rerun or
    * delivered signal must not wait out a delay a worker set for a sleep.
    * A scheduled wake-up passes true: the worker that set the delay knows
-   * the sleep isn't due yet by its clock.
+   * the sleep isn't due yet by its clock. It also leaves a parked start
+   * parked and a backed-off one backing off: the recovery sweep passes it
+   * too, so it never hastens a start that is already queued.
    */
   readonly keepAvailableAt?: boolean;
 }
@@ -134,6 +151,30 @@ export interface WorkerWorkflowSpec {
  */
 export const DEFAULT_START_RECLAIM_AFTER_MS = 120_000;
 
+/** Default claims a start may get without completing before it is parked. */
+export const DEFAULT_START_MAX_CLAIMS = 10;
+/** First backoff of a start released with an error (ms); doubles per claim. */
+export const START_BACKOFF_BASE_MS = 1_000;
+/** Longest backoff of a start released with an error (ms). */
+export const START_BACKOFF_MAX_MS = 300_000;
+/** Longest `lastError` kept on a start. */
+export const MAX_START_ERROR_CHARS = 1_000;
+/** `lastError` of the starts a dead worker held (see `releaseClaimsOf`). */
+export const DEAD_WORKER_START_ERROR = "claimed by a worker that died";
+
+/** Backoff of a start released with an error after its `claimCount`-th claim. */
+export function startBackoffMs(claimCount: number): number {
+  const exponent = Math.max(0, claimCount - 1);
+  return Math.min(START_BACKOFF_MAX_MS, START_BACKOFF_BASE_MS * 2 ** Math.min(exponent, 30));
+}
+
+/** `error` as a `lastError`: at most `MAX_START_ERROR_CHARS`. */
+export function boundedStartError(error: string): string {
+  return error.length > MAX_START_ERROR_CHARS
+    ? `${error.slice(0, MAX_START_ERROR_CHARS - 1)}…`
+    : error;
+}
+
 /** Shape of a `claimId`: safe inside a claim token and a SQL LIKE pattern. */
 export const CLAIM_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -150,6 +191,8 @@ export interface WorkflowStartQueue {
    * claim route tells them its value.
    */
   readonly reclaimAfterMs: number;
+  /** Claims a start may get without completing before it is parked. */
+  readonly maxClaims: number;
   /**
    * Queue a start. Idempotent on `workflowId`: while a record for the run
    * exists, returns its id with `created: false`. A pending record becomes
@@ -199,10 +242,19 @@ export interface WorkflowStartQueue {
    * pending and claimable again at once, and its claim token is cleared, so
    * that worker's late heartbeats, completes and releases are fenced out.
    * The maintenance leader calls it for a worker it declared dead, so its
-   * starts need not wait out the reclaim window. Returns the freed starts
-   * (now pending).
+   * starts need not wait out the reclaim window. Each counts as a failed
+   * claim with `reason` (default `DEAD_WORKER_START_ERROR`) as its
+   * `lastError`, so a start whose run keeps killing its workers is parked
+   * after `maxClaims`. Returns the freed starts (pending, or parked).
    */
-  releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]>;
+  releaseClaimsOf(params: {
+    readonly workerId: string;
+    readonly reason?: string;
+  }): Promise<WorkflowStartRecord[]>;
+  /** Parked starts, oldest first (at most `limit`, default `DEFAULT_START_LIST_LIMIT`). */
+  listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]>;
+  /** Remove a parked start (its run was failed). False when it is not parked. */
+  discardParked(params: { readonly id: string }): Promise<boolean>;
   /**
    * Snapshot of the oldest `limit` records (default
    * `DEFAULT_START_LIST_LIMIT`) — used by `GET /api/worker-protocol/starts`
@@ -217,6 +269,8 @@ export interface InMemoryWorkflowStartQueueConfig {
    * `DEFAULT_START_RECLAIM_AFTER_MS` (the default run-lock lease).
    */
   reclaimAfterMs?: number;
+  /** Claims a start may get without completing before it is parked. Default `DEFAULT_START_MAX_CLAIMS`. */
+  maxClaims?: number;
   /** Time source for enqueue / claim stamps and the reclaim cutoff. Default: `SystemWallClock`. */
   clock?: WallClock;
 }
@@ -262,8 +316,11 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
   private readonly clock: WallClock;
   private seq = 0;
 
+  readonly maxClaims: number;
+
   constructor(config: InMemoryWorkflowStartQueueConfig = {}) {
     this.reclaimAfterMs = config.reclaimAfterMs ?? DEFAULT_START_RECLAIM_AFTER_MS;
+    this.maxClaims = config.maxClaims ?? DEFAULT_START_MAX_CLAIMS;
     this.clock = config.clock ?? SystemWallClock;
   }
 
@@ -272,11 +329,17 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     if (existing !== undefined) {
       const rec = this.records.get(existing)!;
       let claimable = false;
-      if (rec.claimToken !== undefined) {
+      if (rec.parked) {
+        // A parked start queued again (an operator resumed its run): a fresh start.
+        if (!params.keepAvailableAt) {
+          this.records.set(existing, fresh(rec));
+          claimable = true;
+        }
+      } else if (rec.claimToken !== undefined) {
         this.records.set(existing, { ...rec, requeued: true });
       } else if (rec.availableAt !== undefined && !params.keepAvailableAt) {
         claimable = rec.availableAt > this.clock.currentTimeMs();
-        this.records.set(existing, unclaimed(rec));
+        this.records.set(existing, pendingKeepingHistory(rec));
       }
       return { id: existing, created: false, claimable };
     }
@@ -312,12 +375,13 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     // Map iteration is insertion (enqueue) order: oldest first.
     for (const rec of this.records.values()) {
       if (claimed.length >= params.limit) break;
-      if (rec.claimToken !== undefined) continue;
+      if (rec.claimToken !== undefined || rec.parked) continue;
       const spec = specByName.get(rec.workflowName);
       if (!spec || !startMatchesSpec({ version: rec.version, spec })) continue;
       if (rec.availableAt !== undefined && rec.availableAt > now) continue;
       const stamped: WorkflowStartRecord = {
-        ...unclaimed(rec),
+        ...pendingKeepingHistory(rec),
+        claimCount: (rec.claimCount ?? 0) + 1,
         claimedAt: now,
         heartbeatAt: now,
         claimToken: claimTokenFor({
@@ -344,7 +408,7 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const rec = this.current(params);
     if (!rec) return false;
     if (rec.requeued) {
-      this.records.set(params.id, unclaimed(rec));
+      this.records.set(params.id, fresh(rec));
       return true;
     }
     this.records.delete(params.id);
@@ -355,23 +419,75 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
   async release(params: WorkflowStartReleaseParams): Promise<boolean> {
     const rec = this.current(params);
     if (!rec) return false;
-    // A run enqueued again during the claim (`requeued`) is claimable at
-    // once: the delay was chosen from the state before that enqueue.
+    if (params.error !== undefined) {
+      this.records.set(
+        params.id,
+        this.failed({ rec, error: params.error, backoff: true, delayMs: params.delayMs }),
+      );
+      return true;
+    }
+    // A release without an error is no attempt: refund the claim. A run
+    // enqueued again during the claim (`requeued`) is claimable at once: the
+    // delay was chosen from the state before that enqueue.
     const delayMs = rec.requeued ? 0 : Math.max(0, params.delayMs ?? 0);
+    const { claimCount: _counted, ...kept } = pendingKeepingHistory(rec);
+    const claimCount = Math.max(0, (rec.claimCount ?? 1) - 1);
     this.records.set(params.id, {
-      ...unclaimed(rec),
+      ...kept,
+      ...(claimCount > 0 && { claimCount }),
       ...(delayMs > 0 && { availableAt: this.clock.currentTimeMs() + delayMs }),
     });
     return true;
   }
 
-  async releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]> {
+  async listParked(params: WorkflowStartListParams = {}): Promise<WorkflowStartRecord[]> {
+    const limit = startListLimit(params);
+    return [...this.records.values()].filter((r) => r.parked).slice(0, limit);
+  }
+
+  async discardParked(params: { readonly id: string }): Promise<boolean> {
+    const rec = this.records.get(params.id);
+    if (!rec?.parked) return false;
+    this.records.delete(params.id);
+    this.byWorkflowId.delete(rec.workflowId);
+    return true;
+  }
+
+  /**
+   * `rec` after a failed claim: parked at `maxClaims`, else pending — after
+   * its backoff with `backoff` (a worker reported the error), at once
+   * without (the claimant died: the next one may be healthy). A run
+   * enqueued again meanwhile (`requeued`) skips the backoff.
+   */
+  private failed(params: {
+    rec: WorkflowStartRecord;
+    error: string;
+    backoff: boolean;
+    delayMs?: number | undefined;
+  }): WorkflowStartRecord {
+    const { rec } = params;
+    const lastError = boundedStartError(params.error);
+    const claimCount = rec.claimCount ?? 0;
+    const base = { ...unclaimed(rec), ...(claimCount > 0 && { claimCount }), lastError };
+    if (claimCount >= this.maxClaims) return { ...base, parked: true };
+    const delayMs =
+      !params.backoff || rec.requeued
+        ? 0
+        : Math.max(params.delayMs ?? 0, startBackoffMs(claimCount));
+    return delayMs > 0 ? { ...base, availableAt: this.clock.currentTimeMs() + delayMs } : base;
+  }
+
+  async releaseClaimsOf(params: {
+    readonly workerId: string;
+    readonly reason?: string;
+  }): Promise<WorkflowStartRecord[]> {
     const freed: WorkflowStartRecord[] = [];
+    const error = params.reason ?? DEAD_WORKER_START_ERROR;
     for (const [id, rec] of this.records) {
       if (rec.claimToken === undefined || rec.claimedBy !== params.workerId) continue;
-      const pending = unclaimed(rec);
-      this.records.set(id, pending);
-      freed.push(pending);
+      const out = this.failed({ rec, error, backoff: false });
+      this.records.set(id, out);
+      freed.push(out);
     }
     return freed;
   }
@@ -398,9 +514,19 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const cutoff = this.clock.currentTimeMs() - this.reclaimAfterMs;
     for (const [id, rec] of this.records) {
       if (rec.claimToken === undefined) continue;
-      if ((rec.heartbeatAt ?? rec.claimedAt ?? 0) < cutoff) this.records.set(id, unclaimed(rec));
+      if ((rec.heartbeatAt ?? rec.claimedAt ?? 0) < cutoff) {
+        this.records.set(id, this.failed({ rec, error: STALE_START_ERROR, backoff: false }));
+      }
     }
   }
+}
+
+/** `lastError` of a start whose claim went stale (no heartbeat within the reclaim window). */
+export const STALE_START_ERROR = "its claim went stale (no heartbeat)";
+
+/** The record as a fresh pending start: no claim, no count, no error, not parked. */
+function fresh(rec: WorkflowStartRecord): WorkflowStartRecord {
+  return unclaimed(rec);
 }
 
 /** The record without its claim, availability and requeue fields: pending, claimable now. */
@@ -412,5 +538,14 @@ function unclaimed(rec: WorkflowStartRecord): WorkflowStartRecord {
     enqueuedAt: rec.enqueuedAt,
     ...(rec.metadata !== undefined && { metadata: rec.metadata }),
     ...(rec.version !== undefined && { version: rec.version }),
+  };
+}
+
+/** `rec` without its claim, keeping its claim count and last error. */
+function pendingKeepingHistory(rec: WorkflowStartRecord): WorkflowStartRecord {
+  return {
+    ...unclaimed(rec),
+    ...(rec.claimCount !== undefined && { claimCount: rec.claimCount }),
+    ...(rec.lastError !== undefined && { lastError: rec.lastError }),
   };
 }

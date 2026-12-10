@@ -110,6 +110,7 @@ export function releaseWorkflowStart(queue: WorkflowStartQueue) {
       id,
       claimToken: body.claimToken,
       ...(body.delayMs !== undefined && { delayMs: body.delayMs }),
+      ...(body.error !== undefined && { error: body.error }),
     });
     return json(200, { ok });
   };

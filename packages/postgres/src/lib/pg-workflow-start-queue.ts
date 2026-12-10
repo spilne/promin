@@ -17,6 +17,11 @@
 //   - every claim stamps a fresh `claim_token` and `heartbeat_at`;
 //     `heartbeat`, `complete` and `release` only act on the current token,
 //     so a worker whose claim went stale can't touch the re-claimed start
+//   - every claim counts in `claim_count`; a release without an error
+//     refunds it, one with an error (and a dead or stale claimant) keeps
+//     it. Released with an error a start backs off by its count, and at
+//     `maxClaims` it is parked ('parked'): never handed out again until
+//     enqueued anew or discarded
 //   - every time — claim, heartbeat, the reclaim cutoff, a release's
 //     `available_at` — is the database's `NOW()`, so replicas and workers
 //     on different hosts agree on which claims expired
@@ -24,7 +29,13 @@
 
 import { and, asc, eq, or, sql, type SQL } from "drizzle-orm";
 import {
+  DEAD_WORKER_START_ERROR,
+  DEFAULT_START_MAX_CLAIMS,
   DEFAULT_START_RECLAIM_AFTER_MS,
+  STALE_START_ERROR,
+  START_BACKOFF_BASE_MS,
+  START_BACKOFF_MAX_MS,
+  boundedStartError,
   claimTokenFor,
   startListLimit,
   type WorkerWorkflowSpec,
@@ -48,6 +59,8 @@ export interface PgWorkflowStartQueueConfig {
    * run-lock lease).
    */
   reclaimAfterMs?: number;
+  /** Claims a start may get without completing before it is parked. Default `DEFAULT_START_MAX_CLAIMS`. */
+  maxClaims?: number;
 }
 
 type StartRow = typeof workflowStarts.$inferSelect;
@@ -58,10 +71,12 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
 
   private readonly db: DrizzleDb;
   readonly reclaimAfterMs: number;
+  readonly maxClaims: number;
 
   constructor(config: PgWorkflowStartQueueConfig) {
     this.db = config.db;
     this.reclaimAfterMs = config.reclaimAfterMs ?? DEFAULT_START_RECLAIM_AFTER_MS;
+    this.maxClaims = config.maxClaims ?? DEFAULT_START_MAX_CLAIMS;
   }
 
   /**
@@ -83,6 +98,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       ? sql`wf_workflow_starts.available_at`
       : sql`CASE WHEN wf_workflow_starts.status = 'pending' THEN NULL
                  ELSE wf_workflow_starts.available_at END`;
+    // `keepAvailableAt` (a wake-up, the recovery sweep) leaves a parked start parked.
+    const unpark = params.keepAvailableAt ? sql`false` : sql`wf_workflow_starts.status = 'parked'`;
     // `prev` reads the record as it was before this statement, so the
     // answer can say whether this enqueue made the start claimable.
     const [row] = (await this.db.execute(sql`
@@ -97,7 +114,11 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         NOW(), 'pending')
       ON CONFLICT (workflow_id) DO UPDATE SET
         requeued = wf_workflow_starts.status = 'claimed',
-        available_at = ${availableAt}
+        -- A parked start queued again (an operator resumed its run): a fresh start.
+        available_at = CASE WHEN ${unpark} THEN NULL ELSE ${availableAt} END,
+        claim_count = CASE WHEN ${unpark} THEN 0 ELSE wf_workflow_starts.claim_count END,
+        last_error = CASE WHEN ${unpark} THEN NULL ELSE wf_workflow_starts.last_error END,
+        status = CASE WHEN ${unpark} THEN 'pending' ELSE wf_workflow_starts.status END
       RETURNING id,
         (wf_workflow_starts.status = 'pending' AND (wf_workflow_starts.available_at IS NULL
           OR wf_workflow_starts.available_at <= NOW())) AS claimable_now,
@@ -169,7 +190,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
                claimed_at = NOW(),
                claimed_by = ${params.workerId ?? null},
                claim_token = v.token,
-               heartbeat_at = NOW()
+               heartbeat_at = NOW(),
+               claim_count = s.claim_count + 1
           FROM unnest(${sql.raw(textArrayLiteral(ids))}, ${sql.raw(textArrayLiteral(tokens))})
                AS v(id, token)
          WHERE s.id = v.id
@@ -212,7 +234,8 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       flipped AS (
         UPDATE wf_workflow_starts AS s
            SET status = 'pending', requeued = false, available_at = NULL, claimed_at = NULL,
-               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
+               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL,
+               claim_count = 0, last_error = NULL
           FROM cur WHERE s.id = cur.id AND cur.requeued
         RETURNING s.id
       ),
@@ -228,37 +251,98 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
 
   async release(params: WorkflowStartReleaseParams): Promise<boolean> {
     const delayMs = Math.max(0, Math.round(params.delayMs ?? 0));
+    const theClaim = and(
+      eq(workflowStarts.id, params.id),
+      eq(workflowStarts.claimToken, params.claimToken),
+    )!;
+    if (params.error !== undefined) {
+      const rows = await this.fail({
+        db: this.db,
+        where: theClaim,
+        error: params.error,
+        backoffFloorMs: delayMs,
+      });
+      return rows.length > 0;
+    }
     const rows = await this.db
       .update(workflowStarts)
-      // A run enqueued again during the claim (`requeued`) is claimable at
+      // A release without an error is no attempt: the claim is refunded. A
+      // run enqueued again during the claim (`requeued`) is claimable at
       // once: the delay was chosen from the state before that enqueue.
-      .set(
-        pendingAgain(
+      .set({
+        ...pendingAgain(
           delayMs > 0
             ? sql`CASE WHEN ${workflowStarts.requeued} THEN NULL ELSE NOW() + ${intervalMs(delayMs)} END`
             : null,
         ),
-      )
-      .where(
-        and(
-          eq(workflowStarts.id, params.id),
-          eq(workflowStarts.status, "claimed"),
-          eq(workflowStarts.claimToken, params.claimToken),
-        ),
-      )
+        claimCount: sql`GREATEST(0, ${workflowStarts.claimCount} - 1)`,
+      })
+      .where(and(eq(workflowStarts.status, "claimed"), theClaim))
       .returning({ id: workflowStarts.id });
     return rows.length > 0;
   }
 
-  async releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]> {
-    const rows = await this.db
-      .update(workflowStarts)
-      .set(pendingAgain(null))
-      .where(
-        and(eq(workflowStarts.status, "claimed"), eq(workflowStarts.claimedBy, params.workerId)),
-      )
-      .returning();
+  async releaseClaimsOf(params: {
+    readonly workerId: string;
+    readonly reason?: string;
+  }): Promise<WorkflowStartRecord[]> {
+    const rows = await this.fail({
+      db: this.db,
+      where: eq(workflowStarts.claimedBy, params.workerId),
+      error: params.reason ?? DEAD_WORKER_START_ERROR,
+    });
     return rows.map(rowToRecord);
+  }
+
+  async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(workflowStarts)
+      .where(eq(workflowStarts.status, "parked"))
+      .orderBy(asc(workflowStarts.enqueuedAt), asc(workflowStarts.id))
+      .limit(startListLimit(params));
+    return rows.map(rowToRecord);
+  }
+
+  async discardParked(params: { readonly id: string }): Promise<boolean> {
+    const rows = await this.db
+      .delete(workflowStarts)
+      .where(and(eq(workflowStarts.id, params.id), eq(workflowStarts.status, "parked")))
+      .returning({ id: workflowStarts.id });
+    return rows.length > 0;
+  }
+
+  /**
+   * End the claims matching `where` as failed, with `error` as their last
+   * error: parked once claimed `maxClaims` times, else pending — after the
+   * backoff curve (at least `backoffFloorMs`) when one is given (a worker
+   * reported the error), at once otherwise (its claimant died). A requeued
+   * start skips the backoff. Returns the rows as they now are.
+   */
+  private async fail(params: {
+    db: Pick<DrizzleDb, "update">;
+    where: SQL;
+    error: string;
+    backoffFloorMs?: number;
+  }): Promise<StartRow[]> {
+    const parks = sql`${workflowStarts.claimCount} >= ${this.maxClaims}`;
+    const backoffMs = sql`GREATEST(${params.backoffFloorMs ?? 0}::double precision,
+      LEAST(${START_BACKOFF_MAX_MS}::double precision, ${START_BACKOFF_BASE_MS}::double precision
+        * power(2, LEAST(30, GREATEST(0, ${workflowStarts.claimCount} - 1)))))`;
+    const availableAt =
+      params.backoffFloorMs === undefined
+        ? sql`NULL::timestamptz`
+        : sql`CASE WHEN ${workflowStarts.requeued} THEN NULL::timestamptz
+                   ELSE NOW() + ${backoffMs} * INTERVAL '1 millisecond' END`;
+    return params.db
+      .update(workflowStarts)
+      .set({
+        ...pendingAgain(sql`CASE WHEN ${parks} THEN NULL::timestamptz ELSE ${availableAt} END`),
+        status: sql`CASE WHEN ${parks} THEN 'parked' ELSE 'pending' END`,
+        lastError: boundedStartError(params.error),
+      })
+      .where(and(eq(workflowStarts.status, "claimed"), params.where))
+      .returning();
   }
 
   async list(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
@@ -281,15 +365,13 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
 
   /** Move claims whose last heartbeat is past the reclaim window back to pending. */
   private async sweepStale(db: Pick<DrizzleDb, "update">): Promise<void> {
-    await db
-      .update(workflowStarts)
-      .set(pendingAgain(null))
-      .where(
-        and(
-          eq(workflowStarts.status, "claimed"),
-          sql`${workflowStarts.heartbeatAt} < ${this.cutoff()}`,
-        ),
-      );
+    // A claim gone stale (no heartbeat) counts as a failed one: its worker
+    // most likely died.
+    await this.fail({
+      db,
+      where: sql`${workflowStarts.heartbeatAt} < ${this.cutoff()}`,
+      error: STALE_START_ERROR,
+    });
   }
 }
 
@@ -344,6 +426,9 @@ function rowToRecord(r: StartRow): WorkflowStartRecord {
     ...(r.claimToken !== null && { claimToken: r.claimToken }),
     ...(r.heartbeatAt !== null && { heartbeatAt: r.heartbeatAt.getTime() }),
     ...(r.requeued && { requeued: true }),
+    ...(r.claimCount > 0 && { claimCount: r.claimCount }),
+    ...(r.lastError !== null && { lastError: r.lastError }),
+    ...(r.status === "parked" && { parked: true }),
   };
 }
 
@@ -361,6 +446,9 @@ interface RawStartRow {
   claim_token: string | null;
   heartbeat_at: Date | string | null;
   requeued: boolean;
+  claim_count: number;
+  last_error: string | null;
+  status: string;
 }
 
 function rawToRecord(r: RawStartRow): WorkflowStartRecord {
@@ -378,8 +466,10 @@ function rawToRecord(r: RawStartRow): WorkflowStartRecord {
     claimToken: r.claim_token,
     heartbeatAt: time(r.heartbeat_at),
     requeued: r.requeued,
-    status: "claimed",
-  } as StartRow);
+    claimCount: Number(r.claim_count),
+    lastError: r.last_error,
+    status: r.status,
+  });
 }
 
 /**

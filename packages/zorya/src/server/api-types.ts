@@ -19,6 +19,7 @@
 // ---------------------------------------------------------------------------
 
 import { z } from "zod";
+import { MAX_START_ERROR_CHARS } from "@promin/workflow/distributed";
 import {
   NAMESPACE_ID_PATTERN,
   WORKFLOW_STATUSES,
@@ -648,6 +649,8 @@ export const ReleaseStartRequestSchema = z
   .object({
     claimToken: z.string().min(1).max(256),
     delayMs: z.number().int().min(0).max(MAX_START_RELEASE_DELAY_MS).optional(),
+    /** Why the run failed: the claim counts as a failed attempt. */
+    error: z.string().min(1).max(MAX_START_ERROR_CHARS).optional(),
   })
   .strict();
 

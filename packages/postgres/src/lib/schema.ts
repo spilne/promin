@@ -709,7 +709,13 @@ export const workflowStarts = pgTable(
     // Enqueued again while claimed: completing the claim puts the start
     // back to pending instead of deleting it.
     requeued: boolean("requeued").notNull().default(false),
-    // status: 'pending' (waiting for a worker) | 'claimed' (in flight).
+    // Claims that did not complete. Released with an error, a start backs
+    // off by it; at the queue's `maxClaims` it is parked.
+    claimCount: integer("claim_count").notNull().default(0),
+    // Why the last claim ended without completing.
+    lastError: text("last_error"),
+    // status: 'pending' (waiting for a worker) | 'claimed' (in flight) |
+    // 'parked' (claimed `maxClaims` times; never handed out again).
     // Completion deletes the row to keep the queue tight.
     status: text("status").notNull().default("pending"),
   },
@@ -733,6 +739,10 @@ export const workflowStarts = pgTable(
     index("wf_workflow_starts_heartbeat_idx")
       .on(t.heartbeatAt)
       .where(sql`${t.status} = 'claimed'`),
+    // Parked starts, for the maintenance sweep that fails their runs.
+    index("wf_workflow_starts_parked_idx")
+      .on(t.enqueuedAt)
+      .where(sql`${t.status} = 'parked'`),
   ],
 );
 

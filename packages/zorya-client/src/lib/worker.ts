@@ -853,7 +853,14 @@ export class ZoryaWorker {
             (claim.version !== undefined ? ` version "${claim.version}"` : ""),
         ),
       });
-      await this.settle({ entry, action: "release", delayMs: this.lockedRetryDelayMs });
+      await this.settle({
+        entry,
+        action: "release",
+        delayMs: this.lockedRetryDelayMs,
+        error: `no hosted definition for "${claim.workflowName}"${
+          claim.version !== undefined ? ` version "${claim.version}"` : ""
+        }`,
+      });
       return;
     }
 
@@ -929,7 +936,24 @@ export class ZoryaWorker {
     }
     const delayMs =
       tag === "WorkflowLockError" ? this.lockedRetryDelayMs : this.stopping ? 0 : 1_000;
-    if (await this.settle({ entry, action: "release", delayMs })) this.wakeClaimsAfter(delayMs);
+    // A failed attempt counts against the start (it backs off, and is
+    // parked after too many): an error, or a step that outlived maxHoldMs.
+    // A busy or lost lock, or a stopping worker, says nothing about it.
+    const cause = (outcome.error as { cause?: { _tag?: string } } | undefined)?.cause;
+    const heldTooLong = cause?._tag === "WorkflowMaxHoldExceededError";
+    const failed =
+      !this.stopping &&
+      tag !== "WorkflowLockError" &&
+      (tag !== "WorkflowLockLostError" || heldTooLong);
+    const released = await this.settle({
+      entry,
+      action: "release",
+      delayMs,
+      ...(failed && { error: runFailureText(heldTooLong ? cause : outcome.error) }),
+    });
+    // The queue backs a failed start off on its own curve: no early claim
+    // here, which would also hand this worker its own failed start first.
+    if (released && !failed) this.wakeClaimsAfter(delayMs);
   }
 
   /**
@@ -986,6 +1010,7 @@ export class ZoryaWorker {
     entry: InFlightRun;
     action: "complete" | "release";
     delayMs?: number;
+    error?: string;
   }): Promise<boolean> {
     const { entry, action } = params;
     const ref = { id: entry.claim.id, claimToken: entry.claim.claimToken };
@@ -997,6 +1022,7 @@ export class ZoryaWorker {
             : await this.client.releaseWorkflowStart({
                 ...ref,
                 ...(params.delayMs !== undefined && { delayMs: params.delayMs }),
+                ...(params.error !== undefined && { error: params.error }),
               });
         entry.settled = true;
         return current;
@@ -1442,4 +1468,12 @@ export class ZoryaWorkerBuilder {
     this.config = { ...this.config, ...fields };
     return this;
   }
+}
+
+/** A failed run's error as its start's `lastError`: the tag and the first message line. */
+function runFailureText(error: unknown): string {
+  const tag = (error as { _tag?: string } | undefined)?._tag;
+  const message = describeError(error);
+  if (!message) return tag ?? "the run failed";
+  return tag !== undefined && !message.startsWith(tag) ? `${tag}: ${message}` : message;
 }

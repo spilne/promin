@@ -13,7 +13,12 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from "bun:test";
-import type { WorkflowStartQueue } from "./workflow-start-queue.ts";
+import {
+  DEAD_WORKER_START_ERROR,
+  MAX_START_ERROR_CHARS,
+  startBackoffMs,
+  type WorkflowStartQueue,
+} from "./workflow-start-queue.ts";
 import { FakeWallClock } from "../shared/wall-clock.ts";
 
 const ANY_VERSION: ReadonlyArray<string> = [];
@@ -550,6 +555,165 @@ export function workflowStartQueueTestSuite(
       });
       expect(rec).toBeDefined();
       expect("input" in rec!).toBe(false);
+    });
+
+    describe("poison starts", () => {
+      const SPECS = [{ name: "wf", versions: ANY_VERSION }];
+
+      async function claimOne(q: WorkflowStartQueue, workerId = "w") {
+        const [rec] = await q.claim({ workflowSpecs: SPECS, workerId, limit: 1 });
+        return rec;
+      }
+
+      /** Claim `a` and fail the claim as a dead worker's until it is parked. */
+      async function park(q: WorkflowStartQueue): Promise<void> {
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        for (let i = 0; i < q.maxClaims; i++) {
+          expect(await claimOne(q)).toBeDefined();
+          await q.releaseClaimsOf({ workerId: "w", reason: `boom ${i + 1}` });
+        }
+      }
+
+      it("every claim counts; a release without an error refunds it", async () => {
+        const q = await make();
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        const first = await claimOne(q);
+        expect(first?.claimCount).toBe(1);
+        expect(await q.release({ id: first!.id, claimToken: first!.claimToken! })).toBe(true);
+        const listed = (await q.list()).find((r) => r.id === first!.id);
+        expect(listed?.claimCount).toBeUndefined();
+        expect((await claimOne(q))?.claimCount).toBe(1);
+      });
+
+      it("a release with an error keeps the count, records the error and backs off", async () => {
+        const q = await make();
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        const first = await claimOne(q);
+        expect(
+          await q.release({ id: first!.id, claimToken: first!.claimToken!, error: "bad input" }),
+        ).toBe(true);
+        const listed = (await q.list()).find((r) => r.id === first!.id);
+        expect(listed?.claimCount).toBe(1);
+        expect(listed?.lastError).toBe("bad input");
+        expect(listed?.parked).toBeUndefined();
+        expect(listed?.availableAt).toBeDefined();
+        expect(await claimOne(q)).toBeUndefined();
+      });
+
+      it("an error longer than the bound is cut", async () => {
+        const q = await make();
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        const first = await claimOne(q);
+        const error = "x".repeat(MAX_START_ERROR_CHARS * 2);
+        await q.release({ id: first!.id, claimToken: first!.claimToken!, error });
+        const listed = (await q.list()).find((r) => r.id === first!.id);
+        expect(listed?.lastError).toHaveLength(MAX_START_ERROR_CHARS);
+      });
+
+      clockIt(
+        "the backoff doubles with each failed claim, from the release's delay up",
+        async () => {
+          const { q, clock } = await makeWithClock();
+          await q.enqueue({ workflowId: "a", workflowName: "wf" });
+          const failOnce = async (delayMs?: number) => {
+            const rec = await claimOne(q);
+            expect(rec).toBeDefined();
+            await q.release({
+              id: rec!.id,
+              claimToken: rec!.claimToken!,
+              error: "boom",
+              ...(delayMs !== undefined && { delayMs }),
+            });
+            const listed = (await q.list()).find((r) => r.id === rec!.id);
+            return listed!.availableAt! - clock.currentTimeMs();
+          };
+          expect(await failOnce()).toBe(startBackoffMs(1));
+          clock.advance(startBackoffMs(1));
+          expect(await failOnce()).toBe(startBackoffMs(2));
+          clock.advance(startBackoffMs(2));
+          // A release's own delay is a floor under the curve.
+          expect(await failOnce(60_000)).toBe(60_000);
+          expect(startBackoffMs(3)).toBeLessThan(60_000);
+        },
+      );
+
+      it("a dead worker's claim counts but frees the start at once", async () => {
+        const q = await make();
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        await claimOne(q, "dead");
+        const [freed] = await q.releaseClaimsOf({ workerId: "dead" });
+        expect(freed?.claimCount).toBe(1);
+        expect(freed?.lastError).toBe(DEAD_WORKER_START_ERROR);
+        expect(freed?.availableAt).toBeUndefined();
+        expect((await claimOne(q))?.claimCount).toBe(2);
+      });
+
+      it("a start claimed maxClaims times is parked: never claimed again, listed as parked", async () => {
+        const q = await make();
+        await park(q);
+        expect(await claimOne(q)).toBeUndefined();
+        const parked = await q.listParked();
+        expect(parked).toHaveLength(1);
+        expect(parked[0]?.workflowId).toBe("a");
+        expect(parked[0]?.parked).toBe(true);
+        expect(parked[0]?.claimCount).toBe(q.maxClaims);
+        expect(parked[0]?.lastError).toBe(`boom ${q.maxClaims}`);
+        expect(parked[0]?.claimToken).toBeUndefined();
+      });
+
+      it("enqueueing a parked start again makes it a fresh, claimable start", async () => {
+        const q = await make();
+        await park(q);
+        const again = await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        expect(again.created).toBe(false);
+        expect(again.claimable).toBe(true);
+        expect(await q.listParked()).toEqual([]);
+        const rec = await claimOne(q);
+        expect(rec?.claimCount).toBe(1);
+        expect(rec?.lastError).toBeUndefined();
+        expect(rec?.parked).toBeUndefined();
+      });
+
+      it("an enqueue that keeps the delay leaves a parked start parked", async () => {
+        const q = await make();
+        await park(q);
+        const again = await q.enqueue({
+          workflowId: "a",
+          workflowName: "wf",
+          keepAvailableAt: true,
+        });
+        expect(again).toMatchObject({ created: false, claimable: false });
+        expect(await claimOne(q)).toBeUndefined();
+        expect(await q.listParked()).toHaveLength(1);
+      });
+
+      it("discardParked removes a parked start, and only a parked one", async () => {
+        const q = await make();
+        await park(q);
+        await q.enqueue({ workflowId: "b", workflowName: "wf" });
+        const [parked] = await q.listParked();
+        const pending = (await q.list()).find((r) => r.workflowId === "b");
+        expect(await q.discardParked({ id: pending!.id })).toBe(false);
+        expect(await q.discardParked({ id: parked!.id })).toBe(true);
+        expect(await q.discardParked({ id: parked!.id })).toBe(false);
+        expect((await q.list()).map((r) => r.workflowId)).toEqual(["b"]);
+        // The run can be queued anew once its parked start is gone.
+        expect((await q.enqueue({ workflowId: "a", workflowName: "wf" })).created).toBe(true);
+      });
+
+      it("completing a start enqueued again during its claim resets its count", async () => {
+        const q = await make();
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        await claimOne(q, "dead");
+        await q.releaseClaimsOf({ workerId: "dead" });
+        const rec = await claimOne(q);
+        expect(rec?.claimCount).toBe(2);
+        await q.enqueue({ workflowId: "a", workflowName: "wf" });
+        expect(await q.complete({ id: rec!.id, claimToken: rec!.claimToken! })).toBe(true);
+        const listed = (await q.list()).find((r) => r.id === rec!.id);
+        expect(listed?.claimCount).toBeUndefined();
+        expect(listed?.lastError).toBeUndefined();
+      });
     });
   });
 }

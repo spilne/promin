@@ -12,6 +12,7 @@ export {
 } from "./local-workflows.ts";
 export {
   QueuedWorkflows,
+  RUN_UNSTARTABLE_ERROR_TAG,
   type QueuedWorkflowsConfig,
   type QueuedWorkflowsErrorEvent,
   type QueuedWorkflowsErrorSource,

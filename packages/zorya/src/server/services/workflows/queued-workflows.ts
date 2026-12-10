@@ -32,7 +32,9 @@
 import {
   SystemWallClock,
   isCancelledRun,
+  isTerminalWorkflowStatus,
   latestWorkflowVersion,
+  wakeParentOfEndedRun,
   type WallClock,
   type Workflow,
   type WorkflowStorage,
@@ -48,7 +50,11 @@ import {
   type SleepScanner,
   type WorkerRegistry,
 } from "@promin/workflow/distributed";
-import { InMemoryWorkflowStartQueue, type WorkflowStartQueue } from "@promin/workflow/distributed";
+import {
+  InMemoryWorkflowStartQueue,
+  type WorkflowStartQueue,
+  type WorkflowStartRecord,
+} from "@promin/workflow/distributed";
 import {
   InMemoryWorkflowAdvertisementRegistry,
   type WorkflowAdvertisementRegistry,
@@ -143,6 +149,12 @@ export interface QueuedMaintenanceReport {
   /** Lost child-ended wake-ups delivered again. */
   readonly childWakes: number;
   /**
+   * Runs failed as unstartable: their start was claimed the queue's
+   * `maxClaims` times without completing (it crashed or failed every
+   * worker) and was parked.
+   */
+  readonly unstartable: number;
+  /**
    * Set when the sweep did not run: another instance holds the
    * maintenance leadership (or this one is stopping). The counts are 0.
    */
@@ -154,6 +166,8 @@ const DEFAULT_MAINTENANCE_MS = 5_000;
 const DEFAULT_ORPHAN_GRACE_MS = 10_000;
 const DEFAULT_WORKER_TIMEOUT_MS = 30_000;
 const WORKER_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Parked starts one sweep turns into failed runs. */
+const PARKED_BATCH = 100;
 /** How often the sweep looks for parked parents whose child-ended wake-up was lost. */
 const CHILD_WAKE_CHECK_MS = 30_000;
 
@@ -374,7 +388,14 @@ export class QueuedWorkflows extends ZoryaWorkflows {
    */
   async maintain(): Promise<QueuedMaintenanceReport> {
     if (this.maintenance && !(await this.maintenance.acquire())) {
-      return { orphans: 0, requeued: 0, expiredWorkers: 0, childWakes: 0, skipped: "not_leader" };
+      return {
+        orphans: 0,
+        requeued: 0,
+        expiredWorkers: 0,
+        childWakes: 0,
+        unstartable: 0,
+        skipped: "not_leader",
+      };
     }
     return this.sweep();
   }
@@ -392,7 +413,8 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       keepGoing,
       visit: async (run) => {
         if (!(await this.owns(run.workflowName))) return;
-        if (await this.enqueue({ run, source: "recovery" })) requeued++;
+        // A start already queued (backing off, or parked) is left as it is.
+        if (await this.enqueue({ run, source: "recovery", keepAvailableAt: true })) requeued++;
       },
     });
 
@@ -412,6 +434,7 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       // instead of after the reclaim window; tell connected workers.
       const freed = await this.workflowStarts.releaseClaimsOf({ workerId: worker.workerId });
       for (const start of freed) {
+        if (start.parked) continue; // failed below
         this.announceStart({
           workflowId: start.workflowId,
           workflowName: start.workflowName,
@@ -421,7 +444,37 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     }
     const expired = await this.advertisements.prune();
     await this.workerRegistry.gc({ retainMs: WORKER_RETENTION_MS });
-    return { orphans, requeued, expiredWorkers: dead.length + expired, childWakes };
+
+    let unstartable = 0;
+    for (const start of await this.workflowStarts.listParked({ limit: PARKED_BATCH })) {
+      if (stopped() || !(await keepGoing())) break;
+      if (await this.failUnstartable(start)) unstartable++;
+    }
+    return { orphans, requeued, expiredWorkers: dead.length + expired, childWakes, unstartable };
+  }
+
+  /**
+   * End the run of a parked start as failed (`RUN_UNSTARTABLE_ERROR_TAG`,
+   * with the start's last error), wake a parent parked on it, and drop the
+   * start. True when this call failed the run; a run that already ended
+   * keeps its outcome. Resuming the run queues a fresh start.
+   */
+  private async failUnstartable(start: WorkflowStartRecord): Promise<boolean> {
+    const { workflowId } = start;
+    let failed = false;
+    const state = await this.storage.loadWorkflow(workflowId);
+    if (state && !isTerminalWorkflowStatus(state.status)) {
+      const error = unstartableRunMessage(start);
+      await this.storage.failWorkflow({ workflowId, error, errorTag: RUN_UNSTARTABLE_ERROR_TAG });
+      const after = await this.storage.loadWorkflow(workflowId);
+      if (after?.status === "failed" && after.errorTag === RUN_UNSTARTABLE_ERROR_TAG) {
+        failed = true;
+        this.report({ source: "maintenance", workflowId, error: new Error(error) });
+        await wakeParentOfEndedRun({ storage: this.storage, state: after });
+      }
+    }
+    await this.workflowStarts.discardParked({ id: start.id });
+    return failed;
   }
 
   protected override async onStart(): Promise<void> {
@@ -608,6 +661,18 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       // A throwing error hook must not take a background loop down.
     }
   }
+}
+
+/** `errorTag` of a run failed because its start could not be run (see `QueuedMaintenanceReport.unstartable`). */
+export const RUN_UNSTARTABLE_ERROR_TAG = "RunUnstartableError";
+
+function unstartableRunMessage(start: WorkflowStartRecord): string {
+  const attempts = start.claimCount ?? 0;
+  return (
+    `the run could not be started: ${attempts} attempt${attempts === 1 ? "" : "s"} ` +
+    `ended without completing` +
+    (start.lastError !== undefined ? `; last: ${start.lastError}` : "")
+  );
 }
 
 function runIdOf(workflowId: string): { workflowId?: string } {

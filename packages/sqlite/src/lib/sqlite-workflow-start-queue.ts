@@ -40,7 +40,13 @@
 
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import {
+  DEAD_WORKER_START_ERROR,
+  DEFAULT_START_MAX_CLAIMS,
   DEFAULT_START_RECLAIM_AFTER_MS,
+  STALE_START_ERROR,
+  START_BACKOFF_BASE_MS,
+  START_BACKOFF_MAX_MS,
+  boundedStartError,
   claimTokenFor,
   startListLimit,
   startMatchesSpec,
@@ -70,6 +76,8 @@ interface Row {
   heartbeat_at: number | null;
   requeued: number;
   status: string;
+  claim_count: number;
+  last_error: string | null;
 }
 
 export interface SqliteWorkflowStartQueueOptions {
@@ -81,6 +89,8 @@ export interface SqliteWorkflowStartQueueOptions {
    * `DEFAULT_START_RECLAIM_AFTER_MS` (the default run-lock lease).
    */
   reclaimAfterMs?: number;
+  /** Claims a start may get without completing before it is parked. Default `DEFAULT_START_MAX_CLAIMS`. */
+  maxClaims?: number;
   /** Time source for enqueue / claim timestamps and the reclaim cutoff. Default: `SystemWallClock`. */
   clock?: WallClock;
 }
@@ -88,27 +98,21 @@ export interface SqliteWorkflowStartQueueOptions {
 export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
   private readonly _t: string;
   readonly reclaimAfterMs: number;
+  readonly maxClaims: number;
   private readonly clock: WallClock;
+  private readonly db: SqliteDatabase;
 
-  private constructor(
-    private readonly db: SqliteDatabase,
-    table: string,
-    reclaimAfterMs: number,
-    clock: WallClock,
-  ) {
-    this._t = table;
-    this.reclaimAfterMs = reclaimAfterMs;
-    this.clock = clock;
+  private constructor(opts: SqliteWorkflowStartQueueOptions) {
+    this.db = opts.db;
+    this._t = opts.tableName ?? "promin_workflow_starts";
+    this.reclaimAfterMs = opts.reclaimAfterMs ?? DEFAULT_START_RECLAIM_AFTER_MS;
+    this.maxClaims = opts.maxClaims ?? DEFAULT_START_MAX_CLAIMS;
+    this.clock = opts.clock ?? SystemWallClock;
     this._setup();
   }
 
   static make(opts: SqliteWorkflowStartQueueOptions): SqliteWorkflowStartQueue {
-    return new SqliteWorkflowStartQueue(
-      opts.db,
-      opts.tableName ?? "promin_workflow_starts",
-      opts.reclaimAfterMs ?? DEFAULT_START_RECLAIM_AFTER_MS,
-      opts.clock ?? SystemWallClock,
-    );
+    return new SqliteWorkflowStartQueue(opts);
   }
 
   private _setup(): void {
@@ -127,9 +131,22 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
         claim_token   TEXT,
         heartbeat_at  INTEGER,
         requeued      INTEGER NOT NULL DEFAULT 0,
-        status        TEXT NOT NULL DEFAULT 'pending'
+        status        TEXT NOT NULL DEFAULT 'pending',
+        claim_count   INTEGER NOT NULL DEFAULT 0,
+        last_error    TEXT
       )
     `);
+    // Tables made before claim counting: add the columns.
+    const columns = new Set(
+      this.db
+        .query<{ name: string }>(`PRAGMA table_info(${t})`)
+        .all()
+        .map((c) => c.name),
+    );
+    if (!columns.has("claim_count")) {
+      this.db.run(`ALTER TABLE ${t} ADD COLUMN claim_count INTEGER NOT NULL DEFAULT 0`);
+    }
+    if (!columns.has("last_error")) this.db.run(`ALTER TABLE ${t} ADD COLUMN last_error TEXT`);
     // Most claims hit the pending partition — partial index keeps the
     // scan tight even when the queue accumulates claimed rows.
     this.db.run(
@@ -149,6 +166,8 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     const availableAt = params.keepAvailableAt
       ? "available_at"
       : "CASE WHEN status = 'pending' THEN NULL ELSE available_at END";
+    // `keepAvailableAt` (a wake-up, the recovery sweep) leaves a parked start parked.
+    const unpark = params.keepAvailableAt ? "0" : "status = 'parked'";
     const claimableNow = (r: { status: string; available_at: number | null } | null) =>
       r !== null && r.status === "pending" && (r.available_at === null || r.available_at <= now);
     return this.db.transaction((): WorkflowStartEnqueueResult => {
@@ -165,7 +184,11 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
            VALUES (?, ?, ?, ?, ?, ?, 'pending')
            ON CONFLICT (workflow_id) DO UPDATE SET
              requeued = (status = 'claimed'),
-             available_at = ${availableAt}
+             available_at = CASE WHEN ${unpark} THEN NULL ELSE ${availableAt} END,
+             -- A parked start queued again (an operator resumed its run): a fresh start.
+             claim_count = CASE WHEN ${unpark} THEN 0 ELSE claim_count END,
+             last_error = CASE WHEN ${unpark} THEN NULL ELSE last_error END,
+             status = CASE WHEN ${unpark} THEN 'pending' ELSE status END
            RETURNING id, status, available_at`,
         )
         .get(
@@ -247,6 +270,7 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
                 index: claimed.length,
               }),
               heartbeat_at: now,
+              claim_count: row.claim_count + 1,
             }),
           );
         }
@@ -256,7 +280,7 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       const stamp = this.db.query(
         `UPDATE ${t}
            SET status = 'claimed', available_at = NULL, claimed_at = ?, claimed_by = ?,
-               claim_token = ?, heartbeat_at = ?
+               claim_token = ?, heartbeat_at = ?, claim_count = claim_count + 1
          WHERE id = ?`,
       );
       for (const rec of claimed) {
@@ -294,7 +318,8 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
         .query(
           `UPDATE ${this._t}
              SET status = 'pending', requeued = 0, available_at = NULL, claimed_at = NULL,
-                 claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
+                 claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL,
+                 claim_count = 0, last_error = NULL
            WHERE id = ? AND status = 'claimed' AND claim_token = ? AND requeued = 1`,
         )
         .run(params.id, params.claimToken);
@@ -317,32 +342,99 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
   }
 
   async release(params: WorkflowStartReleaseParams): Promise<boolean> {
+    const now = this.clock.currentTimeMs();
+    if (params.error !== undefined) {
+      this._fail({
+        where: "id = ? AND claim_token = ?",
+        args: [params.id, params.claimToken],
+        error: params.error,
+        backoffFloorMs: Math.max(0, params.delayMs ?? 0),
+        now,
+      });
+      return this._changes() > 0;
+    }
     const delayMs = Math.max(0, params.delayMs ?? 0);
-    const availableAt = delayMs > 0 ? this.clock.currentTimeMs() + delayMs : null;
-    // A run enqueued again during the claim (`requeued`) is claimable at
-    // once: the delay was chosen from the state before that enqueue.
+    const availableAt = delayMs > 0 ? now + delayMs : null;
+    // A release without an error is no attempt: the claim is refunded. A run
+    // enqueued again during the claim (`requeued`) is claimable at once: the
+    // delay was chosen from the state before that enqueue.
     this.db
       .query(
         `UPDATE ${this._t}
            SET status = 'pending', requeued = 0,
                available_at = CASE WHEN requeued = 1 THEN NULL ELSE ? END, claimed_at = NULL,
-               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
+               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL,
+               claim_count = MAX(0, claim_count - 1)
          WHERE id = ? AND status = 'claimed' AND claim_token = ?`,
       )
       .run(availableAt, params.id, params.claimToken);
     return this._changes() > 0;
   }
 
-  async releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]> {
+  async releaseClaimsOf(params: {
+    readonly workerId: string;
+    readonly reason?: string;
+  }): Promise<WorkflowStartRecord[]> {
+    return this._fail({
+      where: "claimed_by = ?",
+      args: [params.workerId],
+      error: params.reason ?? DEAD_WORKER_START_ERROR,
+      now: this.clock.currentTimeMs(),
+    });
+  }
+
+  async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
+    const rows = this.db
+      .query<Row>(
+        `SELECT * FROM ${this._t} WHERE status = 'parked' ORDER BY enqueued_at ASC, id ASC LIMIT ?`,
+      )
+      .all(startListLimit(params));
+    return rows.map(rowToRecord);
+  }
+
+  async discardParked(params: { readonly id: string }): Promise<boolean> {
+    this.db.query(`DELETE FROM ${this._t} WHERE id = ? AND status = 'parked'`).run(params.id);
+    return this._changes() > 0;
+  }
+
+  /**
+   * End the claims matching `where` as failed, with `error` as their last
+   * error: parked once claimed `maxClaims` times, else pending — after the
+   * backoff curve (at least `backoffFloorMs`) when one is given (a worker
+   * reported the error), at once otherwise (its claimant died). A requeued
+   * start skips the backoff. Returns the rows as they now are.
+   */
+  private _fail(params: {
+    where: string;
+    args: Array<string | number>;
+    error: string;
+    backoffFloorMs?: number;
+    now: number;
+  }): WorkflowStartRecord[] {
+    const backoff =
+      params.backoffFloorMs === undefined
+        ? "NULL"
+        : `CASE WHEN requeued = 1 THEN NULL ELSE ? + MAX(?, MIN(${START_BACKOFF_MAX_MS},
+             ${START_BACKOFF_BASE_MS} * (1 << MIN(30, MAX(0, claim_count - 1))))) END`;
+    const backoffArgs =
+      params.backoffFloorMs === undefined ? [] : [params.now, params.backoffFloorMs];
     const rows = this.db
       .query<Row>(
         `UPDATE ${this._t}
-           SET status = 'pending', requeued = 0, available_at = NULL, claimed_at = NULL,
-               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
-         WHERE status = 'claimed' AND claimed_by = ?
+           SET status = CASE WHEN claim_count >= ? THEN 'parked' ELSE 'pending' END,
+               available_at = CASE WHEN claim_count >= ? THEN NULL ELSE ${backoff} END,
+               requeued = 0, claimed_at = NULL, claimed_by = NULL, claim_token = NULL,
+               heartbeat_at = NULL, last_error = ?
+         WHERE status = 'claimed' AND ${params.where}
          RETURNING *`,
       )
-      .all(params.workerId);
+      .all(
+        this.maxClaims,
+        this.maxClaims,
+        ...backoffArgs,
+        boundedStartError(params.error),
+        ...params.args,
+      );
     return rows.map(rowToRecord);
   }
 
@@ -364,14 +456,14 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
 
   /** Move claims whose last heartbeat is past the reclaim window back to pending. */
   private _sweepStale(nowMs: number): void {
-    this.db
-      .query(
-        `UPDATE ${this._t}
-           SET status = 'pending', requeued = 0, claimed_at = NULL, claimed_by = NULL,
-               claim_token = NULL, heartbeat_at = NULL
-         WHERE status = 'claimed' AND COALESCE(heartbeat_at, claimed_at) < ?`,
-      )
-      .run(nowMs - this.reclaimAfterMs);
+    // A claim gone stale (no heartbeat) counts as a failed one: its worker
+    // most likely died.
+    this._fail({
+      where: "COALESCE(heartbeat_at, claimed_at) < ?",
+      args: [nowMs - this.reclaimAfterMs],
+      error: STALE_START_ERROR,
+      now: nowMs,
+    });
   }
 }
 
@@ -389,5 +481,8 @@ function rowToRecord(r: Row): WorkflowStartRecord {
     ...(r.claim_token !== null && { claimToken: r.claim_token }),
     ...(r.heartbeat_at !== null && { heartbeatAt: r.heartbeat_at }),
     ...(r.requeued === 1 && { requeued: true }),
+    ...(r.claim_count > 0 && { claimCount: r.claim_count }),
+    ...(r.last_error !== null && { lastError: r.last_error }),
+    ...(r.status === "parked" && { parked: true }),
   };
 }
