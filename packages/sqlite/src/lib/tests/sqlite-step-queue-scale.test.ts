@@ -112,7 +112,7 @@ describe("SqliteStepQueue claim at scale", () => {
 
   it("a group that has used its starts is skipped however much history it has", async () => {
     const group = { groupName: "rate", groupMaxStarts: 2, groupWindowMs: 60_000 } as const;
-    /** The first claim of three fresh starts, after `history` settled ones out of the window. */
+    /** Claims of three fresh starts, after `history` settled ones out of the window. */
     const firstClaim = async (history: number) => {
       const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
       const { db, queue } = open({ clock });
@@ -134,12 +134,17 @@ describe("SqliteStepQueue claim at scale", () => {
         count: 3,
         make: (i) => ({ workflowId: `new-${i}`, stepName: "s", input: {}, ...group }),
       });
-      const start = performance.now();
       const claimed = await queue.claim({ workerId: "w", limit: 5 });
-      return { claimed, ms: performance.now() - start };
+      // A released claim gives its starts back, so the claim repeats.
+      for (const t of claimed) await queue.release({ taskId: t.id, claimToken: t.claimToken! });
+      const ms = await medianClaimMs(queue);
+      // Every timed claim had starts to give out.
+      expect(await queue.claim({ workerId: "w", limit: 5 })).toHaveLength(2);
+      return { claimed, ms };
     };
-    // The same first claim with no history: statement preparation and the
-    // machine's speed cancel out, so a loaded CI runner does not fail it.
+    // The same claim with no history: statement preparation and the
+    // machine's speed cancel out, and the median drops a stray pause (a GC
+    // after the bulk insert), so a loaded CI runner does not fail it.
     const baseline = await firstClaim(0);
     const deep = await firstClaim(BACKLOG);
     // Two starts fit the window; the settled history is not read.
