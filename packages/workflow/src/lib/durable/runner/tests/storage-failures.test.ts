@@ -34,7 +34,11 @@ type StorageMethod =
   | "completeWorkflow"
   | "failWorkflow"
   | "releaseLock"
-  | "heartbeat";
+  | "heartbeat"
+  | "appendPendingEntry"
+  | "completePendingEntry"
+  | "suspendWorkflow"
+  | "loadSignals";
 
 /** Make `method` reject `times` times (default once), then behave. Returns the call counter. */
 function failing(
@@ -89,6 +93,117 @@ function setup(params?: { split?: boolean }) {
 // ---------------------------------------------------------------------------
 // One-shot storage faults are retried, not turned into step failures
 // ---------------------------------------------------------------------------
+
+describe("a journal or suspend write that fails once", () => {
+  function chargeWorkflow(name: string) {
+    const events: string[] = [];
+    const wf = workflow<number>({ name, retry: { maxRetries: 1, baseDelayMs: 1 } })
+      .journaled("pay", function* (ctx: any) {
+        const charged = yield* ctx.activity(
+          "charge",
+          async () => {
+            events.push("charge");
+            return 42;
+          },
+          { compensate: async () => void events.push("refund") },
+        );
+        yield* ctx.activity("notify", async () => void events.push("notify"));
+        return charged;
+      })
+      .build();
+    return { wf, events };
+  }
+
+  it("completePendingEntry: the charge is recorded once, nothing is compensated", async () => {
+    const { clock, storage, runner } = setup();
+    const writes = failing(storage, "completePendingEntry");
+    const { wf, events } = chargeWorkflow("blip-journal-complete");
+
+    const r = await drive(clock, runner.runSafe({ workflow: wf, workflowId: "j-1", input: 1 }));
+    expect(r.error).toBeNull();
+    expect(writes.failures).toBe(1);
+    expect(events).toEqual(["charge", "notify"]);
+    expect((await storage.loadWorkflow("j-1"))!.status).toBe("completed");
+  });
+
+  it("appendPendingEntry: the activity runs once, nothing is compensated", async () => {
+    const { clock, storage, runner } = setup();
+    const writes = failing(storage, "appendPendingEntry");
+    const { wf, events } = chargeWorkflow("blip-journal-append");
+
+    const r = await drive(clock, runner.runSafe({ workflow: wf, workflowId: "j-2", input: 1 }));
+    expect(r.error).toBeNull();
+    expect(writes.failures).toBe(1);
+    expect(events).toEqual(["charge", "notify"]);
+  });
+
+  it("completePendingEntry that keeps failing: the run is abandoned, not failed or compensated", async () => {
+    const { clock, storage, runner } = setup();
+    const writes = failing(storage, "completePendingEntry", 100);
+    const { wf, events } = chargeWorkflow("blip-journal-exhausted");
+
+    const r = await drive(clock, runner.runSafe({ workflow: wf, workflowId: "j-5", input: 1 }));
+    expect(r.error).toBeInstanceOf(CheckpointError);
+    expect((r.error as CheckpointError).operation).toBe("completePendingEntry");
+    // One attempt and three retries, then the run is given up.
+    expect(writes.calls).toBe(4);
+    expect(events).toEqual(["charge"]);
+    expect((await storage.loadWorkflow("j-5"))!.status).not.toBe("failed");
+  });
+
+  it("completePendingEntry rejected by the fence: not retried", async () => {
+    const { clock, storage, runner } = setup();
+    let calls = 0;
+    (storage as unknown as Record<string, unknown>)["completePendingEntry"] = async () => {
+      calls++;
+      throw new FenceTokenMismatchError({
+        workflowId: "j-6",
+        expected: "fence-2",
+        provided: "fence-1",
+        message: "lock moved on",
+      });
+    };
+    const { wf, events } = chargeWorkflow("blip-journal-fence");
+
+    const r = await drive(clock, runner.runSafe({ workflow: wf, workflowId: "j-6", input: 1 }));
+    expect(r.error).toBeInstanceOf(FenceTokenMismatchError);
+    expect(calls).toBe(1);
+    expect(events).toEqual(["charge"]);
+  });
+
+  it("suspendWorkflow: a sleep-only run sleeps instead of failing", async () => {
+    const { clock, storage, runner } = setup();
+    const writes = failing(storage, "suspendWorkflow");
+    const wf = workflow<number>({ name: "blip-sleep" })
+      .step("a", ({ input }) => succeed(input))
+      .sleep("nap", 60_000)
+      .build();
+
+    const r = await drive(clock, runner.runSafe({ workflow: wf, workflowId: "j-3", input: 1 }));
+    expect(writes.failures).toBe(1);
+    const state = (await storage.loadWorkflow("j-3"))!;
+    expect(state.status).not.toBe("failed");
+    expect(state.steps["nap"]?.status).toBe("sleeping");
+    expect(
+      r.error === null || (r.error as { _tag?: string })._tag === "WorkflowSuspendedError",
+    ).toBe(true);
+  });
+
+  it("loadSignals: a signal wait parks instead of failing", async () => {
+    const { clock, storage, runner } = setup();
+    const writes = failing(storage, "loadSignals");
+    const wf = workflow<number>({ name: "blip-signal" })
+      .step("a", ({ input }) => succeed(input))
+      .waitForSignal("go", { signalName: "go" })
+      .build();
+
+    await drive(clock, runner.runSafe({ workflow: wf, workflowId: "j-4", input: 1 }));
+    expect(writes.failures).toBe(1);
+    const state = (await storage.loadWorkflow("j-4"))!;
+    expect(state.status).not.toBe("failed");
+    expect(state.steps["go"]?.status).toBe("waiting_for_signal");
+  });
+});
 
 describe("a storage write that fails once", () => {
   it("checkpointStep: the step is not run again and its rows are written once", async () => {

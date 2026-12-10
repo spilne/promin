@@ -20,6 +20,8 @@ import { failureExit } from "./journal-exit.ts";
 import { JournalNonDeterminismError } from "./journal-errors.ts";
 import { activityScope, nextPathInScope } from "./journaled-body-scope.ts";
 import type { FenceGuard } from "./workflow-storage.ts";
+import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
+import { checkpointWrite } from "./checkpoint-write.ts";
 
 /** Kinds of yield that check a recorded entry before replaying it. */
 export type JournalYieldKind = "activity" | "sleep" | "signal" | "child";
@@ -39,6 +41,7 @@ export class JournalCursor {
   readonly stepName: string;
   private readonly storage: JournalStore;
   private readonly guard: FenceGuard | undefined;
+  private readonly clock: WallClock;
   private readonly journal: readonly JournalEntry[];
   private readonly entries: Map<string, JournalEntry>;
   /**
@@ -55,11 +58,14 @@ export class JournalCursor {
     readonly journal: readonly JournalEntry[];
     readonly storage: JournalStore;
     readonly guard?: FenceGuard | undefined;
+    /** Time source for the journal writes' retry backoff. Default `SystemWallClock`. */
+    readonly clock?: WallClock | undefined;
   }) {
     this.workflowId = params.workflowId;
     this.stepName = params.stepName;
     this.storage = params.storage;
     this.guard = params.guard;
+    this.clock = params.clock ?? SystemWallClock;
     this.journal = params.journal;
     this.entries = new Map(params.journal.map((e) => [slotKey(e), e]));
   }
@@ -146,16 +152,25 @@ export class JournalCursor {
     readonly wakeAt?: Date | undefined;
   }): Promise<void> {
     const { slot, kind, name, payloadHash, wakeAt } = params;
-    await this.storage.appendPendingEntry({
+    // Retried, and a write that cannot be made abandons the run
+    // (`CheckpointError`): it never reaches the body as its own failure.
+    await checkpointWrite({
+      clock: this.clock,
       workflowId: this.workflowId,
       stepName: this.stepName,
-      activityIndex: slot.activityIndex,
-      branchPath: slot.branchPath,
-      activityName: name,
-      stepType: kind,
-      ...(payloadHash !== undefined && { payloadHash }),
-      ...(wakeAt !== undefined && { wakeAt }),
-      guard: this.guard,
+      operation: "appendPendingEntry",
+      write: () =>
+        this.storage.appendPendingEntry({
+          workflowId: this.workflowId,
+          stepName: this.stepName,
+          activityIndex: slot.activityIndex,
+          branchPath: slot.branchPath,
+          activityName: name,
+          stepType: kind,
+          ...(payloadHash !== undefined && { payloadHash }),
+          ...(wakeAt !== undefined && { wakeAt }),
+          guard: this.guard,
+        }),
     });
   }
 
@@ -171,13 +186,22 @@ export class JournalCursor {
     readonly exit: JournalExit;
   }): Promise<{ won: boolean; exit: JournalExit }> {
     const { slot, exit } = params;
-    const result: CompletePendingResult = await this.storage.completePendingEntry({
+    // Retried like `writePending`. A retry after a write that landed but
+    // whose answer was lost finds the slot completed with this same exit.
+    const result: CompletePendingResult = await checkpointWrite({
+      clock: this.clock,
       workflowId: this.workflowId,
       stepName: this.stepName,
-      activityIndex: slot.activityIndex,
-      branchPath: slot.branchPath,
-      exit,
-      guard: this.guard,
+      operation: "completePendingEntry",
+      write: () =>
+        this.storage.completePendingEntry({
+          workflowId: this.workflowId,
+          stepName: this.stepName,
+          activityIndex: slot.activityIndex,
+          branchPath: slot.branchPath,
+          exit,
+          guard: this.guard,
+        }),
     });
     // No stored exit means the entry is gone (purged under us): nothing to
     // follow, keep the local outcome.

@@ -4,12 +4,38 @@
 // has been delivered (or its stored deadline has passed).
 // ---------------------------------------------------------------------------
 
-import { eff, fail } from "@spilne/perfect-core";
+import { eff, fail, tryPromise, type Eff, type Throws } from "@spilne/perfect-core";
 import type { Codec } from "@spilne/perfect-core/connect";
-import { promiseOrDie } from "../../shared/eff.ts";
-import { SystemWallClock } from "../../shared/wall-clock.ts";
+import type { TaggedError } from "../../shared/tagged-error.ts";
+import { SystemWallClock, type WallClock } from "../../shared/wall-clock.ts";
+import { checkpointWrite } from "../checkpoint-write.ts";
 import { WorkflowSuspendedError, WorkflowTimeoutError } from "../durable-pipeline-error.ts";
 import { currentStepState, readPrev, type StepDefinition } from "../step-definition.ts";
+
+/**
+ * A storage call these steps depend on, retried; one that still fails
+ * fails the step with `CheckpointError`, so the runner abandons the run for
+ * a later resume instead of failing it on a transient storage error.
+ */
+function durableCall<A>(params: {
+  readonly clock: WallClock;
+  readonly workflowId: string;
+  readonly stepName: string;
+  readonly operation: string;
+  readonly call: () => Promise<A>;
+}): Eff<A, Throws<TaggedError>> {
+  return tryPromise(
+    () =>
+      checkpointWrite({
+        clock: params.clock,
+        workflowId: params.workflowId,
+        stepName: params.stepName,
+        operation: params.operation,
+        write: params.call,
+      }),
+    (error) => error as TaggedError,
+  );
+}
 
 export function createSleepStep(params: {
   readonly name: string;
@@ -46,14 +72,19 @@ export function createSleepStep(params: {
         }
 
         const wakeAt = new Date(clock.currentTimeMs() + ms);
-        yield* promiseOrDie(() =>
-          exec.storage.suspendWorkflow({
-            workflowId: exec.workflowId,
-            stepName: name,
-            stepUpdate: { status: "sleeping", stepType: "sleep", wakeAt },
-            guard: exec.guard,
-          }),
-        );
+        yield* durableCall({
+          clock,
+          workflowId: exec.workflowId,
+          stepName: name,
+          operation: "suspendWorkflow",
+          call: () =>
+            exec.storage.suspendWorkflow({
+              workflowId: exec.workflowId,
+              stepName: name,
+              stepUpdate: { status: "sleeping", stepType: "sleep", wakeAt },
+              guard: exec.guard,
+            }),
+        });
         return yield* fail(
           new WorkflowSuspendedError({
             workflowId: exec.workflowId,
@@ -84,9 +115,13 @@ export function createWaitForSignalStep(params: {
       const clock = execParams.clock ?? SystemWallClock;
       return eff(function* () {
         // Check if signal has been delivered
-        const signals = yield* promiseOrDie(() =>
-          execParams.storage.loadSignals(execParams.workflowId),
-        );
+        const signals = yield* durableCall({
+          clock,
+          workflowId: execParams.workflowId,
+          stepName: name,
+          operation: "loadSignals",
+          call: () => execParams.storage.loadSignals(execParams.workflowId),
+        });
         const signal = signals.find((s) => s.signalName === signalName);
 
         if (signal) {
@@ -118,19 +153,24 @@ export function createWaitForSignalStep(params: {
           : timeoutMs != null
             ? new Date(clock.currentTimeMs() + timeoutMs)
             : undefined;
-        yield* promiseOrDie(() =>
-          execParams.storage.suspendWorkflow({
-            workflowId: execParams.workflowId,
-            stepName: name,
-            stepUpdate: {
-              status: "waiting_for_signal",
-              stepType: "signal",
-              signalName,
-              signalTimeoutAt,
-            },
-            guard: execParams.guard,
-          }),
-        );
+        yield* durableCall({
+          clock,
+          workflowId: execParams.workflowId,
+          stepName: name,
+          operation: "suspendWorkflow",
+          call: () =>
+            execParams.storage.suspendWorkflow({
+              workflowId: execParams.workflowId,
+              stepName: name,
+              stepUpdate: {
+                status: "waiting_for_signal",
+                stepType: "signal",
+                signalName,
+                signalTimeoutAt,
+              },
+              guard: execParams.guard,
+            }),
+        });
         return yield* fail(
           new WorkflowSuspendedError({
             workflowId: execParams.workflowId,

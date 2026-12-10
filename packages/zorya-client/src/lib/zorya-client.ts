@@ -14,8 +14,12 @@
 // stamps the attempt / chunk ids that make locks and appends repeatable),
 // registry heartbeats, the start-queue protocol (claims carry a `claimId`),
 // advertisements, and triggers with a `workflowId` (fixed before sending).
-// A worker's writes therefore ride out a Zorya restart instead of failing
-// the run.
+// The same requests are resent when Zorya answers with a transient error —
+// 500, 502, 503 or 504 (it lost its database for a moment, a proxy timed
+// out) — since that answer may come after the request was applied. A 429
+// is always resent: it was refused, not applied. `Retry-After` is honored
+// within the same budget. A worker's writes therefore ride out a Zorya
+// restart or blip instead of failing the run.
 // ---------------------------------------------------------------------------
 
 import {
@@ -361,10 +365,11 @@ export class ZoryaClient {
 
 /**
  * Wrap `fetch` so a request the server never handled — the connection was
- * refused, or the server answered 503 while shutting down — is sent again
- * with capped exponential backoff, for at most `maxElapsedMs` in total. A
- * request cut off mid-flight is resent only when `isRetrySafeRequest`
- * holds for it.
+ * refused, the server answered 503 while shutting down, or 429 — is sent
+ * again with capped exponential backoff, for at most `maxElapsedMs` in
+ * total. A request cut off mid-flight, or answered with a transient 5xx, is
+ * resent only when `isRetrySafeRequest` holds for it. A `Retry-After` wait
+ * replaces the backoff delay when it is longer.
  */
 function retryingFetch(params: {
   fetch: FetchLike;
@@ -378,7 +383,9 @@ function retryingFetch(params: {
   return async (req) => {
     const startedAt = clock.currentTimeMs();
     let delayMs = initialDelayMs;
-    let midFlightSafe: boolean | undefined;
+    let safe: boolean | undefined;
+    const retrySafe = async (): Promise<boolean> =>
+      (safe ??= await isRetrySafeRequest(req.clone() as Request));
     for (;;) {
       const attempt = req.clone() as Request;
       let res: Response | undefined;
@@ -389,20 +396,20 @@ function retryingFetch(params: {
         if (isConnectRefused(err)) {
           error = err;
         } else if (isDroppedMidFlight(err)) {
-          midFlightSafe ??= await isRetrySafeRequest(req.clone() as Request);
-          if (!midFlightSafe) throw err;
+          if (!(await retrySafe())) throw err;
           error = err;
         } else {
           throw err;
         }
       }
-      if (res && !(res.status === 503 && (await isShuttingDown(res)))) return res;
+      if (res && !(await shouldResend({ res, retrySafe }))) return res;
+      const waitMs = Math.max(delayMs, res ? retryAfterMs({ res, clock }) : 0);
       const elapsed = clock.currentTimeMs() - startedAt;
-      if (elapsed + delayMs > maxElapsedMs) {
+      if (elapsed + waitMs > maxElapsedMs) {
         if (res) return res;
         throw error;
       }
-      await new Promise<void>((resolve) => clock.setTimeout(resolve, delayMs));
+      await new Promise<void>((resolve) => clock.setTimeout(resolve, waitMs));
       delayMs = Math.min(delayMs * 2, maxDelayMs);
     }
   };
@@ -452,6 +459,31 @@ async function isRetrySafeRequest(req: Request): Promise<boolean> {
   if (path.endsWith("/api/advertisements") || path.includes("/api/advertisements/")) return true;
   if (/\/api\/workflows\/[^/]+\/runs$/.test(path)) return typeof body.workflowId === "string";
   return false;
+}
+
+/** Transient server answers: the request may have been applied, so resend only a retry-safe one. */
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([500, 502, 503, 504]);
+
+/** Whether an answered request should be sent again (see `retryingFetch`). */
+async function shouldResend(params: {
+  res: Response;
+  retrySafe: () => Promise<boolean>;
+}): Promise<boolean> {
+  const { status } = params.res;
+  if (status === 429) return true;
+  if (status === 503 && (await isShuttingDown(params.res))) return true;
+  if (TRANSIENT_STATUSES.has(status)) return params.retrySafe();
+  return false;
+}
+
+/** The server's `Retry-After` (seconds or an HTTP date) as a wait in ms; 0 without one. */
+function retryAfterMs(params: { res: Response; clock: WallClock }): number {
+  const raw = params.res.headers.get("retry-after");
+  if (raw === null) return 0;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000);
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? 0 : Math.max(0, at - params.clock.currentTimeMs());
 }
 
 /** True for Zorya's own 503 while it stops (no route ran). */

@@ -15,6 +15,7 @@ import { InMemoryWorkflowStorage } from "../in-memory-storage.ts";
 import { AmbiguousActivityOutcome } from "../durable-pipeline-error.ts";
 import type { CompletePendingResult, JournalEntry, JournalStore } from "../activity-journal.ts";
 import type { LoadJournalParams } from "../workflow-storage.ts";
+import { SystemWallClock, type WallClock } from "../../shared/wall-clock.ts";
 
 // ---------------------------------------------------------------------------
 // Crash-injecting storage — stamps a `pending` row like the real engine, then
@@ -26,9 +27,18 @@ import type { LoadJournalParams } from "../workflow-storage.ts";
 class CrashBetweenPhasesStorage extends InMemoryWorkflowStorage {
   private crashOnCompletion: Set<string> = new Set();
 
-  /** Schedule one crash: the next completePendingEntry for this index throws. */
+  /**
+   * Schedule a crash: every completePendingEntry for this index throws until
+   * `restart()`, as no write reaches storage from a process that died (a
+   * single failure is a transient error, which the engine retries).
+   */
   armCrashAfterPending(stepName: string, activityIndex: number) {
     this.crashOnCompletion.add(`${stepName}\x00${activityIndex}`);
+  }
+
+  /** The crashed process is gone: a new one writes normally. */
+  restart() {
+    this.crashOnCompletion.clear();
   }
 
   override async completePendingEntry(params: {
@@ -39,12 +49,22 @@ class CrashBetweenPhasesStorage extends InMemoryWorkflowStorage {
   }): Promise<CompletePendingResult> {
     const key = `${params.stepName}\x00${params.activityIndex}`;
     if (this.crashOnCompletion.has(key)) {
-      this.crashOnCompletion.delete(key);
       throw new Error("simulated worker crash between phases");
     }
     return super.completePendingEntry(params);
   }
 }
+
+/** A clock whose timers fire at once, so the engine's write retries take no real time. */
+const instantClock: WallClock = {
+  now: () => SystemWallClock.now(),
+  currentTimeMs: () => SystemWallClock.currentTimeMs(),
+  setTimeout: (fn) => {
+    queueMicrotask(fn);
+    return { clear: () => {} };
+  },
+  setInterval: (fn, ms) => SystemWallClock.setInterval(fn, ms),
+};
 
 // ---------------------------------------------------------------------------
 // A custom storage with only the single-write journal methods (no pending
@@ -153,6 +173,7 @@ describe("journaled activity — crash between phases (non-idempotent)", () => {
         workflowId: "wf-crash",
         stepName: "step",
         storage,
+        clock: instantClock,
         body: function* (ctx) {
           return yield* ctx.activity("charge", async () => {
             ranTimes++;
@@ -161,6 +182,7 @@ describe("journaled activity — crash between phases (non-idempotent)", () => {
         },
       }),
     ).rejects.toThrow("simulated worker crash");
+    storage.restart();
 
     // Confirm the row is pending.
     const journal = await storage.loadJournal({ workflowId: "wf-crash", stepName: "step" });
@@ -200,11 +222,13 @@ describe("journaled activity — crash between phases (non-idempotent)", () => {
         workflowId: "wf-diag",
         stepName: "step",
         storage,
+        clock: instantClock,
         body: function* (ctx) {
           return yield* ctx.activity("charge", async () => 1);
         },
       }),
     ).rejects.toThrow("simulated worker crash");
+    storage.restart();
 
     try {
       await runJournaledStep<unknown, unknown, number>({
@@ -254,9 +278,11 @@ describe("journaled activity — crash between phases (idempotent)", () => {
         workflowId: "wf-idem",
         stepName: "step",
         storage,
+        clock: instantClock,
         body,
       }),
     ).rejects.toThrow("simulated worker crash");
+    storage.restart();
 
     expect(ranTimes).toBe(1);
 
@@ -304,9 +330,11 @@ describe("journaled activity — crash between phases (idempotent)", () => {
         workflowId: "wf-idem-2",
         stepName: "step",
         storage,
+        clock: instantClock,
         body,
       }),
     ).rejects.toThrow();
+    storage.restart();
     await runJournaledStep({
       input: undefined,
       prev: undefined,

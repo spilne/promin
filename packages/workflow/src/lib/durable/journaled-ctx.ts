@@ -106,6 +106,7 @@ export function makeCtx<Input, Prev>(params: {
     journal: params.journal,
     storage: params.storage,
     guard,
+    clock: params.clock,
   });
   const compensations = new CompensationStack(cursor);
   const usage = createStepUsageMeter({
