@@ -145,6 +145,12 @@ export const CLAIM_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
  */
 export interface WorkflowStartQueue {
   /**
+   * The reclaim window (ms): a claim with no heartbeat for this long goes
+   * back to pending. Workers keep their claim heartbeat well under it; the
+   * claim route tells them its value.
+   */
+  readonly reclaimAfterMs: number;
+  /**
    * Queue a start. Idempotent on `workflowId`: while a record for the run
    * exists, returns its id with `created: false`. A pending record becomes
    * claimable at once (unless `keepAvailableAt`); a claimed one is marked
@@ -252,7 +258,7 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
   private readonly records = new Map<string, WorkflowStartRecord>();
   /** Record id by workflow id: one record per run. */
   private readonly byWorkflowId = new Map<string, string>();
-  private readonly reclaimAfterMs: number;
+  readonly reclaimAfterMs: number;
   private readonly clock: WallClock;
   private seq = 0;
 

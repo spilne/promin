@@ -67,8 +67,27 @@ export interface ZoryaClientConfig {
    * doubling to 2 s between attempts. `{ maxElapsedMs: 0 }` disables it.
    */
   retry?: { maxElapsedMs?: number; initialDelayMs?: number; maxDelayMs?: number };
-  /** Time source for the retry backoff. Default: `SystemWallClock`. */
+  /**
+   * Longest one HTTP attempt may take (ms) before it is aborted. A timed-out
+   * attempt is treated like a dropped connection: resent when the request
+   * is safe to apply twice, otherwise reported. Default
+   * `DEFAULT_REQUEST_TIMEOUT_MS`; `0` disables it.
+   */
+  requestTimeoutMs?: number;
+  /** Time source for the retry backoff and request timeouts. Default: `SystemWallClock`. */
   clock?: WallClock;
+}
+
+/** Default per-attempt HTTP timeout of a `ZoryaClient` (ms). */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+/** An HTTP attempt took longer than the client's `requestTimeoutMs`. */
+export class RequestTimeoutError extends Error {
+  readonly code = "ETIMEDOUT";
+  constructor(params: { readonly url: string; readonly timeoutMs: number }) {
+    super(`request to ${params.url} timed out after ${params.timeoutMs} ms`);
+    this.name = "RequestTimeoutError";
+  }
 }
 
 export class ZoryaClient {
@@ -93,9 +112,14 @@ export class ZoryaClient {
     const base = config.url.replace(/\/$/, "");
     this.url = base;
     this.apiKey = config.apiKey;
+    const clock = config.clock ?? SystemWallClock;
     this.fetch = retryingFetch({
-      fetch: config.fetch ?? ((req) => globalThis.fetch(req)),
-      clock: config.clock ?? SystemWallClock,
+      fetch: timedFetch({
+        fetch: config.fetch ?? ((req) => globalThis.fetch(req)),
+        clock,
+        timeoutMs: config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+      }),
+      clock,
       maxElapsedMs: config.retry?.maxElapsedMs ?? 30_000,
       initialDelayMs: config.retry?.initialDelayMs ?? 100,
       maxDelayMs: config.retry?.maxDelayMs ?? 2_000,
@@ -285,7 +309,13 @@ export class ZoryaClient {
     workflowSpecs: ReadonlyArray<{ name: string; versions: readonly string[] }>;
     workerId?: string;
     limit?: number;
-  }): Promise<ReadonlyArray<WorkflowStartClaim>> {
+    /**
+     * Id of this claim. Pass the id of an earlier call whose answer never
+     * arrived to get the starts it claimed back instead of stranding them.
+     * Default: a fresh id.
+     */
+    claimId?: string;
+  }): Promise<WorkflowStartClaimBatch> {
     const req = new Request(`${this.url}/api/worker-protocol/claim-starts`, {
       method: "POST",
       headers: this.headers,
@@ -297,14 +327,17 @@ export class ZoryaClient {
         workerId: params.workerId,
         limit: params.limit ?? 10,
         // A resend of this call (its answer lost) gets the same starts back.
-        claimId: crypto.randomUUID(),
+        claimId: params.claimId ?? crypto.randomUUID(),
       }),
     });
     const res = await this.fetch(req);
     const text = await res.text();
     if (!res.ok) throw new Error(`claimWorkflowStarts failed: ${res.status} ${text}`);
-    const body = JSON.parse(text) as { starts?: WorkflowStartClaim[] };
-    return body.starts ?? [];
+    const body = JSON.parse(text) as { starts?: WorkflowStartClaim[]; reclaimAfterMs?: number };
+    const starts: WorkflowStartClaim[] = body.starts ?? [];
+    return typeof body.reclaimAfterMs === "number"
+      ? Object.assign(starts, { reclaimAfterMs: body.reclaimAfterMs })
+      : starts;
   }
 
   /**
@@ -415,6 +448,45 @@ function retryingFetch(params: {
   };
 }
 
+/**
+ * Wrap `fetch` so each attempt is aborted after `timeoutMs` (on `clock`),
+ * rejecting with `RequestTimeoutError`. `timeoutMs <= 0` leaves it as is.
+ */
+function timedFetch(params: { fetch: FetchLike; clock: WallClock; timeoutMs: number }): FetchLike {
+  const { fetch, clock, timeoutMs } = params;
+  if (!(timeoutMs > 0)) return fetch;
+  return async (req) => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = clock.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    const onAbort = () => controller.abort();
+    req.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const attempt = fetch(new Request(req, { signal: controller.signal }));
+      const timeout = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener(
+          "abort",
+          () => {
+            if (timedOut) reject(new RequestTimeoutError({ url: req.url, timeoutMs }));
+          },
+          { once: true },
+        );
+      });
+      timeout.catch(() => {});
+      return await Promise.race([attempt, timeout]);
+    } catch (error) {
+      if (timedOut) throw new RequestTimeoutError({ url: req.url, timeoutMs });
+      throw error;
+    } finally {
+      timer.clear();
+      req.signal?.removeEventListener("abort", onAbort);
+    }
+  };
+}
+
 /** The connection was refused: the request never reached the server. */
 function isConnectRefused(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
@@ -425,6 +497,8 @@ function isConnectRefused(err: unknown): boolean {
 
 /** The connection dropped mid-request: the server may have applied it. */
 function isDroppedMidFlight(err: unknown): boolean {
+  // A timed-out attempt may or may not have been applied, like a dropped one.
+  if (err instanceof RequestTimeoutError) return true;
   const code = (err as { code?: unknown } | null)?.code;
   if (code === "ECONNRESET" || code === "ConnectionClosed") return true;
   const message = (err as { message?: unknown } | null)?.message;
@@ -495,6 +569,14 @@ async function isShuttingDown(res: Response): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * What a claim call answered: the claimed starts, with the server queue's
+ * reclaim window when it sent one.
+ */
+export type WorkflowStartClaimBatch = ReadonlyArray<WorkflowStartClaim> & {
+  readonly reclaimAfterMs?: number;
+};
 
 /**
  * A claimed start. It names the run, not its input: the worker drives the

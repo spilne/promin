@@ -296,7 +296,18 @@ export class ZoryaWorker {
   private readonly config: ZoryaWorkerConfig;
   private readonly clock: WallClock;
   private readonly concurrency: number;
-  private readonly claimHeartbeatMs: number;
+  /** Claim heartbeat in use: the configured one, held under the server's reclaim window. */
+  private claimHeartbeatMs: number;
+  /** Whether `claimHeartbeatMs` was set explicitly (an unsafe value is then reported). */
+  private readonly claimHeartbeatConfigured: boolean;
+  /** Reclaim window the server last reported; the heartbeat is held under it. */
+  private reclaimAfterMs: number | undefined;
+  /**
+   * Id of a claim call that got no answer: the next call reuses it, so the
+   * server hands back the starts that call claimed instead of stranding
+   * them until its reclaim window.
+   */
+  private pendingClaimId: string | undefined;
   private readonly lockedRetryDelayMs: number;
   /** Every definition hosted (workflows, previous versions, children). */
   private readonly hosted: Workflow<unknown, unknown>[];
@@ -362,6 +373,7 @@ export class ZoryaWorker {
     const poll =
       config.pollWorkflowStarts === false ? undefined : (config.pollWorkflowStarts ?? {});
     this.claimHeartbeatMs = poll?.claimHeartbeatMs ?? 30_000;
+    this.claimHeartbeatConfigured = poll?.claimHeartbeatMs !== undefined;
     this.lockedRetryDelayMs = config.lockedRetryDelayMs ?? 5_000;
     this.hosted = workflowClosure(config.workflows);
     this.byNameAndVersion = buildVersionIndex(this.hosted);
@@ -673,11 +685,16 @@ export class ZoryaWorker {
     if (free <= 0) return "idle";
     const limit = Math.min(free, 100);
     this.counters.claimCalls++;
+    const claimId = (this.pendingClaimId ??= crypto.randomUUID());
     const claims = await this.client.claimWorkflowStarts({
       workflowSpecs: this.workflowSpecs(),
       workerId: this.workerId,
       limit,
+      claimId,
     });
+    // Answered: the next call claims afresh.
+    this.pendingClaimId = undefined;
+    if (claims.reclaimAfterMs !== undefined) this.agreeClaimHeartbeat(claims.reclaimAfterMs);
     this.counters.claimed += claims.length;
     if (this.stopping) {
       await Promise.all(
@@ -693,6 +710,28 @@ export class ZoryaWorker {
     }
     for (const claim of claims) this.launch(claim);
     return claims.length === limit ? "again" : "idle";
+  }
+
+  /**
+   * Hold the claim heartbeat at a third of the server's reclaim window at
+   * most, so a claim stays alive through a missed beat or two. An explicit
+   * `claimHeartbeatMs` above that is reported once and lowered.
+   */
+  private agreeClaimHeartbeat(reclaimAfterMs: number): void {
+    if (this.reclaimAfterMs === reclaimAfterMs || !(reclaimAfterMs > 0)) return;
+    this.reclaimAfterMs = reclaimAfterMs;
+    const ceiling = Math.max(1, Math.floor(reclaimAfterMs / 3));
+    if (this.claimHeartbeatMs <= ceiling) return;
+    if (this.claimHeartbeatConfigured) {
+      this.report({
+        phase: "heartbeat",
+        error: new Error(
+          `claimHeartbeatMs ${this.claimHeartbeatMs} is too close to the server's reclaim window ` +
+            `(${reclaimAfterMs} ms): using ${ceiling} ms`,
+        ),
+      });
+    }
+    this.claimHeartbeatMs = ceiling;
   }
 
   /**

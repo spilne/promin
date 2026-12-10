@@ -6,6 +6,7 @@
 // release carry the claim token from the claim (JSON body `{ claimToken }`).
 //
 //   POST /api/worker-protocol/claim-starts            { workflowSpecs, workerId?, limit?, claimId? }
+//                                                     → { starts, reclaimAfterMs }
 //   POST /api/worker-protocol/heartbeat-start/:id     { claimToken }           → { ok }
 //   POST /api/worker-protocol/complete-start/:id      { claimToken }           → { ok }
 //   POST /api/worker-protocol/release-start/:id       { claimToken, delayMs? } → { ok }
@@ -45,7 +46,9 @@ export function claimWorkflowStarts(
       req,
       schema: ClaimStartsRequestSchema,
     });
-    if (workflowSpecs.length === 0) return json(200, { starts: [] });
+    if (workflowSpecs.length === 0) {
+      return json(200, { starts: [], reclaimAfterMs: queue.reclaimAfterMs });
+    }
     const claimed = await queue.claim({
       workflowSpecs,
       ...(workerId !== undefined && { workerId }),
@@ -79,7 +82,8 @@ export function claimWorkflowStarts(
       }
     }
     if (starts.length > 0) onClaimed?.(starts);
-    return json(200, { starts });
+    // The reclaim window, so the worker keeps its claim heartbeat under it.
+    return json(200, { starts, reclaimAfterMs: queue.reclaimAfterMs });
   };
 }
 

@@ -1,4 +1,11 @@
-export { ZoryaClient, type ZoryaClientConfig, type WorkflowStartClaim } from "./zorya-client.ts";
+export {
+  ZoryaClient,
+  DEFAULT_REQUEST_TIMEOUT_MS,
+  RequestTimeoutError,
+  type ZoryaClientConfig,
+  type WorkflowStartClaim,
+  type WorkflowStartClaimBatch,
+} from "./zorya-client.ts";
 export {
   ZoryaWorker,
   ZoryaWorkerBuilder,

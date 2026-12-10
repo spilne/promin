@@ -87,7 +87,7 @@ export interface SqliteWorkflowStartQueueOptions {
 
 export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
   private readonly _t: string;
-  private readonly _reclaimAfterMs: number;
+  readonly reclaimAfterMs: number;
   private readonly clock: WallClock;
 
   private constructor(
@@ -97,7 +97,7 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     clock: WallClock,
   ) {
     this._t = table;
-    this._reclaimAfterMs = reclaimAfterMs;
+    this.reclaimAfterMs = reclaimAfterMs;
     this.clock = clock;
     this._setup();
   }
@@ -279,7 +279,7 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
          WHERE id = ? AND status = 'claimed' AND claim_token = ?
            AND COALESCE(heartbeat_at, claimed_at) >= ?`,
       )
-      .run(now, params.id, params.claimToken, now - this._reclaimAfterMs);
+      .run(now, params.id, params.claimToken, now - this.reclaimAfterMs);
     return this._changes() > 0;
   }
 
@@ -371,7 +371,7 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
                claim_token = NULL, heartbeat_at = NULL
          WHERE status = 'claimed' AND COALESCE(heartbeat_at, claimed_at) < ?`,
       )
-      .run(nowMs - this._reclaimAfterMs);
+      .run(nowMs - this.reclaimAfterMs);
   }
 }
 

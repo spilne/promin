@@ -57,7 +57,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
   static readonly schema = workflowStarts;
 
   private readonly db: DrizzleDb;
-  private readonly reclaimAfterMs: number;
+  readonly reclaimAfterMs: number;
 
   constructor(config: PgWorkflowStartQueueConfig) {
     this.db = config.db;

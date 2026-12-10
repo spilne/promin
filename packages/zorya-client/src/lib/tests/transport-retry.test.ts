@@ -96,3 +96,47 @@ describe("ZoryaClient transport retries", () => {
     expect(server.seen.requests).toBeGreaterThan(1);
   });
 });
+
+describe("ZoryaClient request timeouts", () => {
+  it("aborts a hung attempt and resends a retry-safe call", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const handler = createWorkflowStorageHandler(storage);
+    let requests = 0;
+    const fetch = async (req: Request): Promise<Response> => {
+      requests++;
+      // The first attempt never answers.
+      if (requests === 1) return new Promise<Response>(() => {});
+      return handler(req);
+    };
+    const clock = FakeWallClock.create(0);
+    const client = new ZoryaClient({
+      url: "http://zorya.test",
+      clock,
+      fetch,
+      requestTimeoutMs: 1_000,
+    });
+
+    expect(await drive(clock, client.storage.loadWorkflowStatus("nope"))).toBeNull();
+    expect(requests).toBe(2);
+  });
+
+  it("reports a timed-out call that is not safe to resend", async () => {
+    let requests = 0;
+    const fetch = async (): Promise<Response> => {
+      requests++;
+      return new Promise<Response>(() => {});
+    };
+    const clock = FakeWallClock.create(0);
+    const client = new ZoryaClient({
+      url: "http://zorya.test",
+      clock,
+      fetch,
+      requestTimeoutMs: 1_000,
+    });
+
+    await expect(
+      drive(clock, client.storage.purgeCompleted({ olderThanMs: 0, limit: 1 })),
+    ).rejects.toThrow(/timed out after 1000 ms/);
+    expect(requests).toBe(1);
+  });
+});

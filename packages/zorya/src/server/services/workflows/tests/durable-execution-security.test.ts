@@ -128,7 +128,7 @@ describe("durable execution security paths", () => {
       }),
     );
 
-    expect(await response.json()).toEqual({ starts: [] });
+    expect(await response.json()).toEqual({ starts: [], reclaimAfterMs: starts.reclaimAfterMs });
     expect(await starts.list()).toEqual([]);
     expect(await storage.loadWorkflow("queued-revoked")).toMatchObject({
       status: "failed",
@@ -221,7 +221,7 @@ describe("durable execution security paths", () => {
       }),
     );
 
-    expect(await response.json()).toEqual({ starts: [] });
+    expect(await response.json()).toEqual({ starts: [], reclaimAfterMs: starts.reclaimAfterMs });
     const [released] = await starts.list();
     expect(released).toMatchObject({ workflowId: "retry-security" });
     expect(released).not.toHaveProperty("claimToken");
