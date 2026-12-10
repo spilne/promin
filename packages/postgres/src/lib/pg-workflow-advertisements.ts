@@ -28,6 +28,7 @@ import {
   DEFAULT_ADVERTISEMENT_TTL_MS,
   DEFAULT_KNOWN_WORKFLOW_RETENTION_MS,
   type AdvertisedWorkflow,
+  type AdvertisedWorkflowName,
   type AdvertisementEntry,
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
@@ -91,6 +92,18 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
     });
   }
 
+  async touch(workerId: string): Promise<boolean> {
+    // In-place update of the worker's rows by the database clock: no
+    // delete + insert (no dead tuples per worker per tick beyond the
+    // updated versions), and only rows still live count.
+    const rows = await this.db
+      .update(workflowAdvertisements)
+      .set({ advertisedAt: sql`NOW()` })
+      .where(and(eq(workflowAdvertisements.workerId, workerId), this.live()))
+      .returning({ workerId: workflowAdvertisements.workerId });
+    return rows.length > 0;
+  }
+
   async remove(workerId: string): Promise<void> {
     await this.db
       .update(workflowAdvertisements)
@@ -130,10 +143,25 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
   }
 
   async known(): Promise<AdvertisedWorkflow[]> {
-    return this.freshestPerWorkflow(
-      Number.isFinite(this.knownRetentionMs)
-        ? sql`${workflowAdvertisements.advertisedAt} > ${this.before(this.knownRetentionMs)}`
-        : sql`TRUE`,
+    return this.freshestPerWorkflow(this.retained());
+  }
+
+  async names(params?: { known?: boolean }): Promise<AdvertisedWorkflowName[]> {
+    const where = params?.known ? this.retained() : this.live();
+    const rows = await this.db
+      .selectDistinct({
+        workflowName: workflowAdvertisements.workflowName,
+        version: workflowAdvertisements.version,
+      })
+      .from(workflowAdvertisements)
+      .where(where)
+      // DISTINCT orders only by selected columns: versionless first.
+      .orderBy(
+        workflowAdvertisements.workflowName,
+        sql`${workflowAdvertisements.version} ASC NULLS FIRST`,
+      );
+    return rows.map((r) =>
+      r.version === null ? { name: r.workflowName } : { name: r.workflowName, version: r.version },
     );
   }
 
@@ -191,6 +219,13 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
     const current = isNull(workflowAdvertisements.withdrawnAt);
     if (!Number.isFinite(this.ttlMs)) return current;
     return and(current, sql`${workflowAdvertisements.advertisedAt} > ${this.before(this.ttlMs)}`)!;
+  }
+
+  /** Advertisements within the known-workflow retention, withdrawn or not. */
+  private retained(): SQL {
+    return Number.isFinite(this.knownRetentionMs)
+      ? sql`${workflowAdvertisements.advertisedAt} > ${this.before(this.knownRetentionMs)}`
+      : sql`TRUE`;
   }
 
   /** `NOW()` minus `ms`, on the database clock. */

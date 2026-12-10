@@ -510,6 +510,7 @@ exports[`entry points — exported names match the snapshot 1`] = `
   ],
   "./distributed": [
     "type AdvertisedWorkflow",
+    "type AdvertisedWorkflowName",
     "type AdvertisementEntry",
     "assertValidGroupLimits",
     "boundedStartError",

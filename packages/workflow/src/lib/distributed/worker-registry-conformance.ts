@@ -97,15 +97,42 @@ export function workerRegistryConformance(params: {
       await registry.register({ workerId: "w-1", capabilities: [], concurrency: 1 });
       const before = (await registry.list())[0]!.lastHeartbeat;
       await elapse(tolerance + 10);
-      await registry.heartbeat("w-1");
+      expect(await registry.heartbeat("w-1")).toBe(true);
       const after = (await registry.list())[0]!.lastHeartbeat;
       expect(after.getTime()).toBeGreaterThan(before.getTime());
     });
 
-    it("silently no-ops on unknown worker", async () => {
+    it("keeps a draining worker alive", async () => {
       const { registry } = await fresh();
-      await registry.heartbeat("nobody");
+      await registry.register({ workerId: "w-1", capabilities: [], concurrency: 1 });
+      await registry.drain("w-1");
+      expect(await registry.heartbeat("w-1")).toBe(true);
+    });
+
+    it("answers false for an unknown worker, changing nothing", async () => {
+      const { registry } = await fresh();
+      expect(await registry.heartbeat("nobody")).toBe(false);
       expect(await registry.list()).toHaveLength(0);
+    });
+
+    it("answers false for a dead or retired worker, which stays so", async () => {
+      const { registry, elapse } = await fresh();
+      await registry.register({ workerId: "dead", capabilities: [], concurrency: 1 });
+      await registry.register({ workerId: "gone", capabilities: [], concurrency: 1 });
+      await elapse(tolerance + 10);
+      await registry.detectDead(1);
+      await registry.register({ workerId: "gone", capabilities: [], concurrency: 1 });
+      await registry.deregister("gone");
+      const before = await registry.list();
+      expect(await registry.heartbeat("dead")).toBe(false);
+      expect(await registry.heartbeat("gone")).toBe(false);
+      const after = await registry.list();
+      const byId = (rows: typeof after) => new Map(rows.map((w) => [w.workerId, w]));
+      expect(byId(after).get("dead")?.status).toBe("dead");
+      expect(byId(after).get("gone")?.status).toBe("retired");
+      expect(byId(after).get("dead")?.lastHeartbeat.getTime()).toBe(
+        byId(before).get("dead")?.lastHeartbeat.getTime(),
+      );
     });
   });
 

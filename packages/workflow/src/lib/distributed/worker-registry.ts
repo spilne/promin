@@ -39,8 +39,12 @@ export interface WorkerRegistry {
     metadata?: Record<string, unknown>;
   }): Promise<void>;
 
-  /** Update heartbeat timestamp for a worker. */
-  heartbeat(workerId: string): Promise<void>;
+  /**
+   * Bump the heartbeat of an active or draining worker. Resolves false,
+   * changing nothing, when the worker is unknown, dead or retired: it
+   * must `register` again (a dead worker's work was already recovered).
+   */
+  heartbeat(workerId: string): Promise<boolean>;
 
   /** Mark worker as draining (finishing current work, not accepting new tasks). */
   drain(workerId: string): Promise<void>;
@@ -108,11 +112,11 @@ export class InMemoryWorkerRegistry implements WorkerRegistry {
     });
   }
 
-  async heartbeat(workerId: string): Promise<void> {
+  async heartbeat(workerId: string): Promise<boolean> {
     const w = this.workers.get(workerId);
-    if (w) {
-      this.workers.set(workerId, { ...w, lastHeartbeat: this.clock.now() });
-    }
+    if (!w || (w.status !== "active" && w.status !== "draining")) return false;
+    this.workers.set(workerId, { ...w, lastHeartbeat: this.clock.now() });
+    return true;
   }
 
   async drain(workerId: string): Promise<void> {

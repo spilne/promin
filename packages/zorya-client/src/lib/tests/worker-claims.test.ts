@@ -30,6 +30,7 @@ function setup(params: {
     storage,
     workerRegistry: registry,
     advertise: async () => {},
+    touchPresence: async () => ({ registered: true, advertised: true }),
     unadvertise: async () => {},
     claimWorkflowStarts: async (p: { claimId?: string }) => params.claim(p.claimId),
   } as unknown as ZoryaClient;

@@ -41,6 +41,7 @@ describe("ZoryaWorker.stop", () => {
       storage,
       workerRegistry: recording,
       advertise: async () => {},
+      touchPresence: async () => ({ registered: true, advertised: true }),
       unadvertise: async () => {
         sent.push("unadvertise");
       },
@@ -70,7 +71,8 @@ describe("ZoryaWorker.stop", () => {
     const storage = new InMemoryWorkflowStorage({ clock });
     const registry = new InMemoryWorkerRegistry({ clock });
     // The first registration answers at once; the next one (a presence
-    // refresh) is held until the test lets it land, after stop began.
+    // refresh the server answered "unknown worker" to) is held until the
+    // test lets it land, after stop began.
     let registrations = 0;
     let landRefresh!: () => void;
     const refreshHeld = new Promise<void>((resolve) => {
@@ -90,6 +92,7 @@ describe("ZoryaWorker.stop", () => {
       advertise: async () => {
         advertised = true;
       },
+      touchPresence: async () => ({ registered: false, advertised: true }),
       unadvertise: async () => {
         advertised = false;
       },
@@ -146,6 +149,7 @@ describe("ZoryaWorker.stop", () => {
       storage,
       workerRegistry: registry,
       advertise: async () => {},
+      touchPresence: async () => ({ registered: true, advertised: true }),
       unadvertise: async () => {},
       claimWorkflowStarts: async () => {
         claimCalls++;
@@ -230,6 +234,7 @@ describe("ZoryaWorker.stop", () => {
       storage,
       workerRegistry: registry,
       advertise: async () => events.push("advertise"),
+      touchPresence: async () => ({ registered: true, advertised: true }),
       unadvertise: async () => events.push("unadvertise"),
       claimWorkflowStarts: async () => {
         if (claimed) return [];
@@ -312,6 +317,7 @@ describe("ZoryaWorker.stop", () => {
       storage,
       workerRegistry: registry,
       advertise: async () => {},
+      touchPresence: async () => ({ registered: true, advertised: true }),
       unadvertise: async () => {},
       claimWorkflowStarts: async () => {
         if (claimed) return [];
@@ -418,6 +424,7 @@ describe("ZoryaWorker.stop", () => {
       storage,
       workerRegistry: registry,
       advertise: async () => {},
+      touchPresence: async () => ({ registered: true, advertised: true }),
       unadvertise: async () => {},
       claimWorkflowStarts: async () => {
         claimCalls++;

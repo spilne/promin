@@ -202,6 +202,24 @@ export class ZoryaClient {
     }
   }
 
+  /**
+   * Periodic presence of a registered, advertised worker: the server bumps
+   * its heartbeat and re-stamps its advertisement in place. A false field
+   * means the server no longer has it (declared dead, retired, expired):
+   * register and advertise again.
+   */
+  async touchPresence(workerId: string): Promise<{ registered: boolean; advertised: boolean }> {
+    const req = new Request(
+      `${this.url}/api/worker-protocol/presence/${encodeURIComponent(workerId)}`,
+      { method: "POST", headers: this.headers },
+    );
+    const res = await this.fetch(req);
+    const text = await res.text();
+    if (!res.ok) throw new Error(`ZoryaClient.touchPresence failed: ${res.status} ${text}`);
+    const body = JSON.parse(text) as { registered?: boolean; advertised?: boolean };
+    return { registered: body.registered === true, advertised: body.advertised === true };
+  }
+
   /** Clear this worker's advertisement on shutdown. */
   async unadvertise(workerId: string): Promise<void> {
     const req = new Request(`${this.url}/api/advertisements/${encodeURIComponent(workerId)}`, {
@@ -513,7 +531,7 @@ function isDroppedMidFlight(err: unknown): boolean {
 
 /** Paths of the start-queue protocol: every call is idempotent (see the route). */
 const START_PROTOCOL_PATH =
-  /\/api\/worker-protocol\/(heartbeat-start|complete-start|release-start)\//;
+  /\/api\/worker-protocol\/(heartbeat-start|complete-start|release-start|presence)\//;
 
 /**
  * True when resending `req` after it may already have been applied is

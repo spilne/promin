@@ -258,6 +258,66 @@ export function workflowAdvertisementRegistryTestSuite(
       expect(await r.prune()).toBe(0);
     });
 
+    it("names lists the live (name, version) pairs; with known, the retained ones", async () => {
+      const r = await make();
+      expect(await r.names()).toEqual([]);
+      await r.upsert({
+        workerId: "w1",
+        workflows: [adv("b", { version: "2" }), adv("a"), adv("b", { version: "10" })],
+      });
+      await r.upsert({ workerId: "w2", workflows: [adv("a"), adv("c", { version: "1" })] });
+      expect(await r.names()).toEqual([
+        { name: "a" },
+        { name: "b", version: "10" },
+        { name: "b", version: "2" },
+        { name: "c", version: "1" },
+      ]);
+      await r.remove("w2");
+      expect(await r.names()).toEqual([
+        { name: "a" },
+        { name: "b", version: "10" },
+        { name: "b", version: "2" },
+      ]);
+      expect(await r.names({ known: true })).toEqual([
+        { name: "a" },
+        { name: "b", version: "10" },
+        { name: "b", version: "2" },
+        { name: "c", version: "1" },
+      ]);
+    });
+
+    it("touch refreshes a live advertisement in place; false for one not live", async () => {
+      const r = await make();
+      await r.upsert({ workerId: "w1", workflows: [adv("a"), adv("b", { version: "1" })] });
+      expect(await r.touch("w1")).toBe(true);
+      expect((await r.distinct()).map((w) => `${w.name}@${w.version ?? ""}`)).toEqual([
+        "a@",
+        "b@1",
+      ]);
+      expect(await r.touch("nobody")).toBe(false);
+      await r.remove("w1");
+      expect(await r.touch("w1")).toBe(false);
+      // Touch does not revive a withdrawn advertisement.
+      expect(await r.distinct()).toEqual([]);
+    });
+
+    expiryIt(
+      "touch keeps an advertisement from expiring; an expired one stays expired",
+      async () => {
+        const { r, clock } = await makeWithClock();
+        await r.upsert({ workerId: "w-live", workflows: [adv("a")] });
+        await r.upsert({ workerId: "w-late", workflows: [adv("b")] });
+        clock.advance(SUITE_TTL_MS / 2);
+        expect(await r.touch("w-live")).toBe(true);
+        clock.advance(SUITE_TTL_MS / 2);
+        expect((await r.list()).map((e) => e.workerId)).toEqual(["w-live"]);
+        expect(await r.touch("w-late")).toBe(false);
+        expect((await r.distinct()).map((w) => w.name)).toEqual(["a"]);
+        const entry = (await r.list())[0]!;
+        expect(entry.advertisedAt.getTime()).toBe(clock.currentTimeMs() - SUITE_TTL_MS / 2);
+      },
+    );
+
     it("round-trips steps, version, sampleInput intact", async () => {
       const r = await make();
       await r.upsert({

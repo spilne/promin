@@ -262,7 +262,7 @@ export async function knownWorkflowNames(workflows: ZoryaWorkflows): Promise<str
   for (const layer of workflows.layers()) {
     for (const name of Object.keys(layer.definitions ?? {})) names.add(name);
     if (layer.advertisements) {
-      for (const adv of await layer.advertisements.distinct()) names.add(adv.name);
+      for (const adv of await layer.advertisements.names()) names.add(adv.name);
     }
   }
   return [...names].filter((name) => !workflows.isInternal(name)).sort();

@@ -60,6 +60,7 @@ import {
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
 import type { QueuedStartNotice } from "../worker-wakeups.ts";
+import { AdvertisedNames } from "./advertised-names.ts";
 import { RunCancelledError, UnknownWorkflowVersionError, UnservedStartError } from "./errors.ts";
 import { assertSharedStores, leaderElectionFor, type ZoryaCluster } from "./cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, redeliverChildEndedSignals } from "./run-maintenance.ts";
@@ -212,6 +213,8 @@ export class QueuedWorkflows extends ZoryaWorkflows {
   lastMaintenance?: QueuedMaintenanceReport;
   private lastChildWakeCheck = Number.NEGATIVE_INFINITY;
   private readonly startListeners = new Set<(notice: QueuedStartNotice) => void>();
+  /** Advertised (name, version) pairs, cached briefly for admission and routing. */
+  private readonly names: AdvertisedNames;
 
   constructor(config: QueuedWorkflowsConfig) {
     const advertisements = config.advertisements ?? new InMemoryWorkflowAdvertisementRegistry();
@@ -227,6 +230,7 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     this.workflowStarts =
       config.workflowStarts ?? new InMemoryWorkflowStartQueue({ clock: this.clock });
     this.advertisements = advertisements;
+    this.names = new AdvertisedNames({ advertisements, clock: this.clock });
     this.workerRegistry =
       config.workerRegistry ?? new InMemoryWorkerRegistry({ clock: this.clock });
     this.acceptAny = config.acceptAny ?? false;
@@ -312,9 +316,12 @@ export class QueuedWorkflows extends ZoryaWorkflows {
   protected async canHandle(name: string): Promise<boolean> {
     if (this.acceptAny) return true;
     if (this.definitions && Object.hasOwn(this.definitions, name)) return true;
-    if ((await this.advertisements.distinct()).some((a) => a.name === name)) return true;
-    if ((await this.advertisements.known()).some((a) => a.name === name)) return true;
-    return ((await this.versionRegistry?.versions(name)) ?? []).length > 0;
+    // Known covers live: a live advertisement is within the retention.
+    const has = (names: readonly { name: string }[]) => names.some((a) => a.name === name);
+    if (has(await this.names.known())) return true;
+    if (((await this.versionRegistry?.versions(name)) ?? []).length > 0) return true;
+    // Never refuse on a cached read: a worker may have just advertised it.
+    return has(await this.names.known({ fresh: true }));
   }
 
   protected async dispatch(
@@ -562,10 +569,9 @@ export class QueuedWorkflows extends ZoryaWorkflows {
   private async servable(): Promise<
     (start: { readonly workflowName: string; readonly version?: string }) => boolean
   > {
-    const served = (await this.advertisements.distinct()).map((a) => ({
-      name: a.name,
-      version: a.version,
-    }));
+    const served: Array<{ name: string; version?: string }> = [
+      ...(await this.advertisements.names()),
+    ];
     if (this.definitions) {
       for (const def of Object.values(this.definitions)) {
         served.push({ name: def.name, version: def.version });
@@ -781,24 +787,38 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     readonly requested: string | undefined;
   }): Promise<string | undefined> {
     const { name, requested } = params;
-    const versionsOf = (ads: readonly { name: string; version?: string }[]) =>
-      ads.filter((a) => a.name === name && a.version !== undefined).map((a) => a.version as string);
-    const live = (await this.advertisements.distinct()).filter((a) => a.name === name);
-    const local = this.definitions ? findDefinition(this.definitions, name) : undefined;
-    let available = versionsOf(live);
-    if (local?.version !== undefined) available.push(local.version);
-    if (live.length === 0 && local === undefined) {
-      // Scaled to zero: the versions known from earlier workers.
-      const registered = (await this.versionRegistry?.versions(name)) ?? [];
-      available = [...new Set([...versionsOf(await this.advertisements.known()), ...registered])];
-    }
+    let available = await this.availableVersions({ name, fresh: false });
     if (requested !== undefined) {
       if (this.acceptAny || available.includes(requested)) return requested;
+      // Never refuse on a cached read: a worker may have just advertised it.
+      available = await this.availableVersions({ name, fresh: true });
+      if (available.includes(requested)) return requested;
       throw new UnknownWorkflowVersionError({ workflowName: name, version: requested, available });
     }
     const active = await this.versionRegistry?.findActive?.(name);
     if (active && available.includes(active.version)) return active.version;
     return latestWorkflowVersion(available);
+  }
+
+  /**
+   * Versions of `name` a run may be queued under: those live workers
+   * advertise plus the local definition's; with neither (scaled to zero),
+   * those known from earlier workers and the version registry.
+   */
+  private async availableVersions(params: {
+    readonly name: string;
+    readonly fresh: boolean;
+  }): Promise<string[]> {
+    const { name, fresh } = params;
+    const versionsOf = (ads: readonly { name: string; version?: string }[]) =>
+      ads.filter((a) => a.name === name && a.version !== undefined).map((a) => a.version as string);
+    const live = (await this.names.live({ fresh })).filter((a) => a.name === name);
+    const local = this.definitions ? findDefinition(this.definitions, name) : undefined;
+    const available = versionsOf(live);
+    if (local?.version !== undefined) available.push(local.version);
+    if (live.length > 0 || local !== undefined) return available;
+    const registered = (await this.versionRegistry?.versions(name)) ?? [];
+    return [...new Set([...versionsOf(await this.names.known({ fresh })), ...registered])];
   }
 
   private report(event: QueuedWorkflowsErrorEvent): void {

@@ -23,6 +23,7 @@ import type { RunSecurityContext } from "@promin/workflow";
 import {
   listAdvertisements,
   removeAdvertisements,
+  touchPresence,
   upsertAdvertisements,
 } from "../routes/advertisements.ts";
 import {
@@ -107,6 +108,12 @@ export function mountRpc(params: {
     path: "/rpc/worker",
     access: { kind: "worker" },
     handler: (req) => workerHandler(req),
+  });
+  router.route({
+    method: "POST",
+    path: "/api/worker-protocol/presence/:workerId",
+    access: { kind: "worker" },
+    handler: touchPresence({ workerRegistry: params.workerRegistry, advertisements }),
   });
 
   if (advertisements) {

@@ -257,15 +257,24 @@ export class DefaultWorker implements WorkflowWorker {
 
     // Register with worker registry
     if (this.workerRegistry) {
-      await this.workerRegistry.register({
-        workerId: this.workerId,
-        capabilities: this.capabilities,
-        concurrency: this.concurrency,
-        metadata: this.workerMetadata,
-      });
-      this.heartbeatTimer = this.clock.setInterval(() => {
-        this.workerRegistry!.heartbeat(this.workerId).catch(() => {});
+      const registry = this.workerRegistry;
+      const register = () =>
+        registry.register({
+          workerId: this.workerId,
+          capabilities: this.capabilities,
+          concurrency: this.concurrency,
+          metadata: this.workerMetadata,
+        });
+      await register();
+      // A worker the registry declared dead (or forgot) registers again,
+      // unless it stopped meanwhile (it retired on purpose).
+      const timer = this.clock.setInterval(() => {
+        registry
+          .heartbeat(this.workerId)
+          .then((alive) => (alive || this.heartbeatTimer !== timer ? undefined : register()))
+          .catch(() => {});
       }, this.heartbeatIntervalMs);
+      this.heartbeatTimer = timer;
     }
 
     this.unsubscribeWake ??= this.wakeups?.onWake({

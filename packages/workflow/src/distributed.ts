@@ -108,6 +108,7 @@ export {
 export {
   type WorkflowAdvertisementRegistry,
   type AdvertisedWorkflow,
+  type AdvertisedWorkflowName,
   type AdvertisementEntry,
   InMemoryWorkflowAdvertisementRegistry,
   DEFAULT_ADVERTISEMENT_TTL_MS,

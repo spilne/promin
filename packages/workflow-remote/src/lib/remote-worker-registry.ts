@@ -52,8 +52,8 @@ export class RemoteWorkerRegistry implements WorkerRegistry {
     return this.call("registerWorker", params);
   }
 
-  heartbeat(workerId: string): Promise<void> {
-    return this.call("heartbeatWorker", { workerId });
+  async heartbeat(workerId: string): Promise<boolean> {
+    return (await this.call<boolean | undefined>("heartbeatWorker", { workerId })) === true;
   }
 
   drain(workerId: string): Promise<void> {

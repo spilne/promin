@@ -10,8 +10,8 @@ import type { SqliteDatabase } from "./sqlite-database.ts";
  * Persistent WorkerRegistry backed by SQLite.
  *
  * Matches InMemoryWorkerRegistry's semantics exactly — idempotent
- * re-register, silent no-ops on unknown workers for heartbeat / drain /
- * deregister, atomic transition-to-dead in `detectDead` (covers both
+ * re-register, heartbeat answering false for an unknown, dead or retired
+ * worker, silent no-ops on unknown workers for drain / deregister, atomic transition-to-dead in `detectDead` (covers both
  * active and draining workers whose heartbeat is stale).
  *
  * Uses the same `bun:sqlite`-compatible `SqliteDatabase` shape as the
@@ -112,14 +112,17 @@ export class SqliteWorkerRegistry implements WorkerRegistry {
     );
   }
 
-  async heartbeat(workerId: string): Promise<void> {
-    // Silently no-ops on missing worker (matches InMemory: heartbeats
-    // from unknown workers are dropped, not an error).
-    this.db.run(
-      `UPDATE ${this._t}_workers SET last_heartbeat_at = ? WHERE worker_id = ?`,
-      this.clock.currentTimeMs(),
-      workerId,
-    );
+  async heartbeat(workerId: string): Promise<boolean> {
+    // Only an active or draining worker: an unknown, dead or retired one
+    // gets false and must register again (matches InMemory).
+    const rows = this.db
+      .query<{ worker_id: string }>(
+        `UPDATE ${this._t}_workers SET last_heartbeat_at = ?
+          WHERE worker_id = ? AND status IN ('active', 'draining')
+          RETURNING worker_id`,
+      )
+      .all(this.clock.currentTimeMs(), workerId);
+    return rows.length > 0;
   }
 
   async drain(workerId: string): Promise<void> {

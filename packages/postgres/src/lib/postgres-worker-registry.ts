@@ -5,11 +5,12 @@
 // Zorya (or any other observer) needs. All instances share the same table,
 // so `/api/workers` returns the same set regardless of which Zorya replica
 // the request hits. Matches InMemoryWorkerRegistry's semantics exactly —
-// same idempotency on register, same void-on-missing for heartbeat / drain
-// / deregister, same atomic transition-to-dead in detectDead.
+// same idempotency on register, heartbeat answering false for an unknown,
+// dead or retired worker, no-ops on a missing worker for drain /
+// deregister, same atomic transition-to-dead in detectDead.
 // ---------------------------------------------------------------------------
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { WorkerRegistry, WorkerInfo, WorkerStatus } from "@promin/workflow/distributed";
 import { workerRegistry } from "./schema.ts";
 import type { PostgresStorageConfig } from "./config.ts";
@@ -72,15 +73,22 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
       });
   }
 
-  async heartbeat(workerId: string): Promise<void> {
-    // Single-row UPDATE on PK — the hot path. Silently no-ops on
-    // missing worker (matches InMemory: a heartbeat from an unknown
-    // worker is dropped, not an error). Server-side NOW() so heartbeat
+  async heartbeat(workerId: string): Promise<boolean> {
+    // Single-row UPDATE on PK — the hot path. Only an active or draining
+    // worker: an unknown, dead or retired one gets false and must
+    // register again (matches InMemory). Server-side NOW() so heartbeat
     // freshness isn't at the mercy of the worker's wall clock.
-    await this.db
+    const rows = await this.db
       .update(workerRegistry)
       .set({ lastHeartbeatAt: sql`NOW()` })
-      .where(eq(workerRegistry.workerId, workerId));
+      .where(
+        and(
+          eq(workerRegistry.workerId, workerId),
+          inArray(workerRegistry.status, ["active", "draining"]),
+        ),
+      )
+      .returning({ workerId: workerRegistry.workerId });
+    return rows.length > 0;
   }
 
   async drain(workerId: string): Promise<void> {

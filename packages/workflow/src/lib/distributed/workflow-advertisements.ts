@@ -36,6 +36,12 @@ export interface AdvertisedWorkflow {
   sampleInput?: unknown;
 }
 
+/** A (name, version) some worker advertises, without its steps or sample input. */
+export interface AdvertisedWorkflowName {
+  name: string;
+  version?: string;
+}
+
 export interface AdvertisementEntry {
   workerId: string;
   workflows: AdvertisedWorkflow[];
@@ -54,6 +60,13 @@ export interface WorkflowAdvertisementRegistry {
    * registry's clock. Called on worker startup and on every re-advertise.
    */
   upsert(params: { workerId: string; workflows: AdvertisedWorkflow[] }): Promise<void>;
+  /**
+   * Refresh a live advertisement without rewriting it: re-stamp the
+   * worker's `advertisedAt`. Resolves false, changing nothing, when the
+   * worker has no live advertisement (never advertised, withdrawn or
+   * expired): it must `upsert` again. A worker's periodic presence.
+   */
+  touch(workerId: string): Promise<boolean>;
   /**
    * Withdraw a worker's advertisement (worker shutdown / death): gone from
    * `list` and `distinct` at once, still in `known` for the retention.
@@ -75,6 +88,12 @@ export interface WorkflowAdvertisementRegistry {
    * runs of a workflow while no worker is online (scale to zero).
    */
   known(): Promise<AdvertisedWorkflow[]>;
+  /**
+   * The (name, version) pairs of `distinct` (or, with `known`, of
+   * `known`) without the steps and sample input: what admission and
+   * routing need, read cheaply. Sorted by name, then version.
+   */
+  names(params?: { known?: boolean }): Promise<AdvertisedWorkflowName[]>;
   /**
    * Withdraw the advertisements that expired (not refreshed within the
    * TTL), resolving with how many workers' entries went; drop the ones
@@ -119,6 +138,13 @@ export class InMemoryWorkflowAdvertisementRegistry implements WorkflowAdvertisem
     this.byWorker.set(workerId, { workerId, workflows, advertisedAt: this.clock.now() });
   }
 
+  async touch(workerId: string): Promise<boolean> {
+    const entry = this.byWorker.get(workerId);
+    if (!entry || !this.isLive(entry)) return false;
+    this.byWorker.set(workerId, { ...entry, advertisedAt: this.clock.now() });
+    return true;
+  }
+
   async remove(workerId: string): Promise<void> {
     const entry = this.byWorker.get(workerId);
     if (entry) this.byWorker.set(workerId, { ...entry, withdrawn: true });
@@ -143,6 +169,11 @@ export class InMemoryWorkflowAdvertisementRegistry implements WorkflowAdvertisem
     );
   }
 
+  async names(params?: { known?: boolean }): Promise<AdvertisedWorkflowName[]> {
+    const workflows = params?.known ? await this.known() : await this.distinct();
+    return sortNames(workflows.map(nameOf));
+  }
+
   async prune(): Promise<number> {
     const now = this.clock.currentTimeMs();
     const expired = now - this.ttlMs;
@@ -162,11 +193,27 @@ export class InMemoryWorkflowAdvertisementRegistry implements WorkflowAdvertisem
   }
 
   private live(): AdvertisementEntry[] {
-    const cutoff = this.clock.currentTimeMs() - this.ttlMs;
-    return [...this.byWorker.values()].filter(
-      (e) => !e.withdrawn && e.advertisedAt.getTime() > cutoff,
+    return [...this.byWorker.values()].filter((e) => this.isLive(e));
+  }
+
+  private isLive(entry: AdvertisementEntry & { withdrawn?: true }): boolean {
+    return (
+      !entry.withdrawn && entry.advertisedAt.getTime() > this.clock.currentTimeMs() - this.ttlMs
     );
   }
+}
+
+function nameOf(wf: AdvertisedWorkflowName): AdvertisedWorkflowName {
+  return wf.version === undefined ? { name: wf.name } : { name: wf.name, version: wf.version };
+}
+
+/** Sort (name, version) pairs by name, then version (versionless first). */
+function sortNames(names: AdvertisedWorkflowName[]): AdvertisedWorkflowName[] {
+  return names.sort(
+    (a, b) =>
+      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
+      ((a.version ?? "") < (b.version ?? "") ? -1 : (a.version ?? "") > (b.version ?? "") ? 1 : 0),
+  );
 }
 
 /**

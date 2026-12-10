@@ -29,6 +29,7 @@ import {
   DEFAULT_ADVERTISEMENT_TTL_MS,
   DEFAULT_KNOWN_WORKFLOW_RETENTION_MS,
   type AdvertisedWorkflow,
+  type AdvertisedWorkflowName,
   type AdvertisementEntry,
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
@@ -135,6 +136,17 @@ export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisemen
     }
   }
 
+  async touch(workerId: string): Promise<boolean> {
+    const touched = this.db
+      .query<{ worker_id: string }>(
+        `UPDATE ${this._t} SET advertised_at = ?
+          WHERE worker_id = ? AND advertised_at > ? AND withdrawn_at IS NULL
+          RETURNING worker_id`,
+      )
+      .all(this.clock.currentTimeMs(), workerId, this.cutoff());
+    return touched.length > 0;
+  }
+
   async remove(workerId: string): Promise<void> {
     this.db
       .query(`UPDATE ${this._t} SET withdrawn_at = ? WHERE worker_id = ? AND withdrawn_at IS NULL`)
@@ -177,6 +189,23 @@ export class SqliteWorkflowAdvertisementRegistry implements WorkflowAdvertisemen
       since: this.clock.currentTimeMs() - this.knownRetentionMs,
       live: false,
     });
+  }
+
+  async names(params?: { known?: boolean }): Promise<AdvertisedWorkflowName[]> {
+    const known = params?.known === true;
+    const since = known ? this.clock.currentTimeMs() - this.knownRetentionMs : this.cutoff();
+    const rows = this.db
+      .query<{ workflow_name: string; version: string | null }>(
+        `SELECT DISTINCT workflow_name, version FROM ${this._t}
+          WHERE advertised_at > ? ${known ? "" : "AND withdrawn_at IS NULL"}
+          ORDER BY workflow_name ASC, COALESCE(version, '') ASC`,
+      )
+      .all(since);
+    return rows.map((r) =>
+      r.version === null
+        ? { name: r.workflow_name }
+        : { name: r.workflow_name, version: r.version },
+    );
   }
 
   /**

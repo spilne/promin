@@ -80,6 +80,8 @@ function countingRegistry(clock: FakeWallClock) {
     },
     distinct: () => registry.distinct(),
     known: () => registry.known(),
+    names: (p) => registry.names(p),
+    touch: (id) => registry.touch(id),
     prune: () => registry.prune(),
   };
   return { registry: counting, state };

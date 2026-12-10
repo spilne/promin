@@ -86,8 +86,11 @@ export interface ZoryaWorkerConfig {
   /** Most runs driven at once; claims never exceed the free slots. Default 10. */
   concurrency?: number;
   /**
-   * Registry heartbeat and re-advertise cadence (ms). Keep it well under the
-   * server's advertisement TTL (60 s by default). Default 10_000.
+   * Presence cadence (ms), jittered by +-20%. Each tick refreshes the
+   * worker's registry heartbeat and advertisement in place (one request,
+   * a primary-key update each); the full register + advertise is sent at
+   * start-up and again only when the server lost the worker. Keep it well
+   * under the server's advertisement TTL (60 s by default). Default 10_000.
    */
   heartbeatIntervalMs?: number;
   /**
@@ -399,6 +402,8 @@ export class ZoryaWorker {
     this.presence = new PollLoop({
       name: `zorya-worker ${this.workerId} presence`,
       intervalMs: config.heartbeatIntervalMs ?? 10_000,
+      // Spread a fleet's ticks so a restart's workers don't beat in step.
+      jitter: DEFAULT_POLL_JITTER,
       clock: this.clock,
       maxBackoffMs: 5_000,
       tick: () => this.refreshPresence(),
@@ -641,10 +646,18 @@ export class ZoryaWorker {
   }
 
   /**
-   * Register and advertise. A stopping worker sends neither: each would
-   * mark it active again (see `stop`).
+   * Register and advertise in full on start-up and whenever the server
+   * lost the worker (declared it dead, expired its advertisement, or
+   * restarted); otherwise touch both in place, a primary-key update
+   * each. A stopping worker sends nothing: each would mark it active
+   * again (see `stop`).
    */
   private async sendPresence(): Promise<void> {
+    if (this.stopping) return;
+    if (this.advertised) {
+      const { registered, advertised } = await this.client.touchPresence(this.workerId);
+      if (registered && advertised) return;
+    }
     if (this.stopping) return;
     await this.client.workerRegistry.register({
       workerId: this.workerId,
