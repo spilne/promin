@@ -10,9 +10,9 @@
 //   - /api/signal-tokens/:id/describe, /complete
 //                               public; the route checks the token bearer
 //   - /ws/worker, /rpc/worker, /api/advertisements, /api/worker-protocol/*
-//                               worker keys (`remoteWorkers.apiKeys`)
-//   - /rpc/storage              worker keys, scoped to `RUNNER_STORAGE_METHODS`;
-//                               operator keys get the full storage contract
+//                               worker credentials (`remoteWorkers.credentials`)
+//   - /rpc/storage              worker credentials, scoped to runner methods,
+//                               namespaces and capabilities; operators denied
 //   - /webhooks/*               per-source HMAC signature (checked by the route)
 //   - /mcp/*, /ns/*/mcp/*       operator keys; the route then asks the
 //                               `ScopeAuthorizer` for the tenant (or global) scope
@@ -26,8 +26,13 @@ import type { PrincipalKind } from "../security/index.ts";
 import { ZoryaInsecureConfigError, type Logger } from "../server-config.ts";
 import { isWorkerWebSocketPath } from "../worker-plane.ts";
 
-/** Who may call `/rpc/storage`: the full contract or the runner's methods only. */
-export type StorageCaller = Extract<PrincipalKind, "operator" | "worker">;
+/** Only worker-plane credentials may call `/rpc/storage`. */
+export type StorageCaller = Extract<PrincipalKind, "worker">;
+export interface WorkerCredentialScope {
+  readonly workerId: string;
+  readonly namespaces?: ReadonlyArray<string>;
+  readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts">;
+}
 
 export class AuthPlanes {
   /** Operator plane: `/api/*`. */
@@ -35,14 +40,26 @@ export class AuthPlanes {
   /** Worker plane: `/ws/worker`, `/rpc/*`, advertisements, worker protocol. */
   readonly worker: Auth;
   private readonly operatorSecurity: boolean;
+  private readonly workerCredentials: ReadonlyArray<
+    WorkerCredentialScope & { readonly key: string }
+  >;
+  private readonly legacyWorkerKeyCount: number;
 
   constructor(params: {
     apiKeys: ReadonlyArray<string> | undefined;
     workerApiKeys: ReadonlyArray<string> | undefined;
+    workerCredentials?: ReadonlyArray<WorkerCredentialScope & { readonly key: string }>;
     operatorSecurity?: boolean;
   }) {
     this.operator = new Auth({ apiKeys: params.apiKeys });
-    this.worker = new Auth({ apiKeys: params.workerApiKeys });
+    this.workerCredentials = params.workerCredentials ?? [];
+    this.legacyWorkerKeyCount = params.workerApiKeys?.length ?? 0;
+    this.worker = new Auth({
+      apiKeys: [
+        ...(params.workerApiKeys ?? []),
+        ...this.workerCredentials.map((entry) => entry.key),
+      ],
+    });
     this.operatorSecurity = params.operatorSecurity === true;
   }
 
@@ -60,7 +77,7 @@ export class AuthPlanes {
     const open: string[] = [];
     if (!params.operatorSecurity && !this.operator.isEnabled) open.push("/api (apiKeys)");
     if (params.remoteWorkers && !this.worker.isEnabled) {
-      open.push("worker planes /ws/worker, /rpc/* (remoteWorkers.apiKeys)");
+      open.push("worker planes /ws/worker, /rpc/* (remoteWorkers.credentials)");
     }
     if (open.length === 0) return;
     if (!params.insecure) {
@@ -97,16 +114,28 @@ export class AuthPlanes {
   }
 
   /**
-   * Who is calling `/rpc/storage`: an operator (full contract), a worker
-   * (runner methods only), or nobody allowed (undefined).
+   * Who is calling `/rpc/storage`. Operator credentials deliberately have no
+   * raw storage backdoor; administrative actions go through audited API routes.
    */
   storageCaller(req: Request): StorageCaller | undefined {
     const token = bearerToken(req);
-    if (this.operator.matches(token)) return "operator";
     if (this.worker.isEnabled) return this.worker.matches(token) ? "worker" : undefined;
-    // Insecure: the worker plane is open. Everything is open when the
-    // operator plane is too; otherwise anonymous callers get worker scope.
-    return this.operator.isEnabled || this.operatorSecurity ? "worker" : "operator";
+    // Insecure: the worker plane is open, but remains runner-scoped.
+    return "worker";
+  }
+
+  /** Scope attached to a configured per-worker credential, if one matched. */
+  workerScope(req: Request): WorkerCredentialScope | undefined {
+    const index = this.worker.matchIndex(bearerToken(req));
+    const legacyCount = this.legacyWorkerKeyCount;
+    if (index === undefined || index < legacyCount) return undefined;
+    const entry = this.workerCredentials[index - legacyCount];
+    if (!entry) return undefined;
+    return {
+      workerId: entry.workerId,
+      ...(entry.namespaces !== undefined && { namespaces: entry.namespaces }),
+      ...(entry.capabilities !== undefined && { capabilities: entry.capabilities }),
+    };
   }
 }
 

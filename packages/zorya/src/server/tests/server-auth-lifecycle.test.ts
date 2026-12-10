@@ -18,6 +18,7 @@ import { ZoryaInsecureConfigError, type Logger, type ZoryaServerConfig } from ".
 import { readSse, SseHttpError, type SseMessage } from "../../ui/api/sse.ts";
 import { Auth } from "../auth.ts";
 import { createApiKeySecurity } from "../security/index.ts";
+import { RUNNER_STORAGE_METHODS, type StorageMethod } from "@promin/workflow-remote";
 
 const OPERATOR_KEY = "operator-key-0123456789";
 const WORKER_KEY = "worker-key-0123456789";
@@ -128,7 +129,7 @@ describe("secure by default", () => {
           remoteWorkers: {},
           logger: quietLogger,
         }),
-    ).toThrow(/remoteWorkers\.apiKeys/);
+    ).toThrow(/remoteWorkers\.credentials/);
   });
 
   it("starts without keys only with insecure, and warns loudly", () => {
@@ -200,6 +201,7 @@ describe("every plane is authenticated", () => {
     expect((await server.handle(cases[0]!.req(OPERATOR_KEY))).status).toBe(200);
     expect((await server.handle(cases[2]!.req(OPERATOR_KEY))).status).toBe(401);
     expect((await server.handle(cases[2]!.req(WORKER_KEY))).status).toBe(200);
+    expect((await server.handle(cases[3]!.req(OPERATOR_KEY))).status).toBe(401);
   });
 
   it("rejects a worker WebSocket upgrade without the worker key", async () => {
@@ -244,7 +246,7 @@ describe("/rpc/storage scoping", () => {
     }
   });
 
-  it("never hands a token bearer to a worker key; operators get the full contract", async () => {
+  it("never hands a token bearer to a worker key or exposes raw storage to operators", async () => {
     const storage = new InMemoryWorkflowStorage();
     await storage.createWorkflow({ workflowId: "wf-1", workflowName: "demo", input: {} });
     await storage.createSignalToken({
@@ -266,9 +268,143 @@ describe("/rpc/storage scoping", () => {
       { tokenId: "tok-1" },
       OPERATOR_KEY,
     );
-    expect(asOperator.status).toBe(200);
+    expect(asOperator.status).toBe(401);
+  });
+
+  it("denies cross-namespace access for every runner storage method", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "own-run",
+      workflowName: "demo",
+      namespace: "team-a",
+      input: {},
+    });
+    await storage.createWorkflow({
+      workflowId: "other-run",
+      workflowName: "demo",
+      namespace: "team-b",
+      input: {},
+    });
+    const scopedKey = "scoped-worker-key-a";
+    const server = keyedServer({
+      workflows: queued(storage),
+      remoteWorkers: {
+        credentials: [
+          {
+            key: scopedKey,
+            workerId: "worker-a",
+            namespaces: ["team-a"],
+            capabilities: ["storage", "registry", "starts"],
+          },
+        ],
+      },
+    });
+    expect((await call(server, "loadWorkflow", { workflowId: "own-run" }, scopedKey)).status).toBe(
+      200,
+    );
+    for (const method of RUNNER_STORAGE_METHODS) {
+      const res = await call(server, method, crossNamespaceParams(method), scopedKey);
+      expect({ method, status: res.status }).toEqual({ method, status: 403 });
+    }
+  });
+
+  it("rotates scoped worker credentials without downtime and binds worker identity", async () => {
+    const credentials = ["rotating-worker-old", "rotating-worker-new"].map((key) => ({
+      key,
+      workerId: "worker-a",
+      namespaces: ["team-a"],
+      capabilities: ["registry" as const],
+    }));
+    const server = keyedServer({ remoteWorkers: { credentials } });
+    for (const key of credentials.map((entry) => entry.key)) {
+      const own = await callWorkerRpc(server, key, "registerWorker", {
+        workerId: "worker-a",
+        capabilities: [],
+        concurrency: 1,
+      });
+      expect(own.status).toBe(200);
+      const forged = await callWorkerRpc(server, key, "registerWorker", {
+        workerId: "worker-b",
+        capabilities: [],
+        concurrency: 1,
+      });
+      expect(forged.status).toBe(403);
+    }
+  });
+
+  it("requires a fence token on scoped worker mutations", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "fenced-run",
+      workflowName: "demo",
+      namespace: "team-a",
+      input: {},
+    });
+    const lock = await storage.tryLock({ workflowId: "fenced-run", lockDurationMs: 60_000 });
+    expect(lock.token).toBeDefined();
+    const key = "fenced-worker-key";
+    const server = keyedServer({
+      workflows: queued(storage),
+      remoteWorkers: {
+        credentials: [
+          {
+            key,
+            workerId: "worker-a",
+            namespaces: ["team-a"],
+            capabilities: ["storage"],
+          },
+        ],
+      },
+    });
+    expect((await call(server, "releaseLock", { workflowId: "fenced-run" }, key)).status).toBe(403);
+    expect(
+      (
+        await call(
+          server,
+          "releaseLock",
+          { workflowId: "fenced-run", guard: { fenceToken: lock.token } },
+          key,
+        )
+      ).status,
+    ).toBe(200);
   });
 });
+
+function crossNamespaceParams(method: StorageMethod): Record<string, unknown> {
+  if (method === "listWorkflows") return { namespace: "team-b" };
+  if (method === "createWorkflow") {
+    return {
+      workflowId: "new-other-run",
+      workflowName: "demo",
+      namespace: "team-b",
+      parentWorkflowId: "other-run",
+    };
+  }
+  if (method === "findWorkflowByIdempotencyKey") {
+    return {
+      workflowName: "demo",
+      namespace: "team-b",
+      idempotencyKey: "other",
+      now: new Date(),
+    };
+  }
+  if (method === "batchSaveStepResults") {
+    return { records: [{ workflowId: "other-run" }] };
+  }
+  if (method === "serverTimeMs" || method === "listDueTimers" || method === "findDueSleeps") {
+    return {};
+  }
+  return { workflowId: "other-run" };
+}
+
+function callWorkerRpc(
+  server: ZoryaServer,
+  key: string,
+  method: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  return server.handle(rpc({ path: "/rpc/worker", method, body, key }));
+}
 
 describe("worker WebSocket auth", () => {
   it("connects a worker that sends its key", async () => {
@@ -299,6 +435,38 @@ describe("worker WebSocket auth", () => {
       await until(() => states.filter((s) => s === "reconnecting").length >= 2);
       expect(server.workerWs.isConnected("w-bad")).toBe(false);
       expect(server.workerWs.openSocketCount()).toBe(0);
+    } finally {
+      await socket.stop();
+    }
+  });
+
+  it("binds a scoped credential to its worker id", async () => {
+    const key = "scoped-socket-key";
+    const server = keyedServer({
+      remoteWorkers: {
+        credentials: [
+          {
+            key,
+            workerId: "bound-worker",
+            namespaces: ["team-a"],
+            capabilities: ["starts"],
+          },
+        ],
+      },
+    });
+    const base = listen(server);
+    const states: string[] = [];
+    const socket = new WorkerControlSocket({
+      url: base,
+      workerId: "impersonated-worker",
+      apiKey: key,
+      reconnectDelayMs: 5,
+      onConnectionChange: (state) => states.push(state),
+    });
+    socket.start();
+    try {
+      await until(() => states.filter((state) => state === "reconnecting").length >= 2);
+      expect(server.workerWs.connectedWorkers()).toEqual([]);
     } finally {
       await socket.stop();
     }

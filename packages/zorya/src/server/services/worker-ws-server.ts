@@ -117,6 +117,8 @@ export const DEFAULT_WORKER_IDENTIFY_TIMEOUT_MS = 10_000;
 
 interface WorkerWsData {
   workerId?: string;
+  /** Worker id bound to the bearer credential used for the upgrade. */
+  expectedWorkerId?: string;
   /** Identified as claiming queued starts (wake-up target). */
   claimsStarts?: boolean;
   /** Last `pong` arrival time (ms). Updated on pong; checked by heartbeat tick. */
@@ -144,6 +146,8 @@ export interface WorkerWebSocketServerConfig {
    * `/rpc/worker`. When omitted, the upgrade is open.
    */
   authorize?: (req: Request) => boolean;
+  /** Resolve the worker identity bound to an accepted upgrade credential. */
+  identity?: (req: Request) => string | undefined;
   /**
    * Time source for pong / last-seen stamps, the heartbeat cadence and
    * request reply timeouts. Default: `SystemWallClock`.
@@ -192,6 +196,7 @@ export class WorkerWebSocketServer {
   private readonly pongTimeoutMs: number;
   private readonly identifyTimeoutMs: number;
   private readonly authorize?: (req: Request) => boolean;
+  private readonly identity?: (req: Request) => string | undefined;
   private readonly clock: WallClock;
   private readonly maxFrameBytes: number;
   private readonly onError: (message: string, err: unknown) => void;
@@ -205,6 +210,7 @@ export class WorkerWebSocketServer {
     this.pongTimeoutMs = config.pongTimeoutMs ?? 30_000;
     this.identifyTimeoutMs = config.identifyTimeoutMs ?? DEFAULT_WORKER_IDENTIFY_TIMEOUT_MS;
     this.authorize = config.authorize;
+    this.identity = config.identity;
     this.clock = config.clock ?? SystemWallClock;
     this.maxFrameBytes = config.maxFrameBytes ?? DEFAULT_MAX_WORKER_FRAME_BYTES;
     this.onError = config.onError ?? ((message, err) => console.error(message, err));
@@ -227,7 +233,11 @@ export class WorkerWebSocketServer {
     if (this.authorize && !this.authorize(req)) {
       return Response.json({ error: "unauthorized_worker" }, { status: 401 });
     }
-    const data: WorkerWsData = { lastPongAt: this.clock.currentTimeMs() };
+    const expectedWorkerId = this.identity?.(req);
+    const data: WorkerWsData = {
+      lastPongAt: this.clock.currentTimeMs(),
+      ...(expectedWorkerId !== undefined && { expectedWorkerId }),
+    };
     const upgraded = server.upgrade(req, { data });
     if (!upgraded) return Response.json({ error: "upgrade_failed" }, { status: 400 });
     return undefined;
@@ -513,6 +523,13 @@ export class WorkerWebSocketServer {
   private handleInbound(ws: ServerWebSocket<WorkerWsData>, msg: WorkerWsInbound): void {
     switch (msg.kind) {
       case "identify": {
+        if (ws.data.expectedWorkerId && ws.data.expectedWorkerId !== msg.workerId) {
+          this.reject(ws, {
+            error: "protocol_error",
+            message: "Worker identity does not match the authenticated credential",
+          });
+          return;
+        }
         this.clearIdentifyTimer(ws);
         this.unidentified.delete(ws);
         const prior = this.workers.get(msg.workerId);

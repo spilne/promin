@@ -46,6 +46,12 @@ export function createWorkerApiHandler(config: {
   workerRegistry?: WorkerRegistry;
   /** Method-level authorization. Refused calls return 403 before dispatch. */
   allow?: (params: { method: WorkerMethod; req: Request }) => boolean;
+  /** Parameter-aware authorization after decoding and before dispatch. */
+  authorize?: (params: {
+    method: WorkerMethod;
+    params: unknown;
+    req: Request;
+  }) => boolean | Promise<boolean>;
 }): (req: Request) => Promise<Response> {
   const { stepQueue, workerRegistry } = config;
 
@@ -145,6 +151,24 @@ export function createWorkerApiHandler(config: {
         { ok: false, error: `Method "${envelope.method}" is not allowed for this caller` },
         403,
       );
+    }
+    if (config.authorize) {
+      let authorized = false;
+      try {
+        authorized = await config.authorize({
+          method: envelope.method,
+          params: envelope.params,
+          req,
+        });
+      } catch {
+        authorized = false;
+      }
+      if (!authorized) {
+        return jsonResponse(
+          { ok: false, error: `Method "${envelope.method}" is not authorized for this caller` },
+          403,
+        );
+      }
     }
 
     try {

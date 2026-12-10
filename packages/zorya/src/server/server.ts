@@ -321,6 +321,9 @@ export class ZoryaServer {
     this.planes = new AuthPlanes({
       apiKeys: config.apiKeys,
       workerApiKeys: config.remoteWorkers?.apiKeys,
+      ...(config.remoteWorkers?.credentials !== undefined && {
+        workerCredentials: config.remoteWorkers.credentials,
+      }),
       operatorSecurity: config.security !== undefined,
     });
     this.security =
@@ -372,6 +375,7 @@ export class ZoryaServer {
     this.shutdownTimeoutMs = config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this.workerWs = new WorkerWebSocketServer({
       authorize: (req) => this.planes.worker.check(req),
+      identity: (req) => this.planes.workerScope(req)?.workerId,
       clock,
       onError: (message, err) => this.logger.error(message, err),
     });
@@ -766,6 +770,27 @@ export class ZoryaServer {
             queued.authorizeWorkerChild(child),
         }),
         storageCaller: (req) => this.planes.storageCaller(req),
+        workerScope: (req) => this.planes.workerScope(req),
+        auditWorkerCall: async ({ workerId, namespace, surface, method, allowed }) => {
+          const principal = {
+            kind: "worker" as const,
+            id: workerId,
+            accessRoles: {},
+            canActFor: false,
+          };
+          await this.security.recordAudit({
+            event: "worker.rpc",
+            occurredAt: clock.now().toISOString(),
+            context: { actor: principal, effective: { kind: "worker", id: workerId } },
+            namespaceId: namespace ?? "org",
+            resource: { kind: "worker", namespaceId: namespace ?? "org", id: workerId },
+            permission: { resource: "worker", action: "read" },
+            decision: allowed
+              ? { allowed: true, reason: "worker_run_allow" }
+              : { allowed: false, reason: "namespace_denied" },
+            metadata: { surface, method },
+          });
+        },
         ...(this.workerWakeups && {
           onStartsClaimed: (starts: ReadonlyArray<{ readonly workflowId: string }>) =>
             this.workerWakeups?.claimed(starts),

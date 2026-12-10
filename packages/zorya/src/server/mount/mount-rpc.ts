@@ -18,8 +18,9 @@ import {
   createWorkflowStorageHandler,
 } from "@promin/workflow-remote";
 import type { Router } from "../router.ts";
-import type { StorageCaller } from "./mount-auth.ts";
+import type { StorageCaller, WorkerCredentialScope } from "./mount-auth.ts";
 import type { RunSecurityContext } from "@promin/workflow";
+import type { StorageMethod, WorkerMethod } from "@promin/workflow-remote";
 import {
   listAdvertisements,
   removeAdvertisements,
@@ -44,6 +45,14 @@ export function mountRpc(params: {
   readonly workflowStarts: WorkflowStartQueue | undefined;
   /** Who is calling `/rpc/storage` (see `AuthPlanes.storageCaller`). */
   readonly storageCaller: (req: Request) => StorageCaller | undefined;
+  readonly workerScope?: (req: Request) => WorkerCredentialScope | undefined;
+  readonly auditWorkerCall?: (params: {
+    readonly workerId: string;
+    readonly namespace: string | undefined;
+    readonly surface: "storage" | "registry" | "starts";
+    readonly method: string;
+    readonly allowed: boolean;
+  }) => Promise<void>;
   /** Hears claimed starts (the worker wake-ups). */
   readonly onStartsClaimed?: (starts: ReadonlyArray<{ readonly workflowId: string }>) => void;
   /** Reauthorize a claimed start before it is exposed to a worker. */
@@ -64,14 +73,25 @@ export function mountRpc(params: {
 }): void {
   const { router, advertisements, workflowStarts, storageCaller } = params;
 
-  // Worker keys reach only what a runner needs; operator keys get the
-  // whole contract (signal-token records, which carry bearers, included).
+  // Worker keys reach only what a runner needs. Operator credentials never
+  // receive a raw storage backdoor; admin mutations use audited API routes.
   const storageHandler = createWorkflowStorageHandler(params.storage, {
-    allow: ({ method, req }) =>
-      storageCaller(req) === "operator" || RUNNER_STORAGE_METHODS.has(method),
+    allow: ({ method }) => RUNNER_STORAGE_METHODS.has(method),
     authorize: async ({ method, params: rpcParams, req }) => {
       const caller = storageCaller(req);
       if (!caller) return false;
+      const scope = params.workerScope?.(req);
+      if (caller === "worker" && scope) {
+        const namespace = await rpcNamespace(params.storage, rpcParams);
+        const allowed =
+          (!scope.capabilities || scope.capabilities.includes("storage")) &&
+          (!scope.namespaces ||
+            scope.namespaces.includes("*") ||
+            (namespace !== undefined && scope.namespaces.includes(namespace))) &&
+          (!FENCED_WORKER_WRITES.has(method) || hasFenceGuard(rpcParams));
+        await audit(params, scope, "storage", method, namespace, allowed);
+        if (!allowed) return false;
+      }
       const record = rpcParams as Record<string, unknown>;
       if (method === "tryLock" || method === "tryLockAndLoad") {
         const workflowId = record.workflowId;
@@ -80,7 +100,7 @@ export function mountRpc(params: {
           (params.authorizeWorkerLock ? params.authorizeWorkerLock(workflowId) : true)
         );
       }
-      if (method === "createWorkflow" && caller === "worker") {
+      if (method === "createWorkflow") {
         const workflowId = record.workflowId;
         const parentWorkflowId = record.parentWorkflowId;
         if (typeof workflowId !== "string" || typeof parentWorkflowId !== "string") return false;
@@ -110,7 +130,20 @@ export function mountRpc(params: {
   const workerHandler = createWorkerApiHandler({
     workerRegistry: params.workerRegistry,
     // Fleet maintenance is an operator action, never a worker-key action.
-    allow: ({ method }) => method !== "detectDeadWorkers" && method !== "gcWorkers",
+    allow: ({ method, req }) => {
+      if (method === "detectDeadWorkers" || method === "gcWorkers") return false;
+      const scope = params.workerScope?.(req);
+      return !scope?.capabilities || scope.capabilities.includes("registry");
+    },
+    authorize: async ({ method, params: rpcParams, req }) => {
+      const scope = params.workerScope?.(req);
+      if (!scope) return true;
+      const record = (rpcParams ?? {}) as Record<string, unknown>;
+      const identity = workerIdentityFor(method, record);
+      const allowed = identity === undefined || identity === scope.workerId;
+      await audit(params, scope, "registry", method, undefined, allowed);
+      return allowed;
+    },
   });
   router.route({
     method: "POST",
@@ -122,7 +155,13 @@ export function mountRpc(params: {
     method: "POST",
     path: "/api/worker-protocol/presence/:workerId",
     access: { kind: "worker" },
-    handler: touchPresence({ workerRegistry: params.workerRegistry, advertisements }),
+    handler: scopedWorkerHandler(
+      params,
+      "registry",
+      "presence",
+      ({ routeParams }) => routeParams.workerId,
+      touchPresence({ workerRegistry: params.workerRegistry, advertisements }),
+    ),
   });
 
   if (advertisements) {
@@ -130,19 +169,37 @@ export function mountRpc(params: {
       method: "POST",
       path: "/api/advertisements",
       access: { kind: "worker" },
-      handler: upsertAdvertisements(advertisements),
+      handler: scopedWorkerHandler(
+        params,
+        "registry",
+        "advertise",
+        async ({ req }) => workerIdFromBody(req),
+        upsertAdvertisements(advertisements),
+      ),
     });
     router.route({
       method: "DELETE",
       path: "/api/advertisements/:workerId",
       access: { kind: "worker" },
-      handler: removeAdvertisements(advertisements),
+      handler: scopedWorkerHandler(
+        params,
+        "registry",
+        "remove-advertisement",
+        ({ routeParams }) => routeParams.workerId,
+        removeAdvertisements(advertisements),
+      ),
     });
     router.route({
       method: "GET",
       path: "/api/advertisements",
       access: { kind: "worker" },
-      handler: listAdvertisements(advertisements),
+      handler: scopedWorkerHandler(
+        params,
+        "registry",
+        "list-advertisements",
+        () => undefined,
+        listAdvertisements(advertisements),
+      ),
     });
   }
 
@@ -151,7 +208,22 @@ export function mountRpc(params: {
       method: "POST",
       path: "/api/worker-protocol/start-run",
       access: { kind: "worker" },
-      handler: startWorkerRun(params.startWorkerRun),
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "start-run",
+        async ({ req }) => workerIdFromBody(req),
+        startWorkerRun(params.startWorkerRun),
+        async ({ req, scope }) => {
+          const body = (await req.clone().json()) as Record<string, unknown>;
+          return (
+            typeof body.namespace !== "string" ||
+            !scope.namespaces ||
+            scope.namespaces.includes("*") ||
+            scope.namespaces.includes(body.namespace)
+          );
+        },
+      ),
     });
   }
 
@@ -160,40 +232,192 @@ export function mountRpc(params: {
       method: "POST",
       path: "/api/worker-protocol/claim-starts",
       access: { kind: "worker" },
-      handler: claimWorkflowStarts(
-        workflowStarts,
-        params.onStartsClaimed,
-        params.authorizeWorkerStart
-          ? (start) => params.authorizeWorkerStart!(start.workflowId)
-          : undefined,
-        params.canWorkerClaim
-          ? (start, workerId) => params.canWorkerClaim!(start.workflowId, workerId)
-          : undefined,
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "claim-starts",
+        async ({ req }) => workerIdFromBody(req),
+        claimWorkflowStarts(
+          workflowStarts,
+          params.onStartsClaimed,
+          params.authorizeWorkerStart
+            ? (start) => params.authorizeWorkerStart!(start.workflowId)
+            : undefined,
+          params.canWorkerClaim
+            ? (start, workerId) => params.canWorkerClaim!(start.workflowId, workerId)
+            : undefined,
+        ),
       ),
     });
     router.route({
       method: "POST",
       path: "/api/worker-protocol/heartbeat-start/:id",
       access: { kind: "worker" },
-      handler: heartbeatWorkflowStart(workflowStarts),
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "heartbeat-start",
+        () => undefined,
+        heartbeatWorkflowStart(workflowStarts),
+      ),
     });
     router.route({
       method: "POST",
       path: "/api/worker-protocol/complete-start/:id",
       access: { kind: "worker" },
-      handler: completeWorkflowStart(workflowStarts),
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "complete-start",
+        () => undefined,
+        completeWorkflowStart(workflowStarts),
+      ),
     });
     router.route({
       method: "POST",
       path: "/api/worker-protocol/release-start/:id",
       access: { kind: "worker" },
-      handler: releaseWorkflowStart(workflowStarts),
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "release-start",
+        () => undefined,
+        releaseWorkflowStart(workflowStarts),
+      ),
     });
     router.route({
       method: "GET",
       path: "/api/worker-protocol/starts",
       access: { kind: "worker" },
-      handler: listWorkflowStarts(workflowStarts),
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "list-starts",
+        () => undefined,
+        listWorkflowStarts(workflowStarts),
+      ),
     });
   }
+}
+
+const FENCED_WORKER_WRITES: ReadonlySet<StorageMethod> = new Set([
+  "createWorkflow",
+  "saveStepResult",
+  "checkpointStep",
+  "batchSaveStepResults",
+  "saveStepFailure",
+  "saveTaskResult",
+  "saveTaskFailure",
+  "completeWorkflow",
+  "failWorkflow",
+  "tripwireWorkflow",
+  "suspendWorkflow",
+  "setWorkflowMetadata",
+  "releaseLock",
+  "heartbeat",
+  "startFreshRun",
+  "appendEntry",
+  "appendPendingEntry",
+  "completePendingEntry",
+  "discardJournalEntries",
+  "saveStepAttempt",
+  "saveStepProgress",
+  "beginCompensation",
+  "saveStepCompensation",
+  "appendStreamChunk",
+]);
+
+function hasFenceGuard(value: unknown): boolean {
+  const guard = (value as { guard?: { fenceToken?: unknown } } | undefined)?.guard;
+  return typeof guard?.fenceToken === "string" && guard.fenceToken.length > 0;
+}
+
+function workerIdentityFor(
+  method: WorkerMethod,
+  record: Record<string, unknown>,
+): string | undefined {
+  if (
+    method === "claim" ||
+    method === "registerWorker" ||
+    method === "heartbeatWorker" ||
+    method === "drainWorker" ||
+    method === "deregisterWorker"
+  ) {
+    return typeof record.workerId === "string" ? record.workerId : undefined;
+  }
+  return undefined;
+}
+
+type RpcMountParams = Parameters<typeof mountRpc>[0];
+
+async function audit(
+  params: RpcMountParams,
+  scope: WorkerCredentialScope,
+  surface: "storage" | "registry" | "starts",
+  method: string,
+  namespace: string | undefined,
+  allowed: boolean,
+): Promise<void> {
+  await params.auditWorkerCall?.({
+    workerId: scope.workerId,
+    namespace,
+    surface,
+    method,
+    allowed,
+  });
+}
+
+function scopedWorkerHandler(
+  mount: RpcMountParams,
+  surface: "registry" | "starts",
+  method: string,
+  identity: (params: {
+    req: Request;
+    routeParams: Record<string, string>;
+  }) => string | undefined | Promise<string | undefined>,
+  handler: (req: Request, routeParams: Record<string, string>) => Response | Promise<Response>,
+  extra?: (params: { req: Request; scope: WorkerCredentialScope }) => boolean | Promise<boolean>,
+) {
+  return async (req: Request, routeParams: Record<string, string>): Promise<Response> => {
+    const scope = mount.workerScope?.(req);
+    if (!scope) return handler(req, routeParams);
+    const capabilityAllowed = !scope.capabilities || scope.capabilities.includes(surface);
+    const claimedIdentity = await identity({ req, routeParams });
+    const identityAllowed = claimedIdentity === undefined || claimedIdentity === scope.workerId;
+    const extraAllowed = extra ? await extra({ req, scope }) : true;
+    const allowed = capabilityAllowed && identityAllowed && extraAllowed;
+    await audit(mount, scope, surface, method, undefined, allowed);
+    if (!allowed)
+      return new Response(JSON.stringify({ error: "worker_scope_denied" }), {
+        status: 403,
+        headers: { "content-type": "application/json" },
+      });
+    return handler(req, routeParams);
+  };
+}
+
+async function workerIdFromBody(req: Request): Promise<string | undefined> {
+  const body = (await req.clone().json()) as Record<string, unknown>;
+  return typeof body.workerId === "string" ? body.workerId : undefined;
+}
+
+async function rpcNamespace(storage: WorkflowStorage, value: unknown): Promise<string | undefined> {
+  const record = (value ?? {}) as Record<string, unknown>;
+  if (typeof record.namespace === "string") return record.namespace;
+  if (typeof record.namespaceId === "string") return record.namespaceId;
+  const recordWorkflowId = Array.isArray(record.records)
+    ? (record.records.find(
+        (item): item is { workflowId: string } =>
+          typeof item === "object" && item !== null && typeof item.workflowId === "string",
+      )?.workflowId ?? undefined)
+    : undefined;
+  const workflowId =
+    typeof record.workflowId === "string"
+      ? record.workflowId
+      : typeof record.parentWorkflowId === "string"
+        ? record.parentWorkflowId
+        : recordWorkflowId;
+  if (!workflowId) return undefined;
+  const workflow = await storage.loadWorkflow(workflowId);
+  return typeof workflow?.namespace === "string" ? workflow.namespace : undefined;
 }

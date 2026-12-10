@@ -257,19 +257,35 @@ constant time.
 | Plane          | Paths                                                                                                              | Credential                                                                                                                    |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | Operator       | `/api/*`, and the dashboard's API calls                                                                            | `apiKeys`                                                                                                                     |
-| Worker         | `/ws/worker`, `/rpc/worker`, `/api/advertisements`, `/api/worker-protocol/*`                                       | `remoteWorkers.apiKeys`                                                                                                       |
-| Worker storage | `/rpc/storage`                                                                                                     | Worker keys can call only the methods a runner needs (`RUNNER_STORAGE_METHODS`). Operator keys get the full storage contract. |
+| Worker         | `/ws/worker`, `/rpc/worker`, `/api/advertisements`, `/api/worker-protocol/*`                                       | `remoteWorkers.credentials` (legacy unscoped keys: `remoteWorkers.apiKeys`)                                                   |
+| Worker storage | `/rpc/storage`                                                                                                     | Worker credentials can call only runner methods, within their declared namespaces and capabilities. Operator keys are denied. |
 | Public         | `GET /api/health`, `GET /api/ready`, `GET /api/signal-tokens/:id/describe`, `POST /api/signal-tokens/:id/complete` | None. The signal-token routes check the token bearer themselves.                                                              |
 | Webhooks       | `POST /webhooks/:source/:agentId`                                                                                  | Per-source HMAC signature (`zorya-v1`)                                                                                        |
 
 The constructor throws `ZoryaInsecureConfigError` when `apiKeys` is empty,
-or when `remoteWorkers` is set without `remoteWorkers.apiKeys`. The only way
+or when `remoteWorkers` has neither credentials nor legacy API keys. The only way
 to run a plane open is `insecure: true` (`ZORYA_INSECURE=1` for the demo),
 which logs a warning. Never expose an insecure server.
 
 Use different keys for the two planes: a worker key cannot read or change
 runs through `/api`, and cannot reach storage methods beyond what a runner
-needs.
+needs. Prefer scoped credentials; duplicate entries with the same `workerId`
+allow zero-downtime key rotation:
+
+```ts
+remoteWorkers: {
+  credentials: [{
+    key: process.env.ZORYA_WORKER_API_KEY!,
+    workerId: "worker-1",
+    namespaces: ["acme"],
+    capabilities: ["storage", "registry", "starts"],
+  }],
+}
+```
+
+Scoped mutations must carry the lock's fence token. The authenticated worker
+id is also enforced on registration, advertisements, starts and WebSocket
+identification; worker calls are written to the security audit sink.
 
 ### Enterprise security builder
 
@@ -446,7 +462,7 @@ const server = ZoryaServer.builder()
 | `apiKeys`             | none                    | Operator keys for `/api`. Required unless `insecure`.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `security`            | none                    | Pluggable operator authentication, authorization and audit policy. Replaces `apiKeys`; use `createZoryaSecurity()` for OIDC/RBAC/service-account enterprise security.                                                                                                                                                                                                                                                                                        |
 | `insecure`            | `false`                 | Allow planes without keys. Local development only.                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `remoteWorkers`       | not mounted             | Mounts the worker plane. `apiKeys`: worker keys. `workerRegistry`: the registry workers register into (default: the queued layer's, else in-memory). `wakeups`: "work available" messages to connected workers (`false` off; `{ coalesceMs, followUpMs }`, defaults 20 and 250).                                                                                                                                                                             |
+| `remoteWorkers`       | not mounted             | Mounts the worker plane. `credentials`: worker-bound keys with namespace and capability scopes; duplicate a worker id during rotation. `apiKeys`: legacy unscoped worker keys. `workerRegistry`: the registry workers register into (default: the queued layer's, else in-memory). `wakeups`: "work available" messages to connected workers (`false` off; `{ coalesceMs, followUpMs }`, defaults 20 and 250).                                               |
 | `scheduler`           | none                    | `ZoryaScheduler`: schedule CRUD, tick loop, emit-now. Without it `GET /api/schedules` answers `configured: false`.                                                                                                                                                                                                                                                                                                                                           |
 | `agents`              | none                    | `ZoryaAgents`: the agent gateway, plus memory, instances and roles when their stores are set.                                                                                                                                                                                                                                                                                                                                                                |
 | `skills`, `fragments` | none                    | Registry services with CRUD routes.                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -1637,7 +1653,16 @@ const workflows = new QueuedWorkflows({
 const server = new ZoryaServer({
   workflows,
   apiKeys: [process.env.ZORYA_API_KEY!],
-  remoteWorkers: { apiKeys: [process.env.ZORYA_WORKER_API_KEY!] },
+  remoteWorkers: {
+    credentials: [
+      {
+        key: process.env.ZORYA_WORKER_API_KEY!,
+        workerId: "worker-1",
+        namespaces: ["acme"],
+        capabilities: ["storage", "registry", "starts"],
+      },
+    ],
+  },
 });
 ```
 

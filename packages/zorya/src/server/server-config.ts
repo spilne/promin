@@ -54,6 +54,13 @@ export interface RemoteWorkersConfig {
    * `/api/worker-protocol/*`. Required unless the server is `insecure`.
    */
   apiKeys?: ReadonlyArray<string>;
+  /** Scoped credentials; duplicate worker ids allow zero-downtime rotation. */
+  credentials?: ReadonlyArray<{
+    readonly key: string;
+    readonly workerId: string;
+    readonly namespaces?: ReadonlyArray<string>;
+    readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts">;
+  }>;
   /**
    * The worker registry `/rpc/worker` writes and the Workers page reads.
    * Default: the chain's `QueuedWorkflows.workerRegistry`, else an
