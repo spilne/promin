@@ -1859,6 +1859,18 @@ export type TurnSpanDto =
       usage?: TraceUsageDto;
     }
   | {
+      kind: "guardrail";
+      step: number;
+      guardrailId: string;
+      stage: "input" | "stream" | "output";
+      action: "allow" | "transform" | "block" | "error";
+      startedAt: number;
+      durationMs: number;
+      reason?: string;
+      metadata: Record<string, string | number | boolean | null>;
+      errorMode?: "block" | "allow";
+    }
+  | {
       kind: "tool";
       step: number;
       name: string;

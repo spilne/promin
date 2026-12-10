@@ -9,6 +9,10 @@ export type GuardrailErrorMode = "block" | "allow";
 
 export type GuardrailMetadataValue = string | number | boolean | null;
 export type GuardrailMetadata = Record<string, unknown>;
+/**
+ * Bounded, JSON-safe operator metadata. String values are public telemetry:
+ * policy authors must not copy inspected content or secrets into them.
+ */
 export type SafeGuardrailMetadata = Record<string, GuardrailMetadataValue>;
 
 export interface GuardrailContext {
@@ -29,12 +33,16 @@ export type GuardrailDecision<T> =
   | {
       action: "transform";
       value: T;
+      /** Public operator code/message. Never copy the inspected value here. */
       reason?: string;
+      /** Public telemetry. Never copy inspected content or secrets here. */
       metadata?: GuardrailMetadata;
     }
   | {
       action: "block";
+      /** Public operator code/message. Never copy the inspected value here. */
       reason: string;
+      /** Public telemetry. Never copy inspected content or secrets here. */
       metadata?: GuardrailMetadata;
     };
 

@@ -708,6 +708,9 @@ export function ChatPane({
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<PendingAssistant | null>(null);
+  // Keep the last completed turn's policy decisions visible after its
+  // transient streaming bubble is replaced by persisted messages.
+  const [recentGuardrails, setRecentGuardrails] = useState<GuardrailStatus[]>([]);
   // Optimistic user-message bubble — rendered the moment the user hits
   // Send, BEFORE the gateway has persisted it. Cleared as soon as the
   // refreshed history shows the same content as the last user message
@@ -810,6 +813,7 @@ export function ChatPane({
       setPending((p) => (p ? { ...p, text } : p));
     },
     onGuardrailChecked: (status) => {
+      setRecentGuardrails((current) => [...current, status]);
       setPending((p) => (p ? { ...p, guardrails: [...(p.guardrails ?? []), status] } : p));
     },
     onApprovalRequested: (info) => {
@@ -868,6 +872,7 @@ export function ChatPane({
       attachments.length === 0 ? text : [...(text ? [textPart(text)] : []), ...attachments];
     setDraft("");
     setAttachments([]);
+    setRecentGuardrails([]);
     streamedDeltasRef.current = [];
     setPendingUser(task);
     setPending({ text: "", done: false });
@@ -896,6 +901,7 @@ export function ChatPane({
     if (!pendingApproval) return;
     const { toolCallId } = pendingApproval;
     setPendingApproval(null);
+    setRecentGuardrails([]);
     // Reuse the pending bubble — the resume stream will append more
     // deltas from where it left off (typically the assistant follow-up
     // message after the tool result).
@@ -1051,6 +1057,17 @@ export function ChatPane({
             usage={pending.usage}
             guardrails={pending.guardrails}
           />
+        )}
+
+        {!pending && recentGuardrails.length > 0 && (
+          <div class="chat chat-start">
+            {recentGuardrails.map((status, index) => (
+              <GuardrailStatusRow
+                key={`${status.guardrailId}-${status.stage}-${index}`}
+                status={status}
+              />
+            ))}
+          </div>
         )}
 
         {pendingApproval && (

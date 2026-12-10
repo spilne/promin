@@ -234,7 +234,7 @@ Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) an
 
 ### Guardrails
 
-Guardrails can allow, transform, or block at three model-call boundaries: `input` runs after `processors.beforeLLM` and before the provider; `stream` sees each text delta before callbacks and subscribers; `output` runs after `processors.afterLLM` and before the response enters history. Policies at one stage run in declaration order, so a transform becomes the next policy's input. A block is a tripwire: it throws `GuardrailBlockedError` and the inspected value is not sent farther downstream. Stream checks are chunk-local, so use input or output checks for patterns that may cross delta boundaries.
+Guardrails can allow, transform, or block at three model-call boundaries: `input` runs after `processors.beforeLLM` and before the provider; `stream` sees each text delta before callbacks and subscribers; `output` runs after `processors.afterLLM` and before the response enters history. Policies at one stage run in declaration order, so a transform becomes the next policy's input. A block is a tripwire: it throws `GuardrailBlockedError` and the inspected value is not sent farther downstream. Stream checks are chunk-local, so use input or output checks for patterns that may cross delta boundaries. When output guardrails are configured, the engine buffers the model's deltas and releases the approved or transformed final text as one chunk; raw text is never streamed before the final decision.
 
 ```ts
 import {
@@ -279,7 +279,7 @@ const agent = new LocalAgent({
 
 `piiGuardrail` detects email, phone, valid IPv4, and Luhn-valid payment-card candidates and can block or redact. `promptInjectionGuardrail` checks untrusted user and tool input against default or custom phrases. `moderationGuardrail` adapts an async host-owned classifier without adding a provider dependency. Each factory also supports `stream` and `output` stages.
 
-Policy exceptions fail closed as `GuardrailExecutionError`. Set `onError: "allow"` only when availability is more important than enforcement. Allows are quiet unless `recordAllows: true`. Decisions are journaled, so replay rebuilds their trace spans without calling policies again. `guardrail.checked`, `fullStream`, traces, and Zorya expose only the policy id, stage, action, bounded reason, bounded scalar metadata, timing, and error mode—never the inspected prompt, delta, or response.
+Policy exceptions fail closed as `GuardrailExecutionError`. Set `onError: "allow"` only when availability is more important than enforcement. Allows are quiet unless `recordAllows: true`. Decisions are journaled, so replay does not call policies again; decisions from successful calls become turn-trace spans, while a blocking or fail-closed decision remains in the failed activity and the live/durable `guardrail.checked` stream. `guardrail.checked`, `fullStream`, traces, and Zorya expose the policy id, stage, action, bounded reason, bounded scalar metadata, timing, and error mode. Those fields are public telemetry: custom policies must use safe codes and counts and must never copy inspected content or secrets into `reason` or `metadata`. The built-in policies follow that rule and never include the inspected prompt, delta, or response.
 
 ### Thread turns
 

@@ -460,6 +460,10 @@ export async function runLlmCall({
   };
   // Text streamed so far — kept as the answer when the call is aborted mid-stream.
   let content = "";
+  // A final-output policy needs the complete response. Hold every delta until
+  // that policy transforms or approves it, so callers never observe content
+  // that the final policy later rejects.
+  const deferChunksForOutputGuardrail = Boolean(guardrails?.output?.length);
   // Usage the stream reported before an abort cut it short — still billed.
   let usage: LLMUsage | undefined;
   /**
@@ -468,12 +472,36 @@ export async function runLlmCall({
    * are dropped, `content` stays null when nothing was streamed. Tokens
    * already consumed are still recorded.
    */
-  const aborted = (): RunLlmCallResult => {
-    const response: RunLlmCallResult = {
+  const aborted = async (): Promise<RunLlmCallResult> => {
+    const partial: LLMResponse = {
       content: content.trim() ? content : null,
       toolCalls: undefined,
       finishReason: "stop",
       ...(usage && { usage }),
+    };
+    if (deferChunksForOutputGuardrail) {
+      const processed = processors?.afterLLM
+        ? await processors.afterLLM(partial, processorCtx)
+        : partial;
+      const guarded = await executeGuardrails({
+        value: processed,
+        stage: "output",
+        guardrails: guardrails!.output!,
+        context: processorCtx,
+        onObservation: observeGuardrail,
+        now: () => clock.currentTimeMs(),
+      });
+      if (onChunk && guarded.content) onChunk(guarded.content);
+      const response: RunLlmCallResult = {
+        ...guarded,
+        aborted: true,
+        ...(guardrailObservations.length > 0 && { guardrailObservations }),
+      };
+      record(response);
+      return response;
+    }
+    const response: RunLlmCallResult = {
+      ...partial,
       aborted: true,
       ...(guardrailObservations.length > 0 && { guardrailObservations }),
     };
@@ -506,7 +534,7 @@ export async function runLlmCall({
             : chunk.delta;
           if (delta) {
             content += delta;
-            onChunk?.(delta);
+            if (!deferChunksForOutputGuardrail) onChunk?.(delta);
           }
         }
         if (chunk.thinkingBlocks) thinkingBlocks.push(...chunk.thinkingBlocks);
@@ -528,7 +556,7 @@ export async function runLlmCall({
       const call = () => llm.chat(chatParams);
       raw = await (rateLimiter ? rateLimiter.withLimitAsync(call) : call());
       // Push full content so stream() callers get something even when chatStream is unavailable.
-      if (onChunk && raw.content) {
+      if ((onChunk || guardrails?.stream?.length) && raw.content) {
         const delta = guardrails?.stream?.length
           ? await executeGuardrails({
               value: raw.content,
@@ -540,7 +568,7 @@ export async function runLlmCall({
             })
           : raw.content;
         raw = { ...raw, content: delta || null };
-        if (delta) onChunk(delta);
+        if (delta && !deferChunksForOutputGuardrail) onChunk?.(delta);
       }
     }
   } catch (err) {
@@ -561,6 +589,9 @@ export async function runLlmCall({
         now: () => clock.currentTimeMs(),
       })
     : processedResponse;
+  if (deferChunksForOutputGuardrail && onChunk && finalResponse.content) {
+    onChunk(finalResponse.content);
+  }
   record(finalResponse);
   return {
     ...finalResponse,

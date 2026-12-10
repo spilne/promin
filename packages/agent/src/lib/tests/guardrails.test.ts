@@ -249,6 +249,131 @@ describe("agentAction guardrails", () => {
     expect(String(blocked.error)).not.toContain("private output");
   });
 
+  it("buffers streamed text until an output transform approves the final response", async () => {
+    const callbackDeltas: string[] = [];
+    const eventDeltas: string[] = [];
+    const bus = new SessionEventBus();
+    bus.subscribe((event) => {
+      if (event.type === "token.delta") eventDeltas.push(event.delta);
+    });
+    const result = await run(
+      agentAction({
+        name: "output-stream-transform",
+        llm: {
+          chat: async () => response("fallback"),
+          chatStream: async function* () {
+            yield { delta: "private " };
+            yield { delta: "answer", finishReason: "stop" as const };
+          },
+        },
+        bus,
+        onChunk: (delta) => callbackDeltas.push(delta),
+        guardrails: {
+          output: [
+            {
+              id: "replace-output",
+              stage: "output",
+              evaluate: (value) => ({
+                action: "transform",
+                value: { ...value, content: "approved answer" },
+              }),
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(result.answer).toBe("approved answer");
+    expect(callbackDeltas).toEqual(["approved answer"]);
+    expect(eventDeltas).toEqual(callbackDeltas);
+  });
+
+  it("does not expose any streamed text when an output guardrail blocks", async () => {
+    const callbackDeltas: string[] = [];
+    const events: SessionEvent[] = [];
+    const bus = new SessionEventBus();
+    bus.subscribe((event) => events.push(event));
+    const result = await runner().runSafe({
+      workflow: agentAction({
+        name: "output-stream-block",
+        llm: {
+          chat: async () => response("fallback"),
+          chatStream: async function* () {
+            yield { delta: "private output", finishReason: "stop" as const };
+          },
+        },
+        bus,
+        onChunk: (delta) => callbackDeltas.push(delta),
+        guardrails: {
+          output: [
+            {
+              id: "deny-output",
+              stage: "output",
+              evaluate: () => ({ action: "block", reason: "output_policy_denied" }),
+            },
+          ],
+        },
+      }),
+      workflowId: "output-stream-block",
+      input: { task: "go" },
+    });
+
+    expect(result.error).toBeTruthy();
+    expect(callbackDeltas).toEqual([]);
+    expect(events.filter((event) => event.type === "token.delta")).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain("private output");
+  });
+
+  it("applies output guardrails to partial text when a stream is aborted", async () => {
+    const controller = new AbortController();
+    let started!: () => void;
+    const firstChunk = new Promise<void>((resolve) => (started = resolve));
+    const callbackDeltas: string[] = [];
+    const workflowRunner = runner();
+    const pending = workflowRunner.run({
+      workflow: agentAction({
+        name: "output-stream-abort",
+        signal: controller.signal,
+        llm: {
+          chat: async () => response("fallback"),
+          chatStream: async function* () {
+            yield { delta: "private partial" };
+            started();
+            await new Promise<void>((_, reject) =>
+              controller.signal.addEventListener("abort", () => {
+                const error = new Error("aborted");
+                error.name = "AbortError";
+                reject(error);
+              }),
+            );
+          },
+        },
+        onChunk: (delta) => callbackDeltas.push(delta),
+        guardrails: {
+          output: [
+            {
+              id: "abort-redaction",
+              stage: "output",
+              evaluate: (value) => ({
+                action: "transform",
+                value: { ...value, content: "[redacted partial]" },
+              }),
+            },
+          ],
+        },
+      }),
+      workflowId: "output-stream-abort",
+      input: { task: "go" },
+    });
+    await firstChunk;
+    controller.abort();
+    const result = await pending;
+
+    expect(result.finishReason).toBe("cancelled");
+    expect(result.answer).toBe("[redacted partial]");
+    expect(callbackDeltas).toEqual(["[redacted partial]"]);
+  });
+
   it("journals decisions once and rebuilds guardrail trace spans on replay", async () => {
     let checks = 0;
     const storage = new InMemoryWorkflowStorage();
