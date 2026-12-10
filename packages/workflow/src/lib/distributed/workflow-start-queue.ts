@@ -189,6 +189,15 @@ export interface WorkflowStartQueue {
    */
   release(params: WorkflowStartReleaseParams): Promise<boolean>;
   /**
+   * Give back every start `workerId` holds, in one atomic step: each is
+   * pending and claimable again at once, and its claim token is cleared, so
+   * that worker's late heartbeats, completes and releases are fenced out.
+   * The maintenance leader calls it for a worker it declared dead, so its
+   * starts need not wait out the reclaim window. Returns the freed starts
+   * (now pending).
+   */
+  releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]>;
+  /**
    * Snapshot of the oldest `limit` records (default
    * `DEFAULT_START_LIST_LIMIT`) — used by `GET /api/worker-protocol/starts`
    * for debugging.
@@ -348,6 +357,17 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
       ...(delayMs > 0 && { availableAt: this.clock.currentTimeMs() + delayMs }),
     });
     return true;
+  }
+
+  async releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]> {
+    const freed: WorkflowStartRecord[] = [];
+    for (const [id, rec] of this.records) {
+      if (rec.claimToken === undefined || rec.claimedBy !== params.workerId) continue;
+      const pending = unclaimed(rec);
+      this.records.set(id, pending);
+      freed.push(pending);
+    }
+    return freed;
   }
 
   async list(params: WorkflowStartListParams = {}): Promise<WorkflowStartRecord[]> {

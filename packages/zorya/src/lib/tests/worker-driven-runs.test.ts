@@ -104,7 +104,7 @@ interface Deployment {
   }) => ZoryaWorker;
 }
 
-function deploy(params: { reclaimAfterMs?: number } = {}): Deployment {
+function deploy(params: { reclaimAfterMs?: number; workerTimeoutMs?: number } = {}): Deployment {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
   const storage = new InMemoryWorkflowStorage({ clock });
   const workflowStarts = new InMemoryWorkflowStartQueue({
@@ -121,7 +121,11 @@ function deploy(params: { reclaimAfterMs?: number } = {}): Deployment {
       workerRegistry: new InMemoryWorkerRegistry({ clock }),
       clock,
       wakeups: { sleepScanIntervalMs: 100, signalScanIntervalMs: 100 },
-      maintenance: { intervalMs: 500, orphanGraceMs: 1_000 },
+      maintenance: {
+        intervalMs: 500,
+        orphanGraceMs: 1_000,
+        ...(params.workerTimeoutMs !== undefined && { workerTimeoutMs: params.workerTimeoutMs }),
+      },
     });
     const server = new ZoryaServer({
       insecure: true,
@@ -357,6 +361,35 @@ describe("worker-driven runs", () => {
     // "first" ran once: its result was checkpointed before the crash.
     expect(ran.filter((s) => s === "first")).toHaveLength(1);
     expect(survivor.activeCount).toBe(0);
+  });
+
+  it("a dead worker's claimed start is released when it is declared dead, not after the reclaim window", async () => {
+    // Reclaim window 10 min; dead-worker detection after 3 s of silence.
+    const dep = deploy({ reclaimAfterMs: 600_000, workerTimeoutMs: 3_000 });
+    let hang = true;
+    const wf = workflow<string>({ name: "one-step" })
+      .step("only", async () => {
+        if (hang) await new Promise(() => {});
+        return "done";
+      })
+      .build();
+    const dying = dep.worker({ workflows: asDefs(wf), workerId: "dying" });
+    await driveUntil({ clock: dep.clock, done: async () => true, maxSteps: 5 });
+    await dying.ready();
+    await dep.queued.trigger("one-step", "x", { workflowId: "d-1" });
+    await driveUntil({ clock: dep.clock, done: () => dying.activeCount === 1 });
+
+    hang = false;
+    dep.crash(dying);
+    const crashedAt = dep.clock.currentTimeMs();
+    dep.worker({ workflows: asDefs(wf), workerId: "survivor" });
+    await driveUntil({
+      clock: dep.clock,
+      done: async () => (await dep.storage.loadWorkflowStatus("d-1"))?.status === "completed",
+    });
+    // Dead detection (3 s + a sweep) plus the dead worker's run lock (6 s
+    // lease here): far inside the 10 min reclaim window.
+    expect(dep.clock.currentTimeMs() - crashedAt).toBeLessThan(30_000);
   });
 
   it("stop({ timeoutMs }) abandons runs in flight and releases them to another worker", async () => {

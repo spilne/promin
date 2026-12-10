@@ -54,6 +54,33 @@ export function workflowStartQueueTestSuite(
   }
 
   describe("WorkflowStartQueue conformance", () => {
+    it("releaseClaimsOf frees one worker's claims at once and fences its token", async () => {
+      const q = await make();
+      const specs = [{ name: "wf", versions: ANY_VERSION }];
+      for (const id of ["run-1", "run-2", "run-3"]) {
+        await q.enqueue({ workflowId: id, workflowName: "wf" });
+      }
+      const deadClaims = await q.claim({ workflowSpecs: specs, workerId: "dead", limit: 2 });
+      const liveClaims = await q.claim({ workflowSpecs: specs, workerId: "live", limit: 5 });
+      expect(deadClaims).toHaveLength(2);
+      expect(liveClaims).toHaveLength(1);
+      const deadIds = deadClaims.map((r) => r.workflowId).sort();
+
+      const freed = await q.releaseClaimsOf({ workerId: "dead" });
+      expect(freed.map((r) => r.workflowId).sort()).toEqual(deadIds);
+      expect(freed.every((r) => r.claimToken === undefined)).toBe(true);
+      // The dead worker's late writes are fenced out.
+      const stale = deadClaims[0]!;
+      expect(await q.heartbeat({ id: stale.id, claimToken: stale.claimToken! })).toBe(false);
+      expect(await q.complete({ id: stale.id, claimToken: stale.claimToken! })).toBe(false);
+      // Its starts are claimable at once; the live worker's claim is untouched.
+      const retaken = await q.claim({ workflowSpecs: specs, workerId: "peer", limit: 5 });
+      expect(retaken.map((r) => r.workflowId).sort()).toEqual(deadIds);
+      const live = liveClaims[0]!;
+      expect(await q.heartbeat({ id: live.id, claimToken: live.claimToken! })).toBe(true);
+      expect(await q.releaseClaimsOf({ workerId: "nobody" })).toEqual([]);
+    });
+
     it("starts empty", async () => {
       const q = await make();
       expect(await q.list()).toEqual([]);

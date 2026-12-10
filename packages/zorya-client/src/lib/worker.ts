@@ -123,9 +123,12 @@ export interface ZoryaWorkerConfig {
   lockedRetryDelayMs?: number;
   /**
    * The run lock's lease (`WorkflowRunnerConfig.lock`). A run this worker
-   * was driving when it died is recovered once the lease expires; keep the
-   * server's start reclaim window at least this long. Default: the
-   * runner's (120 s lease, 30 s heartbeat).
+   * was driving when it died is recovered once the lease expires (the
+   * server releases a dead worker's claimed starts when it declares it
+   * dead). Default: `DEFAULT_WORKER_LOCK_DURATION_MS` (30 s) with a
+   * `DEFAULT_WORKER_LOCK_HEARTBEAT_MS` (10 s) heartbeat — shorter than the
+   * runner's own 120 s, so a killed worker's run is taken over sooner, for
+   * one heartbeat per run every 10 s.
    */
   lock?: RunLockOptions;
   /**
@@ -211,6 +214,10 @@ export const DEFAULT_POLL_INTERVAL_MS = 5_000;
 export const DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS = 1_000;
 /** Default spread of the idle poll wait (fraction of the interval). */
 export const DEFAULT_POLL_JITTER = 0.2;
+/** Default run-lock lease of a worker-driven run (ms). */
+export const DEFAULT_WORKER_LOCK_DURATION_MS = 30_000;
+/** Default run-lock heartbeat of a worker-driven run (ms). */
+export const DEFAULT_WORKER_LOCK_HEARTBEAT_MS = 10_000;
 /**
  * Share of a `stop({ timeoutMs })` budget kept for the handover — releasing
  * abandoned runs' starts and deregistering — after runs had their time.
@@ -253,6 +260,21 @@ const SETTLE_RETRIES = 5;
  * wake time instead of completing it (see `drive`).
  */
 const HOLD_SUSPENDED_START_MS = 60_000;
+
+/**
+ * The worker's run-lock settings: the given ones over the worker defaults.
+ * A lease set without a heartbeat gets one a third as long (never the
+ * default 10 s, which could outlast a shorter lease).
+ */
+function workerLockOptions(lock: RunLockOptions | undefined): RunLockOptions {
+  const durationMs = lock?.durationMs ?? DEFAULT_WORKER_LOCK_DURATION_MS;
+  const heartbeatIntervalMs =
+    lock?.heartbeatIntervalMs ??
+    (lock?.durationMs !== undefined
+      ? Math.max(1, Math.floor(durationMs / 3))
+      : DEFAULT_WORKER_LOCK_HEARTBEAT_MS);
+  return { ...lock, durationMs, heartbeatIntervalMs };
+}
 
 export class ZoryaWorker {
   readonly workerId: string;
@@ -353,7 +375,7 @@ export class ZoryaWorker {
       // user promise ignores abort. The old holder's writes remain fenced;
       // external effects retain the documented at-least-once ambiguity.
       lock: {
-        ...config.lock,
+        ...workerLockOptions(config.lock),
         detachOnLockLoss: true,
         onDetach: ({ workflowId, work }) => this.trackDetached({ workflowId, work }),
       },

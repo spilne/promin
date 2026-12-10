@@ -333,6 +333,19 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     return this._changes() > 0;
   }
 
+  async releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]> {
+    const rows = this.db
+      .query<Row>(
+        `UPDATE ${this._t}
+           SET status = 'pending', requeued = 0, available_at = NULL, claimed_at = NULL,
+               claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL
+         WHERE status = 'claimed' AND claimed_by = ?
+         RETURNING *`,
+      )
+      .all(params.workerId);
+    return rows.map(rowToRecord);
+  }
+
   async list(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
     // Sweep stale claims first so the snapshot reflects the current
     // claimable set, matching the in-memory impl's behaviour.

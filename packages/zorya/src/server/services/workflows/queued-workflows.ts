@@ -406,7 +406,19 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     }
 
     const dead = await this.workerRegistry.detectDead(this.workerTimeoutMs);
-    for (const worker of dead) await this.advertisements.remove(worker.workerId);
+    for (const worker of dead) {
+      await this.advertisements.remove(worker.workerId);
+      // Its claimed starts go back to the queue now, under a cleared token,
+      // instead of after the reclaim window; tell connected workers.
+      const freed = await this.workflowStarts.releaseClaimsOf({ workerId: worker.workerId });
+      for (const start of freed) {
+        this.announceStart({
+          workflowId: start.workflowId,
+          workflowName: start.workflowName,
+          ...(start.version !== undefined && { version: start.version }),
+        });
+      }
+    }
     const expired = await this.advertisements.prune();
     await this.workerRegistry.gc({ retainMs: WORKER_RETENTION_MS });
     return { orphans, requeued, expiredWorkers: dead.length + expired, childWakes };
@@ -473,19 +485,23 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     // once), and a delayed one is claimed when its delay is up (the
     // releasing worker's timer) or at a poll.
     if (!claimable) return created;
-    const notice: QueuedStartNotice = {
+    this.announceStart({
       workflowId: run.workflowId,
       workflowName: run.workflowName,
       ...(run.version !== undefined && { version: run.version }),
-    };
+    });
+    return created;
+  }
+
+  /** Tell `onStartQueued` listeners a start is claimable now. */
+  private announceStart(notice: QueuedStartNotice): void {
     for (const listener of this.startListeners) {
       try {
         listener(notice);
       } catch {
-        // A throwing listener must not fail the enqueue.
+        // A throwing listener must not fail the caller.
       }
     }
-    return created;
   }
 
   /** A due or signalled run: queue it for a worker unless another layer drives it. */

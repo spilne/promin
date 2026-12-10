@@ -250,6 +250,17 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     return rows.length > 0;
   }
 
+  async releaseClaimsOf(params: { readonly workerId: string }): Promise<WorkflowStartRecord[]> {
+    const rows = await this.db
+      .update(workflowStarts)
+      .set(pendingAgain(null))
+      .where(
+        and(eq(workflowStarts.status, "claimed"), eq(workflowStarts.claimedBy, params.workerId)),
+      )
+      .returning();
+    return rows.map(rowToRecord);
+  }
+
   async list(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
     // Sweep stale claims first so the snapshot reflects the current
     // claimable set, matching the in-memory + Sqlite impls.
