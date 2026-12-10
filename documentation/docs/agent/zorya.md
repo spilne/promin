@@ -120,6 +120,25 @@ Workers only claim versions they host, so a rolling deploy runs old runs on
 old code. Every run write is fenced by the run lock, so a worker that lost
 its claim cannot overwrite the run.
 
+A claim takes starts in this order:
+
+- **Continuations first.** Wake-ups of runs already in flight (a due
+  sleep, a delivered signal, a finished child) come before new triggers,
+  so a backlog of new runs does not stall the runs it has already started.
+- **Round-robin across namespaces** within each kind and workflow: the
+  oldest start of every namespace, then the second of every namespace,
+  and so on. A deep backlog in one namespace takes one slot per pass and
+  cannot starve the others.
+- **Oldest first** among starts of equal rank.
+
+There are no per-workflow or per-namespace caps on running starts: the
+number of claims is bounded by each worker's `concurrency`. A `ZoryaWorker`
+refuses at construction any workflow (including the child workflows it
+would host) that declares a step or workflow `queue` limit
+(`concurrencyLimit` or `group`). It drives a run's steps inline and does
+not enforce those limits, so this refusal keeps them from being silently
+ignored.
+
 ### Scanners and recovery
 
 A durable run parks when it sleeps, waits for a signal or waits for a child

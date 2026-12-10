@@ -62,6 +62,37 @@ postgresDescribe("PgWorkflowStartQueue conformance", (pg) => {
       expect((await q.find({ workflowId: "quiet" }))?.claimToken).toBeUndefined();
     });
 
+    it("a claim skips a start another claimer holds and still fills up from the lane", async () => {
+      const q = new PgWorkflowStartQueue({ db: pg.db });
+      for (const id of ["held", "next-1", "next-2"]) {
+        await q.enqueue({ workflowId: id, workflowName: "wf", namespace: "t" });
+      }
+      // Another claimer's open transaction holds the oldest start's row.
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const isLocked = new Promise<void>((resolve) => (locked = resolve));
+      const holder = pg.db.transaction(async (tx) => {
+        await tx.execute(
+          sql`SELECT id FROM wf_workflow_starts WHERE workflow_id = 'held' FOR UPDATE`,
+        );
+        locked();
+        await released;
+      });
+      await isLocked;
+      try {
+        const claimed = await q.claim({
+          workflowSpecs: [{ name: "wf", versions: [] }],
+          workerId: "w",
+          limit: 2,
+        });
+        expect(claimed.map((r) => r.workflowId)).toEqual(["next-1", "next-2"]);
+      } finally {
+        release();
+        await holder;
+      }
+    });
+
     it("100 concurrent claims race for 100 starts → exactly 100 claims, no double-claims (SKIP LOCKED)", async () => {
       const q = new PgWorkflowStartQueue({ db: pg.db });
       await q.ensureTable();

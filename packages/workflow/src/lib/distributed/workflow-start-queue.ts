@@ -11,6 +11,12 @@
 // the worker drives the stored run with it (`useStoredInput`), so a large
 // input is stored, sent and parsed once.
 //
+// Claim order (`fairStartOrder`): continuations — wake-ups of runs already
+// in flight — before new triggers; within each, round-robin across the
+// namespaces of a workflow (the first start of every namespace, then the
+// second, ...), so one tenant's backlog cannot starve another's; then
+// oldest first.
+//
 // Persistence: in-memory dies with the process. SQLite/Postgres backends
 // survive restarts, so a trigger from the dashboard with no worker
 // connected stays pending until one shows up.
@@ -26,6 +32,13 @@ export interface WorkflowStartRecord {
   readonly metadata?: Record<string, unknown>;
   /** Workflow version of the run, if any. */
   readonly version?: string;
+  /** Namespace of the run: its fairness lane. Absent: none. */
+  readonly namespace?: string;
+  /**
+   * The run is already in flight (a wake-up, or an enqueue that landed
+   * during a claim): claimed ahead of new triggers.
+   */
+  readonly continuation?: true;
   /** Epoch ms. */
   readonly enqueuedAt: number;
   /**
@@ -85,6 +98,17 @@ export interface WorkflowStartEnqueueParams {
   readonly workflowName: string;
   readonly metadata?: Record<string, unknown>;
   readonly version?: string;
+  /**
+   * Namespace of the run: claims round-robin across a workflow's
+   * namespaces. An enqueue of a run already queued keeps the stored one.
+   */
+  readonly namespace?: string;
+  /**
+   * The run is already in flight (a wake-up: a due sleep, a delivered
+   * signal): claimed ahead of new triggers. An enqueue of a run already
+   * queued can set it, never clear it.
+   */
+  readonly continuation?: boolean;
   /**
    * Leave a pending start's `availableAt` (a worker's release delay) as it
    * is. Default: the start becomes claimable at once — a resume, rerun or
@@ -222,8 +246,9 @@ export interface WorkflowStartQueue {
    */
   enqueue(params: WorkflowStartEnqueueParams): Promise<WorkflowStartEnqueueResult>;
   /**
-   * Claim up to `limit` pending starts the worker can run, oldest first. A
-   * start matches a spec when the names match AND (the start has no
+   * Claim up to `limit` pending starts the worker can run, in
+   * `fairStartOrder`: continuations first, then round-robin across each
+   * workflow's namespaces, then oldest first. A start matches a spec when the names match AND (the start has no
    * version, the spec lists no versions, or the start's version is in the
    * spec's list). A start released with a delay is skipped until its
    * `availableAt`. Each claimed record carries a fresh `claimToken`. With a
@@ -315,6 +340,49 @@ export function startMatchesSpec(params: {
   return !version || spec.versions.length === 0 || spec.versions.includes(version);
 }
 
+/** What `fairStartOrder` ranks a start by. */
+export interface FairStartKey {
+  readonly id: string;
+  readonly workflowName: string;
+  readonly namespace?: string | undefined;
+  readonly continuation?: boolean | undefined;
+  readonly enqueuedAt: number;
+}
+
+/**
+ * Claim order of pending starts: continuations before new triggers; within
+ * each, round-robin across the namespaces of a workflow — a start's rank is
+ * its position among the starts of its (workflow, namespace) lane, and
+ * every lane's first start comes before any lane's second; then oldest
+ * first (`id` breaks ties). A lane holding a deep backlog therefore gets one
+ * slot per pass, like every other lane.
+ *
+ * Correct over any set holding, for each lane, its oldest `n` claimable
+ * starts of each kind: the first `n` of the order are then the first `n` of
+ * the whole queue. The SQL backends rank the same way.
+ */
+export function fairStartOrder<T extends FairStartKey>(starts: readonly T[]): T[] {
+  const byAge = [...starts].sort(compareStartAge);
+  const seen = new Map<string, number>();
+  const ranked = byAge.map((start) => {
+    const lane = `${start.continuation ? 1 : 0}\u0000${start.workflowName}\u0000${start.namespace ?? ""}`;
+    const rank = (seen.get(lane) ?? 0) + 1;
+    seen.set(lane, rank);
+    return { start, rank };
+  });
+  ranked.sort(
+    (a, b) =>
+      Number(b.start.continuation ?? false) - Number(a.start.continuation ?? false) ||
+      a.rank - b.rank ||
+      compareStartAge(a.start, b.start),
+  );
+  return ranked.map((r) => r.start);
+}
+
+function compareStartAge(a: FairStartKey, b: FairStartKey): number {
+  return a.enqueuedAt - b.enqueuedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** The page size `list` uses: `limit`, floored at 0, or the default. */
 export function startListLimit(params: WorkflowStartListParams | undefined): number {
   const limit = params?.limit ?? DEFAULT_START_LIST_LIMIT;
@@ -372,6 +440,9 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
         claimable = rec.availableAt > this.clock.currentTimeMs();
         this.records.set(existing, pendingKeepingHistory(rec));
       }
+      if (params.continuation) {
+        this.records.set(existing, { ...this.records.get(existing)!, continuation: true });
+      }
       return { id: existing, created: false, claimable };
     }
     const now = this.clock.currentTimeMs();
@@ -383,6 +454,9 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
       workflowName: params.workflowName,
       ...(params.metadata !== undefined && { metadata: params.metadata }),
       ...(params.version !== undefined && { version: params.version }),
+      ...(params.namespace !== undefined &&
+        params.namespace !== "" && { namespace: params.namespace }),
+      ...(params.continuation && { continuation: true as const }),
       enqueuedAt: now,
     });
     this.byWorkflowId.set(params.workflowId, id);
@@ -402,14 +476,14 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const specByName = new Map<string, WorkerWorkflowSpec>();
     for (const spec of params.workflowSpecs) specByName.set(spec.name, spec);
     const now = this.clock.currentTimeMs();
-    const claimed: WorkflowStartRecord[] = [];
-    // Map iteration is insertion (enqueue) order: oldest first.
-    for (const rec of this.records.values()) {
-      if (claimed.length >= params.limit) break;
-      if (rec.claimToken !== undefined || rec.parked) continue;
+    const claimable = [...this.records.values()].filter((rec) => {
+      if (rec.claimToken !== undefined || rec.parked) return false;
       const spec = specByName.get(rec.workflowName);
-      if (!spec || !startMatchesSpec({ version: rec.version, spec })) continue;
-      if (rec.availableAt !== undefined && rec.availableAt > now) continue;
+      if (!spec || !startMatchesSpec({ version: rec.version, spec })) return false;
+      return rec.availableAt === undefined || rec.availableAt <= now;
+    });
+    const claimed: WorkflowStartRecord[] = [];
+    for (const rec of fairStartOrder(claimable).slice(0, Math.max(0, params.limit))) {
       const stamped: WorkflowStartRecord = {
         ...pendingKeepingHistory(rec),
         claimCount: (rec.claimCount ?? 0) + 1,
@@ -439,7 +513,8 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
     const rec = this.current(params);
     if (!rec) return false;
     if (rec.requeued) {
-      this.records.set(params.id, fresh(rec));
+      // Enqueued again during the drive: the run is in flight.
+      this.records.set(params.id, { ...fresh(rec), continuation: true });
       return true;
     }
     this.records.delete(params.id);
@@ -619,6 +694,8 @@ function unclaimed(rec: WorkflowStartRecord): WorkflowStartRecord {
     enqueuedAt: rec.enqueuedAt,
     ...(rec.metadata !== undefined && { metadata: rec.metadata }),
     ...(rec.version !== undefined && { version: rec.version }),
+    ...(rec.namespace !== undefined && { namespace: rec.namespace }),
+    ...(rec.continuation && { continuation: true as const }),
   };
 }
 

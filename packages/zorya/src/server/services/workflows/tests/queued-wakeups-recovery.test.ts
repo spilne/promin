@@ -113,8 +113,22 @@ describe("QueuedWorkflows wake-ups", () => {
     }
     const starts = await workflowStarts.list();
     expect(starts).toHaveLength(1);
-    expect(starts[0]).toMatchObject({ workflowId: "n-1", workflowName: "napper", version: "3" });
+    // A wake-up is a continuation: claimed ahead of new triggers.
+    expect(starts[0]).toMatchObject({
+      workflowId: "n-1",
+      workflowName: "napper",
+      version: "3",
+      continuation: true,
+    });
     await queued.stop();
+  });
+
+  it("a trigger queues a new start in its namespace's lane", async () => {
+    const { workflowStarts, queued } = setup({ maintenance: false });
+    await queued.trigger("napper", "x", { workflowId: "t-1", namespace: "team-a" });
+    const [start] = await workflowStarts.list();
+    expect(start).toMatchObject({ workflowId: "t-1", namespace: "team-a" });
+    expect(start?.continuation).toBeUndefined();
   });
 
   it("re-enqueues a run once its signal is delivered", async () => {

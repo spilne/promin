@@ -536,6 +536,8 @@ exports[`entry points — exported names match the snapshot 1`] = `
     "type DistributedRunnerConfig",
     "type DistributedRunnerErrorEvent",
     "type DistributedWorkflowRunner",
+    "type FairStartKey",
+    "fairStartOrder",
     "InMemoryStepQueue",
     "type InMemoryStepQueueConfig",
     "InMemoryWakeups",

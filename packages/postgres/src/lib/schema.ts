@@ -322,6 +322,13 @@ export const STEP_QUEUE_LANE_SQL =
   `coalesce('=' || group_max_starts::text, '~') || chr(31) || coalesce('=' || group_window_ms::text, '~') || chr(31) || ` +
   `coalesce('=' || fairness_key, '~')`;
 
+/**
+ * SQL of `wf_workflow_starts.lane`: the start's version and namespace,
+ * never NULL, so one workflow's (version, namespace) lanes are distinct
+ * values of one column. Keep in sync with `drizzle/0018_start_lanes.sql`.
+ */
+export const WORKFLOW_START_LANE_SQL = `coalesce('=' || version, '~') || chr(31) || namespace`;
+
 export const stepQueue = pgTable(
   "wf_step_queue",
   {
@@ -724,10 +731,23 @@ export const workflowStarts = pgTable(
     // 'parked' (claimed `maxClaims` times; never handed out again).
     // Completion deletes the row to keep the queue tight.
     status: text("status").notNull().default("pending"),
+    // The run's namespace ('' = none): claims round-robin across a
+    // workflow's namespaces.
+    namespace: text("namespace").notNull().default(""),
+    // The run is already in flight (a wake-up): claimed before new triggers.
+    continuation: boolean("continuation").notNull().default(false),
+    // (version, namespace) as one non-null value (see
+    // WORKFLOW_START_LANE_SQL), so claim can skip-scan a workflow's lanes.
+    lane: text("lane").generatedAlwaysAs(sql.raw(WORKFLOW_START_LANE_SQL)),
   },
   (t) => [
     // One record per run: enqueue of a run already queued is a no-op.
     uniqueIndex("wf_workflow_starts_workflow_id_key").on(t.workflowId),
+    // Claim's lane reads: a workflow's lanes by a skip scan, and one lane's
+    // claimable starts of each kind oldest first.
+    index("wf_workflow_starts_lane_idx")
+      .on(t.workflowName, t.lane, t.continuation.desc(), t.enqueuedAt.asc(), t.id.asc())
+      .where(sql`${t.status} = 'pending'`),
     // Hot path: workers claim by (workflow_name, enqueued_at) over the
     // pending partition only. Partial index keeps the scan tight even
     // when the queue accumulates inflight + completed history.

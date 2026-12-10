@@ -398,6 +398,7 @@ export class ZoryaWorker {
     this.claimHeartbeatConfigured = poll?.claimHeartbeatMs !== undefined;
     this.lockedRetryDelayMs = config.lockedRetryDelayMs ?? 5_000;
     this.hosted = workflowClosure(config.workflows);
+    rejectQueueLimits(this.hosted);
     this.byNameAndVersion = buildVersionIndex(this.hosted);
     this.primary = new Map(config.workflows.map((w) => [w.name, w]));
     this.startedAt = this.clock.now().toISOString();
@@ -1426,6 +1427,30 @@ export class ZoryaWorker {
 const VERSIONLESS = Symbol("versionless");
 
 /** `name → version → definition` over every hosted definition. */
+/**
+ * Refuse workflows that declare `queue` limits (a concurrency cap or a
+ * group, on the workflow or a step): a ZoryaWorker drives each run's steps
+ * inline and enforces neither, so the limit would be silently ignored.
+ */
+function rejectQueueLimits(workflows: readonly Workflow<unknown, unknown>[]): void {
+  const limited = (queue: { concurrencyLimit?: number; group?: unknown } | undefined) =>
+    queue !== undefined && (queue.concurrencyLimit !== undefined || queue.group !== undefined);
+  for (const wf of workflows) {
+    const definition = wf._definition;
+    const where = limited(definition.queue)
+      ? "the workflow"
+      : definition.steps
+          .filter((step) => limited(step.queue))
+          .map((step) => `step "${step.name}"`)[0];
+    if (where === undefined) continue;
+    throw new Error(
+      `workflow "${wf.name}"${wf.version !== undefined ? ` version "${wf.version}"` : ""}: ` +
+        `${where} declares a \`queue\` limit (concurrencyLimit or group), which a ZoryaWorker ` +
+        `does not enforce; remove it, or run the workflow where the step queue enforces it`,
+    );
+  }
+}
+
 function buildVersionIndex(
   workflows: ReadonlyArray<Workflow<unknown, unknown>>,
 ): Map<string, Map<string | typeof VERSIONLESS, Workflow<unknown, unknown>>> {

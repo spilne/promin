@@ -142,6 +142,8 @@ export {
   claimTokenFor,
   isTokenOfClaim,
   startMatchesSpec,
+  fairStartOrder,
+  type FairStartKey,
   InMemoryWorkflowStartQueue,
   type InMemoryWorkflowStartQueueConfig,
 } from "./lib/distributed/workflow-start-queue.ts";

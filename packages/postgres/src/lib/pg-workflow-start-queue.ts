@@ -10,10 +10,14 @@
 //   - one record per run: `workflow_id` is unique, so enqueueing a run that
 //     is already queued adds nothing; on a claimed record it sets
 //     `requeued`, and the claim's `complete` puts the start back to pending
-//   - `SELECT … FOR UPDATE SKIP LOCKED` over the pending partition so
-//     concurrent claimers don't deadlock or double-claim; the worker's
-//     (name, versions) specs are a SQL predicate, so starts it can't serve
-//     never fill its candidate window
+//   - claim skip-scans each hosted workflow's (version, namespace) lanes
+//     (the generated `lane` column), keeps the lanes the worker's versions
+//     serve, reads each lane's first `limit` claimable starts of each kind,
+//     ranks them as `fairStartOrder` does (continuations first, then
+//     round-robin across namespaces, then oldest) and locks them in that
+//     order with `FOR UPDATE SKIP LOCKED`, so concurrent claimers don't
+//     deadlock or double-claim, and a deep backlog of one tenant, or of a
+//     version nobody serves, costs a claim one lane read
 //   - every claim stamps a fresh `claim_token` and `heartbeat_at`;
 //     `heartbeat`, `complete` and `release` only act on the current token,
 //     so a worker whose claim went stale can't touch the re-claimed start
@@ -27,7 +31,7 @@
 //     on different hosts agree on which claims expired
 // ---------------------------------------------------------------------------
 
-import { and, asc, eq, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, sql, type SQL } from "drizzle-orm";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import {
   DEAD_WORKER_START_ERROR,
@@ -52,7 +56,8 @@ import {
   compareStartMetrics,
 } from "@promin/workflow/distributed";
 import { type DrizzleDb, ensureTable as ensureTableFromSchema } from "@spilne/perfect-postgres";
-import { workflowStarts } from "./schema.ts";
+import { WORKFLOW_START_LANE_SQL, workflowStarts } from "./schema.ts";
+import { execRaw } from "./exec-raw.ts";
 
 export interface PgWorkflowStartQueueConfig {
   db: DrizzleDb;
@@ -108,6 +113,26 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
    */
   async ensureTable(): Promise<void> {
     await ensureTableFromSchema(this.db, workflowStarts);
+    // The generic creator renders `lane` as a plain column: make it
+    // generated, and create the lane index with its real ordering.
+    const generated = await execRaw(
+      this.db,
+      sql`SELECT attgenerated FROM pg_attribute
+          WHERE attrelid = 'wf_workflow_starts'::regclass AND attname = 'lane' AND NOT attisdropped`,
+    );
+    if (generated[0]?.attgenerated !== "s") {
+      const addLane = sql.raw(
+        `ADD COLUMN lane text GENERATED ALWAYS AS (${WORKFLOW_START_LANE_SQL}) STORED`,
+      );
+      await execRaw(this.db, sql`ALTER TABLE wf_workflow_starts DROP COLUMN IF EXISTS lane`);
+      await execRaw(this.db, sql`ALTER TABLE wf_workflow_starts ${addLane}`);
+    }
+    await execRaw(
+      this.db,
+      sql`CREATE INDEX IF NOT EXISTS wf_workflow_starts_lane_idx
+          ON wf_workflow_starts (workflow_name, lane, continuation DESC, enqueued_at, id)
+          WHERE status = 'pending'`,
+    );
   }
 
   async enqueue(params: WorkflowStartEnqueueParams): Promise<WorkflowStartEnqueueResult> {
@@ -134,12 +159,14 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         FROM wf_workflow_starts WHERE workflow_id = ${params.workflowId}
       )
       INSERT INTO wf_workflow_starts
-        (id, workflow_id, workflow_name, version, metadata, enqueued_at, status)
+        (id, workflow_id, workflow_name, version, metadata, enqueued_at, status,
+         namespace, continuation)
       VALUES (${id}, ${params.workflowId}, ${params.workflowName}, ${params.version ?? null},
         ${params.metadata !== undefined ? JSON.stringify(params.metadata) : null}::jsonb,
-        NOW(), 'pending')
+        NOW(), 'pending', ${params.namespace ?? ""}, ${params.continuation === true})
       ON CONFLICT (workflow_id) DO UPDATE SET
         requeued = wf_workflow_starts.status = 'claimed',
+        continuation = wf_workflow_starts.continuation OR EXCLUDED.continuation,
         -- A parked start queued again (an operator resumed its run): a fresh start.
         available_at = CASE WHEN ${unpark} THEN NULL ELSE ${availableAt} END,
         claim_count = CASE WHEN ${unpark} THEN 0 ELSE wf_workflow_starts.claim_count END,
@@ -149,6 +176,7 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       -- (the common case for wake-ups and retries) leaves no dead tuple.
       WHERE (wf_workflow_starts.status = 'claimed' AND NOT wf_workflow_starts.requeued)
          OR ${unpark} OR ${liftsDelay}
+         OR (EXCLUDED.continuation AND NOT wf_workflow_starts.continuation)
       RETURNING id,
         (wf_workflow_starts.status = 'pending' AND (wf_workflow_starts.available_at IS NULL
           OR wf_workflow_starts.available_at <= NOW())) AS claimable_now,
@@ -193,27 +221,39 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         if (already.length > 0) return already.map(rowToRecord);
       }
 
-      // 3. Pending, available rows the worker can run, oldest first. The
-      //    (name, versions) match is part of the WHERE, so every row locked
-      //    here is one this worker takes.
-      const candidates = (await tx
-        .select({ id: workflowStarts.id })
-        .from(workflowStarts)
-        .where(
-          and(
-            eq(workflowStarts.status, "pending"),
-            sql`(${workflowStarts.availableAt} IS NULL OR ${workflowStarts.availableAt} <= NOW())`,
-            specsPredicate(params.workflowSpecs),
-          ),
-        )
-        .orderBy(asc(workflowStarts.enqueuedAt), asc(workflowStarts.id))
-        .limit(params.limit)
-        .for("update", { skipLocked: true })) as Array<{ id: string }>;
-      if (candidates.length === 0) return [];
+      // 3. The starts to take, in claim order, locked (see `claimOrder`
+      //    and `lockInOrder`). Rows another claimer holds are skipped; when
+      //    that leaves the claim short, the next pass reads a wider window
+      //    of each lane, so concurrent claimers spread over the backlog.
+      const db = tx as unknown as DrizzleDb;
+      // Short statements JIT compilation would only slow down.
+      await execRaw(db, sql`SET LOCAL jit = off`);
+      const ids: string[] = [];
+      const offered = new Set<string>();
+      for (
+        let pass = 0, perLane = params.limit;
+        ids.length < params.limit && pass < MAX_CLAIM_PASSES;
+        pass++, perLane *= CLAIM_WINDOW_GROWTH
+      ) {
+        const ordered = await claimOrder({
+          db,
+          specs: params.workflowSpecs,
+          perLane,
+          exclude: ids,
+        });
+        // Nothing new to offer: every claimable start is taken or held.
+        if (!ordered.some((id) => !offered.has(id))) break;
+        for (const id of ordered) offered.add(id);
+        const want = params.limit - ids.length;
+        const locked = await lockInOrder({ db, ids: ordered, limit: want });
+        ids.push(...locked);
+        // None skipped: a wider window has nothing more for this claim.
+        if (locked.length === ordered.length) break;
+      }
+      if (ids.length === 0) return [];
 
       // 4. One UPDATE stamps every row with its own token and the database
       //    time: zip the id and token arrays with unnest and join on id.
-      const ids = candidates.map((c) => c.id);
       const tokens = ids.map((_, index) =>
         claimTokenFor({ ...(claimId !== undefined && { claimId }), index }),
       );
@@ -233,7 +273,10 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
          WHERE s.id = v.id
         RETURNING s.*
       `)) as unknown as RawStartRow[];
-      return [...rows].map(rawToRecord).sort((a, b) => a.enqueuedAt - b.enqueuedAt);
+      const order = new Map(ids.map((id, index) => [id, index]));
+      return [...rows]
+        .map(rawToRecord)
+        .sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
     });
   }
 
@@ -271,7 +314,9 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         UPDATE wf_workflow_starts AS s
            SET status = 'pending', requeued = false, available_at = NULL, claimed_at = NULL,
                claimed_by = NULL, claim_token = NULL, claim_id = NULL, heartbeat_at = NULL,
-               claim_count = 0, last_error = NULL
+               claim_count = 0, last_error = NULL,
+               -- Enqueued again during the drive: the run is in flight.
+               continuation = true
           FROM cur WHERE s.id = cur.id AND cur.requeued
         RETURNING s.id
       ),
@@ -493,17 +538,109 @@ function intervalMs(ms: number): SQL {
  * matches a spec when the names match and the start is versionless, the
  * spec lists no versions, or the start's version is listed.
  */
-function specsPredicate(specs: readonly WorkerWorkflowSpec[]): SQL {
+/** Passes a claim makes at most when other claimers hold the starts it read. */
+const MAX_CLAIM_PASSES = 6;
+/** How much wider each further pass reads every lane. */
+const CLAIM_WINDOW_GROWTH = 4;
+
+/**
+ * Ids of claimable starts a worker with `specs` can run, in claim order
+ * (`fairStartOrder`): `lanes` skip-scans each hosted workflow's (version,
+ * namespace) lanes over the lane index; `heads` reads the first `perLane`
+ * claimable starts of each kind from every lane the worker's versions
+ * serve, which hold the first `perLane` of the fair order; then each start
+ * is ranked within its (kind, workflow, namespace) lane and the ranks are
+ * interleaved. `exclude`: starts this claim already holds.
+ */
+async function claimOrder(params: {
+  db: DrizzleDb;
+  specs: readonly WorkerWorkflowSpec[];
+  perLane: number;
+  exclude: readonly string[];
+}): Promise<string[]> {
+  const names = [...new Set(params.specs.map((spec) => spec.name))];
+  const notHeld =
+    params.exclude.length > 0
+      ? sql`AND s.id <> ALL(${sql.raw(textArrayLiteral(params.exclude))})`
+      : sql``;
+  const rows = (await execRaw(
+    params.db,
+    sql`
+      WITH RECURSIVE lanes AS (
+        SELECT f.workflow_name, f.lane, f.version
+        FROM unnest(${sql.raw(textArrayLiteral(names))}) AS nm(name)
+        CROSS JOIN LATERAL (
+          SELECT s.workflow_name, s.lane, s.version FROM wf_workflow_starts s
+          WHERE s.status = 'pending' AND s.workflow_name = nm.name
+          ORDER BY s.lane LIMIT 1
+        ) f
+        UNION ALL
+        SELECT n.workflow_name, n.lane, n.version FROM lanes l
+        CROSS JOIN LATERAL (
+          SELECT s.workflow_name, s.lane, s.version FROM wf_workflow_starts s
+          WHERE s.status = 'pending' AND s.workflow_name = l.workflow_name AND s.lane > l.lane
+          ORDER BY s.lane LIMIT 1
+        ) n
+      ),
+      heads AS (
+        SELECT h.id, h.workflow_name, h.namespace, h.continuation, h.enqueued_at
+        FROM lanes l
+        CROSS JOIN (VALUES (true), (false)) AS k(continuation)
+        CROSS JOIN LATERAL (
+          SELECT s.id, s.workflow_name, s.namespace, s.continuation, s.enqueued_at
+          FROM wf_workflow_starts s
+          WHERE s.status = 'pending' AND s.workflow_name = l.workflow_name
+            AND s.lane = l.lane AND s.continuation = k.continuation
+            AND (s.available_at IS NULL OR s.available_at <= NOW()) ${notHeld}
+          ORDER BY s.enqueued_at, s.id
+          LIMIT ${params.perLane}
+        ) h
+        WHERE ${laneServed(params.specs)}
+      ),
+      ranked AS (
+        SELECT id, continuation, enqueued_at,
+               row_number() OVER (PARTITION BY continuation, workflow_name, namespace
+                                  ORDER BY enqueued_at, id) AS lane_rank
+        FROM heads
+      )
+      SELECT id FROM ranked ORDER BY continuation DESC, lane_rank, enqueued_at, id
+    `,
+  )) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+/**
+ * Lock up to `limit` of `ids` in their order, skipping rows another
+ * claimer holds and rows no longer pending. Returns the locked ids, in order.
+ */
+async function lockInOrder(params: {
+  db: DrizzleDb;
+  ids: readonly string[];
+  limit: number;
+}): Promise<string[]> {
+  const rows = (await execRaw(
+    params.db,
+    sql`
+      SELECT s.id FROM wf_workflow_starts s
+      JOIN unnest(${sql.raw(textArrayLiteral(params.ids))}) WITH ORDINALITY AS o(id, ord)
+        ON o.id = s.id
+      WHERE s.status = 'pending'
+      ORDER BY o.ord
+      LIMIT ${params.limit}
+      FOR UPDATE OF s SKIP LOCKED
+    `,
+  )) as Array<{ id: string }>;
+  return rows.map((r) => r.id);
+}
+
+/** The lanes (`l`) a worker with `specs` can serve: by name, and version as `startMatchesSpec`. */
+function laneServed(specs: readonly WorkerWorkflowSpec[]): SQL {
   const clauses = specs.map((spec) => {
-    const byName = eq(workflowStarts.workflowName, spec.name);
-    if (spec.versions.length === 0) return byName;
+    if (spec.versions.length === 0) return sql`l.workflow_name = ${spec.name}`;
     const versions = sql.raw(textArrayLiteral(spec.versions));
-    return and(
-      byName,
-      sql`(${workflowStarts.version} IS NULL OR ${workflowStarts.version} = ANY(${versions}))`,
-    )!;
+    return sql`(l.workflow_name = ${spec.name} AND (l.version IS NULL OR l.version = ANY(${versions})))`;
   });
-  return clauses.length === 1 ? clauses[0]! : or(...clauses)!;
+  return sql`(${sql.join(clauses, sql` OR `)})`;
 }
 
 function rowToRecord(r: StartRow): WorkflowStartRecord {
@@ -513,6 +650,8 @@ function rowToRecord(r: StartRow): WorkflowStartRecord {
     workflowName: r.workflowName,
     enqueuedAt: r.enqueuedAt.getTime(),
     ...(r.version !== null && { version: r.version }),
+    ...(r.namespace !== "" && { namespace: r.namespace }),
+    ...(r.continuation && { continuation: true as const }),
     ...(r.metadata !== null &&
       r.metadata !== undefined && { metadata: r.metadata as Record<string, unknown> }),
     ...(r.availableAt !== null && { availableAt: r.availableAt.getTime() }),
@@ -545,6 +684,9 @@ interface RawStartRow {
   claim_count: number;
   last_error: string | null;
   status: string;
+  namespace: string;
+  continuation: boolean;
+  lane: string | null;
 }
 
 function rawToRecord(r: RawStartRow): WorkflowStartRecord {
@@ -566,6 +708,9 @@ function rawToRecord(r: RawStartRow): WorkflowStartRecord {
     claimCount: Number(r.claim_count),
     lastError: r.last_error,
     status: r.status,
+    namespace: r.namespace,
+    continuation: r.continuation,
+    lane: r.lane,
   });
 }
 

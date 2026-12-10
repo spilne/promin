@@ -491,6 +491,76 @@ export function workflowStartQueueTestSuite(
       expect(claimed.map((r) => r.workflowId)).toEqual(["a", "b"]);
     });
 
+    it("claims round-robin across a workflow's namespaces: a deep backlog cannot starve another", async () => {
+      const { q, clock } = await makeWithClock();
+      for (let i = 0; i < 5; i++) {
+        await q.enqueue({ workflowId: `a-${i}`, workflowName: "wf", namespace: "tenant-a" });
+        clock.advance(1);
+      }
+      await q.enqueue({ workflowId: "b-0", workflowName: "wf", namespace: "tenant-b" });
+      clock.advance(1);
+      await q.enqueue({ workflowId: "b-1", workflowName: "wf", namespace: "tenant-b" });
+      clock.advance(1);
+      await q.enqueue({ workflowId: "none-0", workflowName: "wf" });
+      const spec = [{ name: "wf", versions: ANY_VERSION }];
+      // Pass 1: each lane's first start, oldest first; pass 2: each lane's second.
+      const first = await q.claim({ workflowSpecs: spec, limit: 3 });
+      expect(first.map((r) => r.workflowId)).toEqual(["a-0", "b-0", "none-0"]);
+      expect(first.map((r) => r.namespace)).toEqual(["tenant-a", "tenant-b", undefined]);
+      const second = await q.claim({ workflowSpecs: spec, limit: 3 });
+      expect(second.map((r) => r.workflowId)).toEqual(["a-1", "b-1", "a-2"]);
+    });
+
+    it("lanes are per workflow: another workflow's namespace does not share a lane", async () => {
+      const { q, clock } = await makeWithClock();
+      await q.enqueue({ workflowId: "x-0", workflowName: "x", namespace: "t" });
+      clock.advance(1);
+      await q.enqueue({ workflowId: "x-1", workflowName: "x", namespace: "t" });
+      clock.advance(1);
+      await q.enqueue({ workflowId: "y-0", workflowName: "y", namespace: "t" });
+      const claimed = await q.claim({
+        workflowSpecs: [
+          { name: "x", versions: ANY_VERSION },
+          { name: "y", versions: ANY_VERSION },
+        ],
+        limit: 2,
+      });
+      expect(claimed.map((r) => r.workflowId)).toEqual(["x-0", "y-0"]);
+    });
+
+    it("claims continuations (runs already in flight) before newer triggers", async () => {
+      const { q, clock } = await makeWithClock();
+      for (let i = 0; i < 3; i++) {
+        await q.enqueue({ workflowId: `new-${i}`, workflowName: "wf", namespace: "t" });
+        clock.advance(1);
+      }
+      await q.enqueue({ workflowId: "woken", workflowName: "wf", continuation: true });
+      const [first] = await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
+        limit: 1,
+      });
+      expect(first?.workflowId).toBe("woken");
+      expect(first?.continuation).toBe(true);
+    });
+
+    it("an enqueue during a claim makes the start a continuation once the claim completes", async () => {
+      const { q, clock } = await makeWithClock();
+      await q.enqueue({ workflowId: "driven", workflowName: "wf", namespace: "t" });
+      const spec = [{ name: "wf", versions: ANY_VERSION }];
+      const [held] = await q.claim({ workflowSpecs: spec, limit: 1 });
+      clock.advance(1);
+      await q.enqueue({ workflowId: "fresh", workflowName: "wf", namespace: "u" });
+      clock.advance(1);
+      // A wake-up lands while the worker still drives the run.
+      await q.enqueue({ workflowId: "driven", workflowName: "wf" });
+      expect(await q.complete({ id: held!.id, claimToken: held!.claimToken! })).toBe(true);
+      const [next] = await q.claim({ workflowSpecs: spec, limit: 1 });
+      expect(next?.workflowId).toBe("driven");
+      expect(next?.continuation).toBe(true);
+      // Its namespace is kept: the wake-up's enqueue named none.
+      expect(next?.namespace).toBe("t");
+    });
+
     it("a version-filtered claim skips starts it cannot run without starving them", async () => {
       const q = await make();
       for (let i = 0; i < 5; i++) {

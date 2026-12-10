@@ -34,8 +34,17 @@
 //     claim_token   TEXT,
 //     heartbeat_at  INTEGER,
 //     requeued      INTEGER NOT NULL DEFAULT 0,
-//     status        TEXT NOT NULL DEFAULT 'pending'
+//     status        TEXT NOT NULL DEFAULT 'pending',
+//     claim_count   INTEGER NOT NULL DEFAULT 0,
+//     last_error    TEXT,
+//     namespace     TEXT NOT NULL DEFAULT '',   -- fairness lane ('' = none)
+//     continuation  INTEGER NOT NULL DEFAULT 0  -- run already in flight
 //   );
+//
+// Claim reads the first `limit` claimable starts of each servable
+// (workflow, version, namespace) lane and ranks them with
+// `fairStartOrder`, so a backlog of starts no claimer can serve, or one
+// tenant's deep backlog, costs a claim one lane read.
 // ---------------------------------------------------------------------------
 
 import { SystemWallClock, type WallClock } from "@promin/workflow";
@@ -50,6 +59,7 @@ import {
   claimTokenFor,
   startListLimit,
   startMatchesSpec,
+  fairStartOrder,
   type WorkerWorkflowSpec,
   type WorkflowStartClaimParams,
   type WorkflowStartClaimRef,
@@ -80,6 +90,8 @@ interface Row {
   status: string;
   claim_count: number;
   last_error: string | null;
+  namespace: string;
+  continuation: number;
 }
 
 export interface SqliteWorkflowStartQueueOptions {
@@ -135,7 +147,9 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
         requeued      INTEGER NOT NULL DEFAULT 0,
         status        TEXT NOT NULL DEFAULT 'pending',
         claim_count   INTEGER NOT NULL DEFAULT 0,
-        last_error    TEXT
+        last_error    TEXT,
+        namespace     TEXT NOT NULL DEFAULT '',
+        continuation  INTEGER NOT NULL DEFAULT 0
       )
     `);
     // Tables made before claim counting: add the columns.
@@ -149,10 +163,22 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       this.db.run(`ALTER TABLE ${t} ADD COLUMN claim_count INTEGER NOT NULL DEFAULT 0`);
     }
     if (!columns.has("last_error")) this.db.run(`ALTER TABLE ${t} ADD COLUMN last_error TEXT`);
+    if (!columns.has("namespace")) {
+      this.db.run(`ALTER TABLE ${t} ADD COLUMN namespace TEXT NOT NULL DEFAULT ''`);
+    }
+    if (!columns.has("continuation")) {
+      this.db.run(`ALTER TABLE ${t} ADD COLUMN continuation INTEGER NOT NULL DEFAULT 0`);
+    }
     // Most claims hit the pending partition — partial index keeps the
     // scan tight even when the queue accumulates claimed rows.
     this.db.run(
       `CREATE INDEX IF NOT EXISTS ${t}_pending ON ${t} (workflow_name, enqueued_at) WHERE status = 'pending'`,
+    );
+    // Claim's lane reads: one lane's pending starts in claim order.
+    this.db.run(
+      `CREATE INDEX IF NOT EXISTS ${t}_pending_lane ON ${t}
+         (workflow_name, version, namespace, continuation DESC, enqueued_at, id)
+         WHERE status = 'pending'`,
     );
     this.db.run(
       `CREATE INDEX IF NOT EXISTS ${t}_heartbeat ON ${t} (heartbeat_at) WHERE status = 'claimed'`,
@@ -182,10 +208,12 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       const row = this.db
         .query<{ id: string; status: string; available_at: number | null }>(
           `INSERT INTO ${this._t}
-             (id, workflow_id, workflow_name, version, metadata, enqueued_at, status)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending')
+             (id, workflow_id, workflow_name, version, metadata, enqueued_at, status,
+              namespace, continuation)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
            ON CONFLICT (workflow_id) DO UPDATE SET
              requeued = (status = 'claimed'),
+             continuation = MAX(continuation, excluded.continuation),
              available_at = CASE WHEN ${unpark} THEN NULL ELSE ${availableAt} END,
              -- A parked start queued again (an operator resumed its run): a fresh start.
              claim_count = CASE WHEN ${unpark} THEN 0 ELSE claim_count END,
@@ -200,6 +228,8 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
           params.version ?? null,
           params.metadata !== undefined ? JSON.stringify(params.metadata) : null,
           now,
+          params.namespace ?? "",
+          params.continuation ? 1 : 0,
         );
       const stored = row?.id ?? id;
       const created = stored === id;
@@ -245,40 +275,67 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
       for (const spec of params.workflowSpecs) specByName.set(spec.name, spec);
       const names = [...specByName.keys()];
       const placeholders = names.map(() => "?").join(", ");
-      // The version-set match runs in JS, so page through the claimable
-      // rows until `limit` matched: a run of starts this worker can't
-      // serve never hides the ones behind it.
-      const pageSize = Math.max(params.limit * 4, 50);
-      for (let offset = 0; claimed.length < params.limit; offset += pageSize) {
-        const page = this.db
-          .query<Row>(
-            `SELECT * FROM ${t}
-             WHERE status = 'pending' AND workflow_name IN (${placeholders})
-               AND (available_at IS NULL OR available_at <= ?)
-             ORDER BY enqueued_at ASC, id ASC
-             LIMIT ? OFFSET ?`,
-          )
-          .all(...names, now, pageSize, offset);
-        for (const row of page) {
-          if (claimed.length >= params.limit) break;
-          const spec = specByName.get(row.workflow_name);
-          if (!spec || !startMatchesSpec({ version: row.version, spec })) continue;
-          claimed.push(
-            rowToRecord({
-              ...row,
-              available_at: null,
-              claimed_at: now,
-              claimed_by: params.workerId ?? null,
-              claim_token: claimTokenFor({
-                ...(params.claimId !== undefined && { claimId: params.claimId }),
-                index: claimed.length,
-              }),
-              heartbeat_at: now,
-              claim_count: row.claim_count + 1,
-            }),
+      // The lanes (workflow, version, namespace) holding pending starts of
+      // these names; the version-set match runs here, once per lane.
+      const lanes = this.db
+        .query<{ workflow_name: string; version: string | null; namespace: string }>(
+          `SELECT DISTINCT workflow_name, version, namespace FROM ${t}
+           WHERE status = 'pending' AND workflow_name IN (${placeholders})`,
+        )
+        .all(...names)
+        .filter((lane) => {
+          const spec = specByName.get(lane.workflow_name);
+          return spec !== undefined && startMatchesSpec({ version: lane.version, spec });
+        });
+      // Each lane's first `limit` claimable starts of each kind hold the
+      // first `limit` of the fair order (see `fairStartOrder`).
+      const head = this.db.query<Row>(
+        `SELECT * FROM ${t}
+         WHERE status = 'pending' AND workflow_name = ? AND version IS ? AND namespace = ?
+           AND continuation = ? AND (available_at IS NULL OR available_at <= ?)
+         ORDER BY enqueued_at ASC, id ASC
+         LIMIT ?`,
+      );
+      const candidates: Row[] = [];
+      for (const lane of lanes) {
+        for (const continuation of [1, 0]) {
+          candidates.push(
+            ...head.all(
+              lane.workflow_name,
+              lane.version,
+              lane.namespace,
+              continuation,
+              now,
+              params.limit,
+            ),
           );
         }
-        if (page.length < pageSize) break;
+      }
+      const ranked = fairStartOrder(
+        candidates.map((row) => ({
+          row,
+          id: row.id,
+          workflowName: row.workflow_name,
+          namespace: row.namespace,
+          continuation: row.continuation === 1,
+          enqueuedAt: row.enqueued_at,
+        })),
+      ).slice(0, params.limit);
+      for (const { row } of ranked) {
+        claimed.push(
+          rowToRecord({
+            ...row,
+            available_at: null,
+            claimed_at: now,
+            claimed_by: params.workerId ?? null,
+            claim_token: claimTokenFor({
+              ...(params.claimId !== undefined && { claimId: params.claimId }),
+              index: claimed.length,
+            }),
+            heartbeat_at: now,
+            claim_count: row.claim_count + 1,
+          }),
+        );
       }
 
       const stamp = this.db.query(
@@ -323,7 +380,9 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
           `UPDATE ${this._t}
              SET status = 'pending', requeued = 0, available_at = NULL, claimed_at = NULL,
                  claimed_by = NULL, claim_token = NULL, heartbeat_at = NULL,
-                 claim_count = 0, last_error = NULL
+                 claim_count = 0, last_error = NULL,
+                 -- Enqueued again during the drive: the run is in flight.
+                 continuation = 1
            WHERE id = ? AND status = 'claimed' AND claim_token = ? AND requeued = 1`,
         )
         .run(params.id, params.claimToken);
@@ -535,6 +594,8 @@ function rowToRecord(r: Row): WorkflowStartRecord {
     workflowName: r.workflow_name,
     enqueuedAt: r.enqueued_at,
     ...(r.version !== null && { version: r.version }),
+    ...(r.namespace !== "" && { namespace: r.namespace }),
+    ...(r.continuation === 1 && { continuation: true as const }),
     ...(r.metadata !== null && { metadata: JSON.parse(r.metadata) as Record<string, unknown> }),
     ...(r.available_at !== null && { availableAt: r.available_at }),
     ...(r.claimed_at !== null && { claimedAt: r.claimed_at }),

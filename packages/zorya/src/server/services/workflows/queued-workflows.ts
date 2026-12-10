@@ -380,6 +380,7 @@ export class QueuedWorkflows extends ZoryaWorkflows {
         workflowName: name,
         ...(opts?.metadata !== undefined && { metadata: opts.metadata }),
         ...(version !== undefined && { version }),
+        ...(opts?.namespace !== undefined && { namespace: opts.namespace }),
       },
       source: "queue",
     });
@@ -752,8 +753,14 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       readonly workflowName: string;
       readonly version?: string;
       readonly metadata?: Record<string, unknown>;
+      /** The run's fairness lane in the start queue. */
+      readonly namespace?: string;
     };
     readonly keepAvailableAt?: boolean;
+    /**
+     * `"wake"` queues a run already in flight (a due sleep, a signal): the
+     * start queue claims it ahead of new triggers.
+     */
     readonly source: "queue" | "wake" | "recovery";
   }): Promise<boolean> {
     const { run } = params;
@@ -768,6 +775,8 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       workflowName: run.workflowName,
       ...(run.metadata !== undefined && { metadata: run.metadata }),
       ...(run.version !== undefined && { version: run.version }),
+      ...(run.namespace !== undefined && { namespace: run.namespace }),
+      ...(params.source === "wake" && { continuation: true }),
       ...(params.keepAvailableAt && { keepAvailableAt: true }),
     });
     // Only a start claimable now is worth a wake-up: a requeued one goes
