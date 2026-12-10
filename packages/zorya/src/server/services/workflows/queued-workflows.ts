@@ -132,7 +132,10 @@ export interface QueuedWorkflowsConfig {
    * Orphan recovery and housekeeping. `intervalMs` (default 5000) is the
    * sweep cadence; `orphanGraceMs` (default 10 000) leaves runs that
    * changed more recently alone; `workerTimeoutMs` (default 30 000)
-   * declares a worker dead (its advertisements are dropped);
+   * declares a worker dead (its advertisements are dropped) — except in
+   * the first `workerTimeoutMs` after sweeps resume from a gap longer than
+   * that (start-up, a new leader, a database outage), when every worker's
+   * heartbeat may be stale through no fault of its own;
    * `unservedAfterMs` (default 10 min) is how long a queued start may go
    * with no live worker serving its workflow and version before it is
    * reported (`onError`, `QueuedMaintenanceReport.unserved`).
@@ -212,6 +215,10 @@ export class QueuedWorkflows extends ZoryaWorkflows {
   /** The last maintenance sweep's outcome (tests, diagnostics). */
   lastMaintenance?: QueuedMaintenanceReport;
   private lastChildWakeCheck = Number.NEGATIVE_INFINITY;
+  /** When this instance last got through a sweep's dead-worker pass (its clock). */
+  private lastWorkersPassAt = Number.NEGATIVE_INFINITY;
+  /** Dead-worker detection is paused until then (see `maintenance.workerTimeoutMs`). */
+  private deadDetectionFrom = Number.NEGATIVE_INFINITY;
   private readonly startListeners = new Set<(notice: QueuedStartNotice) => void>();
   /** Advertised (name, version) pairs, cached briefly for admission and routing. */
   private readonly names: AdvertisedNames;
@@ -447,8 +454,18 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     const keepGoing = async () => (this.maintenance ? this.maintenance.stillLeading() : true);
 
     // Workers first: a dead worker's starts are freed however long the
-    // backlog scan below takes.
-    const dead = await this.workerRegistry.detectDead(this.workerTimeoutMs);
+    // backlog scan below takes. Resumed after a gap (start-up, a new
+    // leader, an outage of this instance or the database), the fleet's
+    // heartbeats may all be stale: give workers one timeout to beat again
+    // before declaring any dead, rather than releasing every claim.
+    const sweptAt = this.clock.currentTimeMs();
+    if (sweptAt - this.lastWorkersPassAt > this.workerTimeoutMs) {
+      this.deadDetectionFrom = sweptAt + this.workerTimeoutMs;
+    }
+    const dead =
+      sweptAt >= this.deadDetectionFrom
+        ? await this.workerRegistry.detectDead(this.workerTimeoutMs)
+        : [];
     for (const worker of dead) {
       await this.advertisements.remove(worker.workerId);
       // Its claimed starts go back to the queue now, under a cleared token,
@@ -465,6 +482,9 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     }
     const expired = await this.advertisements.prune();
     await this.workerRegistry.gc({ retainMs: WORKER_RETENTION_MS });
+    // Reached the stores: not a gap. A sweep that failed before here (the
+    // database down) leaves it, so the next one after recovery pauses.
+    this.lastWorkersPassAt = sweptAt;
 
     let unstartable = 0;
     for (const start of await this.workflowStarts.listParked({ limit: PARKED_BATCH })) {

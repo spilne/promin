@@ -99,6 +99,10 @@ const CLOSE_MESSAGE_TOO_BIG = 1009;
 const CLOSE_INTERNAL_ERROR = 1011;
 const CLOSE_GOING_AWAY = 1001;
 const CLOSE_IDENTIFY_TIMEOUT = 4002;
+/** Another live socket already answers for this worker id. */
+export const CLOSE_DUPLICATE_WORKER_ID = 4009;
+/** Bytes a socket may have queued unsent before sends to it count as failed. */
+const BACKPRESSURE_LIMIT_BYTES = 4 * 1024 * 1024;
 
 /** A worker socket identified (`connected: true`) or went away. */
 export interface WorkerConnectionEvent {
@@ -164,8 +168,9 @@ export interface WorkerCommandRequest {
 }
 
 export class WorkerWebSocketServer {
-  /** workerId → socket. Last-write-wins on duplicate ids — matches the
-   * worker-registry's "I crashed and reconnected" pattern. */
+  /** workerId → socket. A new socket for an id replaces one that went
+   * quiet (the worker reconnected); while the old one still answers pings,
+   * the new one is refused (two processes share the id). */
   private workers = new Map<string, ServerWebSocket<WorkerWsData>>();
   /** Open sockets that have not identified yet. */
   private unidentified = new Set<ServerWebSocket<WorkerWsData>>();
@@ -236,6 +241,10 @@ export class WorkerWebSocketServer {
   websocketHandlers(): WebSocketHandler<WorkerWsData> {
     return {
       maxPayloadLength: this.maxFrameBytes,
+      // A slow reader's queue is bounded: past it, `send` reports failure
+      // (a wake-up then counts as not sent) instead of buffering more.
+      backpressureLimit: BACKPRESSURE_LIMIT_BYTES,
+      closeOnBackpressureLimit: false,
       open: (ws) => {
         // Wait for identify before adding to the workers map. Until then
         // the socket exists but isn't routable; it gets dropped on close
@@ -347,8 +356,8 @@ export class WorkerWebSocketServer {
     const ws = this.workers.get(workerId);
     if (!ws) return false;
     try {
-      ws.send(JSON.stringify(message));
-      return true;
+      // Bun: bytes sent, -1 queued under backpressure, 0 dropped.
+      return ws.send(JSON.stringify(message)) !== 0;
     } catch {
       return false;
     }
@@ -475,23 +484,30 @@ export class WorkerWebSocketServer {
       this.pending.delete(requestId);
       entry.reject(new Error(`Worker "${ws.data.workerId ?? "unidentified"}" disconnected`));
     }
-    if (!ws.data.workerId) return;
-    // Only evict if the entry is still pointing at THIS socket — a
-    // reconnect that beats the close event shouldn't get evicted.
-    const existing = this.workers.get(ws.data.workerId);
-    if (existing !== ws) return;
-    this.workers.delete(ws.data.workerId);
+    this.forget(ws);
+  }
+
+  /**
+   * Drop the socket's worker-id entry and announce the disconnect — only
+   * while the entry still points at this socket: a reconnect that beat
+   * the close event keeps its own.
+   */
+  private forget(ws: ServerWebSocket<WorkerWsData>): void {
+    const workerId = ws.data.workerId;
+    if (!workerId || this.workers.get(workerId) !== ws) return;
+    this.workers.delete(workerId);
     for (const sub of this.connectionSubs) {
       try {
-        sub({
-          workerId: ws.data.workerId,
-          connected: false,
-          claimsStarts: ws.data.claimsStarts === true,
-        });
+        sub({ workerId, connected: false, claimsStarts: ws.data.claimsStarts === true });
       } catch {
         /* swallow */
       }
     }
+  }
+
+  /** The socket answered a ping recently: its worker is still there. */
+  private isLive(ws: ServerWebSocket<WorkerWsData>): boolean {
+    return this.clock.currentTimeMs() - ws.data.lastPongAt <= 2 * this.pingIntervalMs;
   }
 
   private handleInbound(ws: ServerWebSocket<WorkerWsData>, msg: WorkerWsInbound): void {
@@ -499,12 +515,28 @@ export class WorkerWebSocketServer {
       case "identify": {
         this.clearIdentifyTimer(ws);
         this.unidentified.delete(ws);
+        const prior = this.workers.get(msg.workerId);
+        if (prior && prior !== ws && this.isLive(prior)) {
+          // Another socket for this id still answers pings: two worker
+          // processes share the id. Replacing it would have each evict
+          // the other in a loop; refuse the newcomer instead.
+          this.report(
+            `[worker-ws] refused a second socket for worker "${msg.workerId}": ` +
+              "another live socket already uses this id (give each worker process its own workerId)",
+            undefined,
+          );
+          this.forget(ws);
+          this.closeQuietly(ws, CLOSE_DUPLICATE_WORKER_ID, "duplicate_worker_id");
+          return;
+        }
+        // The same socket identifying again under another id: its old
+        // entry goes, so the old id stops routing here.
+        if (ws.data.workerId !== undefined && ws.data.workerId !== msg.workerId) this.forget(ws);
         ws.data.workerId = msg.workerId;
         ws.data.claimsStarts = msg.claimsStarts === true;
-        // Replace any prior socket for the same workerId. Old sockets will
-        // hit their close handler later but won't evict the new entry
-        // because the close handler checks `existing === ws`.
-        const prior = this.workers.get(msg.workerId);
+        // Replace a prior socket that went quiet (the worker reconnected
+        // before the old one's close arrived). It hits its close handler
+        // later but won't evict the new entry: that checks `existing === ws`.
         if (prior && prior !== ws) {
           try {
             prior.close(4000, "replaced");

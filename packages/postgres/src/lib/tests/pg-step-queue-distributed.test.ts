@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, setDefaultTimeout } from "bun:test";
-import { workflow, InMemoryWorkflowStorage } from "@promin/workflow";
+import { FakeWallClock, workflow, InMemoryWorkflowStorage } from "@promin/workflow";
 import {
   MapStepRegistry,
   InMemoryWorkerRegistry,
@@ -398,7 +398,8 @@ describe("Distributed workers — competing task execution", () => {
 describe("Dead worker detection — task recovery", () => {
   it("coordinator re-enqueues stuck tasks from dead worker", async () => {
     const queue = new PgStepQueue({ db: pg.db });
-    const workerRegistry = new InMemoryWorkerRegistry();
+    const clock = FakeWallClock.create(0);
+    const workerRegistry = new InMemoryWorkerRegistry({ clock });
 
     await queue.enqueue({
       workflowId: "wf-recovery",
@@ -421,10 +422,7 @@ describe("Dead worker detection — task recovery", () => {
       capabilities: ["default"],
       concurrency: 1,
     });
-    const deadWorker = (await workerRegistry.list()).find((w) => w.workerId === "worker-dead");
-    if (deadWorker) {
-      (deadWorker as any).lastHeartbeat = new Date(Date.now() - 60_000);
-    }
+    clock.advance(60_000);
 
     const dead = await workerRegistry.detectDead(5_000);
     expect(dead.length).toBe(1);

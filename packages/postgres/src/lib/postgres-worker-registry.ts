@@ -10,7 +10,7 @@
 // deregister, same atomic transition-to-dead in detectDead.
 // ---------------------------------------------------------------------------
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { WorkerRegistry, WorkerInfo, WorkerStatus } from "@promin/workflow/distributed";
 import { workerRegistry } from "./schema.ts";
 import type { PostgresStorageConfig } from "./config.ts";
@@ -109,10 +109,23 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
   }
 
   async list(params?: { status?: WorkerStatus }): Promise<WorkerInfo[]> {
+    // The heartbeat's age on the database clock, the one that stamped it.
+    const columns = {
+      ...getTableColumns(workerRegistry),
+      heartbeatAgeMs: sql<
+        string | number
+      >`GREATEST(0, EXTRACT(EPOCH FROM NOW() - ${workerRegistry.lastHeartbeatAt}) * 1000)`,
+    };
     const rows = params?.status
-      ? await this.db.select().from(workerRegistry).where(eq(workerRegistry.status, params.status))
-      : await this.db.select().from(workerRegistry);
-    return rows.map(rowToWorkerInfo);
+      ? await this.db
+          .select(columns)
+          .from(workerRegistry)
+          .where(eq(workerRegistry.status, params.status))
+      : await this.db.select(columns).from(workerRegistry);
+    return rows.map(({ heartbeatAgeMs, ...row }) => ({
+      ...rowToWorkerInfo(row),
+      heartbeatAgeMs: Math.round(Number(heartbeatAgeMs)),
+    }));
   }
 
   async detectDead(timeoutMs: number): Promise<WorkerInfo[]> {

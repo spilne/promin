@@ -163,3 +163,63 @@ describe("WorkerWebSocketServer — replies", () => {
     expect(clock.pendingCount()).toBe(0);
   });
 });
+
+describe("WorkerWebSocketServer — worker ids", () => {
+  const identify = (server: WorkerWebSocketServer, ws: SocketDouble, workerId: string) =>
+    raw(server, ws, JSON.stringify({ kind: "identify", workerId }));
+
+  it("refuses a second live socket for a worker id, keeping the first", () => {
+    const clock = FakeWallClock.create(0);
+    const errors: string[] = [];
+    const server = new WorkerWebSocketServer({
+      clock,
+      pingIntervalMs: 10_000,
+      onError: (message) => errors.push(message),
+    });
+    const first = open(server);
+    identify(server, first, "w1");
+    clock.advance(5_000);
+    const second = open(server);
+    identify(server, second, "w1");
+    expect(second.closed?.code).toBe(4009);
+    expect(first.closed).toBeNull();
+    expect(server.connectedWorkers()).toEqual(["w1"]);
+    expect(server.send({ workerId: "w1", message: { kind: "work" } })).toBe(true);
+    expect(first.sent.at(-1)).toEqual({ kind: "work" });
+    expect(errors.some((m) => m.includes("w1"))).toBe(true);
+  });
+
+  it("lets a reconnect replace a socket that stopped answering pings", () => {
+    const clock = FakeWallClock.create(0);
+    const server = new WorkerWebSocketServer({ clock, pingIntervalMs: 10_000 });
+    const stale = open(server);
+    identify(server, stale, "w1");
+    clock.advance(25_000); // no pong for over two ping intervals
+    const fresh = open(server);
+    identify(server, fresh, "w1");
+    expect(fresh.closed).toBeNull();
+    expect(stale.closed?.code).toBe(4000);
+    expect(server.send({ workerId: "w1", message: { kind: "work" } })).toBe(true);
+    expect(fresh.sent.at(-1)).toEqual({ kind: "work" });
+  });
+
+  it("a socket identifying again under another id stops routing the old one", () => {
+    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const events: string[] = [];
+    server.onConnection((e) => events.push(`${e.workerId}:${e.connected}`));
+    const ws = open(server);
+    identify(server, ws, "old");
+    identify(server, ws, "new");
+    expect(server.connectedWorkers()).toEqual(["new"]);
+    expect(server.send({ workerId: "old", message: { kind: "work" } })).toBe(false);
+    expect(events).toEqual(["old:true", "old:false", "new:true"]);
+  });
+
+  it("a send the socket dropped counts as not sent", () => {
+    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const ws = open(server);
+    identify(server, ws, "w1");
+    (ws as unknown as { send: () => number }).send = () => 0;
+    expect(server.send({ workerId: "w1", message: { kind: "work" } })).toBe(false);
+  });
+});

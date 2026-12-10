@@ -228,6 +228,17 @@ every instance the same ones.
 The scheduler elects its own leader through `PgSchedulerStorage`. Give each
 instance a distinct `instanceId` there too.
 
+Some windows are constructor settings of each instance, not stored in
+the database, and every instance applies its own: `PgWorkflowStartQueue`'s
+`reclaimAfterMs` (when a claim without a heartbeat is stale, and the claim
+heartbeat workers are told to keep under), `PgWorkflowAdvertisementRegistry`'s
+`ttlMs` and `knownRetentionMs`, and `QueuedWorkflows`' `maintenance`
+settings (`workerTimeoutMs`, `orphanGraceMs`, `unservedAfterMs`). Give
+every instance the same values: with a shorter `reclaimAfterMs` on one
+instance, it re-queues claims another instance's workers keep alive at the
+longer cadence, and with different advertisement TTLs the instances
+disagree about which workers are live.
+
 Everything else is already safe to run on every instance at once: run
 writes are fenced by the run lock, start claims by claim tokens, schedule
 ticks by the scheduler lease, and webhook deliveries are deduplicated in

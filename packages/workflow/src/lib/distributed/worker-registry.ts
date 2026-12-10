@@ -21,6 +21,14 @@ export interface WorkerInfo {
   readonly concurrency: number;
   readonly status: WorkerStatus;
   readonly lastHeartbeat: Date;
+  /**
+   * How old `lastHeartbeat` was when `list` read it, by the clock that
+   * stamped it (the database's for Postgres). Compare this, not
+   * `lastHeartbeat` against your own clock, to decide whether a worker is
+   * online: an instance whose clock is skewed from the database's would
+   * otherwise disagree with the others.
+   */
+  readonly heartbeatAgeMs?: number;
   readonly startedAt: Date;
   /**
    * When `deregister` retired the worker. Set only while `status` is
@@ -135,7 +143,11 @@ export class InMemoryWorkerRegistry implements WorkerRegistry {
   }
 
   async list(params?: { status?: WorkerStatus }): Promise<WorkerInfo[]> {
-    const all = [...this.workers.values()];
+    const now = this.clock.currentTimeMs();
+    const all = [...this.workers.values()].map((w) => ({
+      ...w,
+      heartbeatAgeMs: Math.max(0, now - w.lastHeartbeat.getTime()),
+    }));
     if (params?.status) return all.filter((w) => w.status === params.status);
     return all;
   }

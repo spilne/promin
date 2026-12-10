@@ -277,13 +277,53 @@ describe("QueuedWorkflows orphan recovery", () => {
     const { clock, advertisements, workerRegistry, queued } = setup({ maintenance: false });
     await workerRegistry.register({ workerId: "w-dead", capabilities: [], concurrency: 1 });
     await advertisements.upsert({ workerId: "w-dead", workflows: [{ name: "a", steps }] });
-    clock.advance(31_000);
-    await workerRegistry.register({ workerId: "w-live", capabilities: [], concurrency: 1 });
-    await advertisements.upsert({ workerId: "w-live", workflows: [{ name: "b", steps }] });
+    // Sweeps every few seconds, as the maintenance loop runs them: past the
+    // start-up grace (one worker timeout), w-dead's silence counts.
+    await queued.maintain();
+    for (let i = 0; i < 6; i++) {
+      clock.advance(5_000);
+      await workerRegistry.heartbeat("w-live");
+      await advertisements.touch("w-live");
+      if (i === 0) {
+        await workerRegistry.register({ workerId: "w-live", capabilities: [], concurrency: 1 });
+        await advertisements.upsert({ workerId: "w-live", workflows: [{ name: "b", steps }] });
+      }
+      await queued.maintain();
+    }
+    clock.advance(5_000);
+    await workerRegistry.heartbeat("w-live");
+    await advertisements.touch("w-live");
 
     const report = await queued.maintain();
     expect(report.expiredWorkers).toBe(1);
     expect((await advertisements.list()).map((e) => e.workerId)).toEqual(["w-live"]);
+  });
+
+  it("after a gap in sweeps, gives the fleet one worker timeout before declaring any dead", async () => {
+    const { clock, advertisements, workerRegistry, queued } = setup({ maintenance: false });
+    await workerRegistry.register({ workerId: "w1", capabilities: [], concurrency: 1 });
+    await advertisements.upsert({ workerId: "w1", workflows: [{ name: "a", steps }] });
+    await queued.maintain();
+    // An outage: no sweep, no heartbeat for 45 s.
+    clock.advance(45_000);
+    const resumed = await queued.maintain();
+    expect(resumed.expiredWorkers).toBe(0);
+    expect((await workerRegistry.list())[0]?.status).toBe("active");
+
+    // Sweeps resume their cadence; w1 beats again within the grace and is
+    // never declared dead, while w2 (registered now, then silent) is once
+    // its own heartbeat is a timeout old and the grace is over.
+    await workerRegistry.register({ workerId: "w2", capabilities: [], concurrency: 1 });
+    let expired = 0;
+    for (let i = 0; i < 10; i++) {
+      clock.advance(5_000);
+      expect(await workerRegistry.heartbeat("w1")).toBe(true);
+      await advertisements.touch("w1");
+      expired += (await queued.maintain()).expiredWorkers;
+    }
+    expect(expired).toBe(1);
+    expect((await workerRegistry.list()).find((w) => w.workerId === "w1")?.status).toBe("active");
+    expect((await workerRegistry.list()).find((w) => w.workerId === "w2")?.status).toBe("dead");
   });
 
   it("runs the sweep periodically once started", async () => {

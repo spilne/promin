@@ -67,11 +67,13 @@ export class RegistryBackedWorkersProvider implements WorkersProvider {
 
   private toDto(info: WorkerInfo, now: number): WorkerDto {
     const meta = (info.metadata ?? {}) as Record<string, unknown>;
-    const lastHb = info.lastHeartbeat.getTime();
+    // The heartbeat's age by the registry's clock (the database's), not
+    // this instance's: instances with skewed clocks agree on who is online.
+    const heartbeatAgeMs = info.heartbeatAgeMs ?? now - info.lastHeartbeat.getTime();
     // A retired worker is its own state — never collapse it into
     // `offline`, which it would otherwise share with crashed / stale
     // workers.
-    const online = info.status === "active" && now - lastHb < this.offlineAfterMs;
+    const online = info.status === "active" && heartbeatAgeMs < this.offlineAfterMs;
     const status: WorkerDto["status"] =
       info.status === "retired" ? "retired" : online ? "online" : "offline";
 

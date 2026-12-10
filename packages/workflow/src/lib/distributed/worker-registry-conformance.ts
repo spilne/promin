@@ -102,6 +102,17 @@ export function workerRegistryConformance(params: {
       expect(after.getTime()).toBeGreaterThan(before.getTime());
     });
 
+    it("list reports each heartbeat's age by the registry's clock", async () => {
+      const { registry, elapse } = await fresh();
+      await registry.register({ workerId: "w-1", capabilities: [], concurrency: 1 });
+      await elapse(tolerance + 10);
+      const [info] = await registry.list();
+      expect(info?.heartbeatAgeMs).toBeGreaterThanOrEqual(tolerance);
+      await registry.heartbeat("w-1");
+      const [fresher] = await registry.list();
+      expect(fresher?.heartbeatAgeMs).toBeLessThan(info!.heartbeatAgeMs!);
+    });
+
     it("keeps a draining worker alive", async () => {
       const { registry } = await fresh();
       await registry.register({ workerId: "w-1", capabilities: [], concurrency: 1 });

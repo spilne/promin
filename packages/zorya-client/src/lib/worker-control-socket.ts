@@ -70,6 +70,12 @@ export interface WorkerControlSocketConfig {
   /** Cap on reconnect delay. Default 30_000. */
   maxReconnectDelayMs?: number;
   /**
+   * The server pings every 10 s; with nothing from it for this long the
+   * socket is taken for half-open, dropped and reconnected, instead of
+   * waiting for the OS to notice. Default `DEFAULT_CONTROL_SOCKET_SILENCE_MS`.
+   */
+  silenceTimeoutMs?: number;
+  /**
    * Optional WebSocket constructor override. Defaults to the global
    * `WebSocket` (Bun + browser + Node 22+). Tests pass a fake.
    */
@@ -83,8 +89,14 @@ export interface WorkerControlSocketConfig {
   onConnectionChange?: (state: "open" | "closed" | "reconnecting") => void;
 }
 
+/** Default `silenceTimeoutMs`: three missed server pings and a margin. */
+export const DEFAULT_CONTROL_SOCKET_SILENCE_MS = 45_000;
+
 export class WorkerControlSocket {
   private ws?: WebSocket;
+  /** Drops the socket after `silenceTimeoutMs` with nothing from the server. */
+  private silenceTimer?: TimerHandle;
+  private readonly silenceTimeoutMs: number;
   private readonly url: string;
   private readonly workerId: string;
   private readonly capabilities?: readonly string[];
@@ -113,6 +125,7 @@ export class WorkerControlSocket {
     this.apiKey = config.apiKey;
     this.initialDelayMs = config.reconnectDelayMs ?? 250;
     this.maxDelayMs = config.maxReconnectDelayMs ?? 30_000;
+    this.silenceTimeoutMs = config.silenceTimeoutMs ?? DEFAULT_CONTROL_SOCKET_SILENCE_MS;
     this.currentDelayMs = this.initialDelayMs;
     this.WebSocketImpl = config.WebSocketImpl ?? globalThis.WebSocket;
     this.clock = config.clock ?? SystemWallClock;
@@ -170,6 +183,7 @@ export class WorkerControlSocket {
   /** Close the socket and cancel any pending reconnect. Idempotent. */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.clearSilenceTimer();
     if (this.reconnectTimer) {
       this.reconnectTimer.clear();
       this.reconnectTimer = undefined;
@@ -222,11 +236,17 @@ export class WorkerControlSocket {
         claimsStarts: this.claimsStarts,
       });
       this.state = "open";
-      this.currentDelayMs = this.initialDelayMs;
+      // The reconnect delay resets only once the server answers (below):
+      // a server that closes the socket right after identify (a duplicate
+      // worker id, an overloaded instance) keeps the backoff growing
+      // instead of being retried every `reconnectDelayMs`.
+      this.armSilenceTimer(ws);
       this.onConnectionChange?.("open");
     });
     ws.addEventListener("message", (event: MessageEvent) => {
       if (this.ws !== ws) return;
+      this.currentDelayMs = this.initialDelayMs;
+      this.armSilenceTimer(ws);
       let msg: ServerToWorker;
       try {
         const text =
@@ -239,6 +259,7 @@ export class WorkerControlSocket {
     });
     ws.addEventListener("close", () => {
       if (this.ws !== ws) return;
+      this.clearSilenceTimer();
       this.ws = undefined;
       const wasOpen = this.state === "open";
       if (wasOpen) this.onConnectionChange?.("closed");
@@ -252,6 +273,29 @@ export class WorkerControlSocket {
       // Errors fire alongside close in WS — let close handle the
       // reconnect path. Avoid double-reconnect.
     });
+  }
+
+  /** (Re)start the silence deadline for `ws`. */
+  private armSilenceTimer(ws: WebSocket): void {
+    this.clearSilenceTimer();
+    this.silenceTimer = this.clock.setTimeout(() => {
+      this.silenceTimer = undefined;
+      if (this.ws !== ws || this.stopped) return;
+      // Half-open: the close event may take minutes, so act as if it came.
+      this.ws = undefined;
+      try {
+        ws.close(4001, "server_silent");
+      } catch {
+        /* swallow */
+      }
+      if (this.state === "open") this.onConnectionChange?.("closed");
+      this.scheduleReconnect();
+    }, this.silenceTimeoutMs);
+  }
+
+  private clearSilenceTimer(): void {
+    this.silenceTimer?.clear();
+    this.silenceTimer = undefined;
   }
 
   private scheduleReconnect(): void {

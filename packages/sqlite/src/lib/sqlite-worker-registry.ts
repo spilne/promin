@@ -145,7 +145,11 @@ export class SqliteWorkerRegistry implements WorkerRegistry {
           .query<WorkerRow>(`SELECT * FROM ${this._t}_workers WHERE status = ? ORDER BY worker_id`)
           .all(params.status)
       : this.db.query<WorkerRow>(`SELECT * FROM ${this._t}_workers ORDER BY worker_id`).all();
-    return rows.map(rowToWorkerInfo);
+    const now = this.clock.currentTimeMs();
+    return rows.map((row) => ({
+      ...rowToWorkerInfo(row),
+      heartbeatAgeMs: Math.max(0, now - row.last_heartbeat_at),
+    }));
   }
 
   async detectDead(timeoutMs: number): Promise<WorkerInfo[]> {
