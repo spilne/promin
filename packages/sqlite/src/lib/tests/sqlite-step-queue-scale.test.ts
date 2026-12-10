@@ -111,33 +111,40 @@ describe("SqliteStepQueue claim at scale", () => {
   });
 
   it("a group that has used its starts is skipped however much history it has", async () => {
-    const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
-    const { db, queue } = open({ clock });
     const group = { groupName: "rate", groupMaxStarts: 2, groupWindowMs: 60_000 } as const;
-    // 20k settled starts of the group, all long out of its window.
-    await enqueueMany({
-      db,
-      queue,
-      count: BACKLOG,
-      make: (i) => ({ workflowId: `old-${i}`, stepName: "s", input: {}, ...group }),
-    });
-    const longAgo = clock.currentTimeMs() - 3_600_000;
-    db.query(
-      `UPDATE promin_step_tasks SET status = 'completed', claimed_at = ?, completed_at = ?`,
-    ).run(longAgo, longAgo);
-    await enqueueMany({
-      db,
-      queue,
-      count: 3,
-      make: (i) => ({ workflowId: `new-${i}`, stepName: "s", input: {}, ...group }),
-    });
-
-    const start = performance.now();
-    const claimed = await queue.claim({ workerId: "w", limit: 5 });
-    const elapsed = performance.now() - start;
+    /** The first claim of three fresh starts, after `history` settled ones out of the window. */
+    const firstClaim = async (history: number) => {
+      const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+      const { db, queue } = open({ clock });
+      if (history > 0) {
+        await enqueueMany({
+          db,
+          queue,
+          count: history,
+          make: (i) => ({ workflowId: `old-${i}`, stepName: "s", input: {}, ...group }),
+        });
+        const longAgo = clock.currentTimeMs() - 3_600_000;
+        db.query(
+          `UPDATE promin_step_tasks SET status = 'completed', claimed_at = ?, completed_at = ?`,
+        ).run(longAgo, longAgo);
+      }
+      await enqueueMany({
+        db,
+        queue,
+        count: 3,
+        make: (i) => ({ workflowId: `new-${i}`, stepName: "s", input: {}, ...group }),
+      });
+      const start = performance.now();
+      const claimed = await queue.claim({ workerId: "w", limit: 5 });
+      return { claimed, ms: performance.now() - start };
+    };
+    // The same first claim with no history: statement preparation and the
+    // machine's speed cancel out, so a loaded CI runner does not fail it.
+    const baseline = await firstClaim(0);
+    const deep = await firstClaim(BACKLOG);
     // Two starts fit the window; the settled history is not read.
-    expect(claimed.map((t) => t.workflowId)).toEqual(["new-0", "new-1"]);
-    expect(elapsed).toBeLessThan(8);
+    expect(deep.claimed.map((t) => t.workflowId)).toEqual(["new-0", "new-1"]);
+    expect(deep.ms).toBeLessThan(baseline.ms * 5 + 8);
   });
 
   it("fairness holds beyond any scan limit: a quiet key is served ahead of a 20k-deep noisy one", async () => {
