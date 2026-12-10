@@ -16,7 +16,7 @@ import type {
 import { Page } from "../ui/page.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 import { formatRelative } from "../../lib/format.ts";
-import { guardrailStatusLabel } from "../../lib/guardrail-status.ts";
+import { appendGuardrailStatus, guardrailStatusLabel } from "../../lib/guardrail-status.ts";
 import { toast } from "../../lib/dialogs.ts";
 import { Markdown } from "../../lib/markdown.tsx";
 import { MemoryInspector } from "./memory-inspector.tsx";
@@ -813,8 +813,10 @@ export function ChatPane({
       setPending((p) => (p ? { ...p, text } : p));
     },
     onGuardrailChecked: (status) => {
-      setRecentGuardrails((current) => [...current, status]);
-      setPending((p) => (p ? { ...p, guardrails: [...(p.guardrails ?? []), status] } : p));
+      setRecentGuardrails((current) => appendGuardrailStatus(current, status));
+      setPending((p) =>
+        p ? { ...p, guardrails: appendGuardrailStatus(p.guardrails ?? [], status) } : p,
+      );
     },
     onApprovalRequested: (info) => {
       setPendingApproval(info);
@@ -901,7 +903,6 @@ export function ChatPane({
     if (!pendingApproval) return;
     const { toolCallId } = pendingApproval;
     setPendingApproval(null);
-    setRecentGuardrails([]);
     // Reuse the pending bubble — the resume stream will append more
     // deltas from where it left off (typically the assistant follow-up
     // message after the tool result).

@@ -290,6 +290,7 @@ describe("agentAction guardrails", () => {
 
   it("does not expose any streamed text when an output guardrail blocks", async () => {
     const callbackDeltas: string[] = [];
+    const thinkingDeltas: string[] = [];
     const events: SessionEvent[] = [];
     const bus = new SessionEventBus();
     bus.subscribe((event) => events.push(event));
@@ -299,11 +300,17 @@ describe("agentAction guardrails", () => {
         llm: {
           chat: async () => response("fallback"),
           chatStream: async function* () {
-            yield { delta: "private output", finishReason: "stop" as const };
+            yield { delta: "", thinkingDelta: "private reasoning" };
+            yield {
+              delta: "private output",
+              thinkingBlocks: [{ thinking: "private reasoning", signature: "sig" }],
+              finishReason: "stop" as const,
+            };
           },
         },
         bus,
         onChunk: (delta) => callbackDeltas.push(delta),
+        onThinking: (delta) => thinkingDeltas.push(delta),
         guardrails: {
           output: [
             {
@@ -320,8 +327,49 @@ describe("agentAction guardrails", () => {
 
     expect(result.error).toBeTruthy();
     expect(callbackDeltas).toEqual([]);
+    expect(thinkingDeltas).toEqual([]);
     expect(events.filter((event) => event.type === "token.delta")).toEqual([]);
     expect(JSON.stringify(events)).not.toContain("private output");
+    expect(JSON.stringify(events)).not.toContain("private reasoning");
+  });
+
+  it("emits only final approved thinking when an output guardrail transforms it", async () => {
+    const thinkingDeltas: string[] = [];
+    await run(
+      agentAction({
+        name: "output-thinking-transform",
+        llm: {
+          chat: async () => response("fallback"),
+          chatStream: async function* () {
+            yield { delta: "", thinkingDelta: "private reasoning" };
+            yield {
+              delta: "answer",
+              thinkingBlocks: [{ thinking: "private reasoning", signature: "sig" }],
+              finishReason: "stop" as const,
+            };
+          },
+        },
+        onChunk: () => {},
+        onThinking: (delta) => thinkingDeltas.push(delta),
+        guardrails: {
+          output: [
+            {
+              id: "redact-thinking",
+              stage: "output",
+              evaluate: (value) => ({
+                action: "transform",
+                value: {
+                  ...value,
+                  thinkingBlocks: [{ thinking: "[approved reasoning]", signature: "sig" }],
+                },
+              }),
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(thinkingDeltas).toEqual(["[approved reasoning]"]);
   });
 
   it("applies output guardrails to partial text when a stream is aborted", async () => {

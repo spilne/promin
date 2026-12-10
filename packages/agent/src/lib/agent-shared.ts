@@ -491,6 +491,11 @@ export async function runLlmCall({
         onObservation: observeGuardrail,
         now: () => clock.currentTimeMs(),
       });
+      if (onThinking) {
+        for (const block of guarded.thinkingBlocks ?? []) {
+          if (block.thinking) onThinking(block.thinking);
+        }
+      }
       if (onChunk && guarded.content) onChunk(guarded.content);
       const response: RunLlmCallResult = {
         ...guarded,
@@ -519,7 +524,7 @@ export async function runLlmCall({
       const thinkingBlocks: ThinkingBlock[] = [];
       for await (const chunk of stream) {
         if (chunk.thinkingDelta) {
-          onThinking?.(chunk.thinkingDelta);
+          if (!deferChunksForOutputGuardrail) onThinking?.(chunk.thinkingDelta);
         }
         if (chunk.delta) {
           const delta = guardrails?.stream?.length
@@ -589,6 +594,11 @@ export async function runLlmCall({
         now: () => clock.currentTimeMs(),
       })
     : processedResponse;
+  if (deferChunksForOutputGuardrail && onThinking) {
+    for (const block of finalResponse.thinkingBlocks ?? []) {
+      if (block.thinking) onThinking(block.thinking);
+    }
+  }
   if (deferChunksForOutputGuardrail && onChunk && finalResponse.content) {
     onChunk(finalResponse.content);
   }

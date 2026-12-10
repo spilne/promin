@@ -234,7 +234,7 @@ Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) an
 
 ### Guardrails
 
-Guardrails can allow, transform, or block at three model-call boundaries: `input` runs after `processors.beforeLLM` and before the provider; `stream` sees each text delta before callbacks and subscribers; `output` runs after `processors.afterLLM` and before the response enters history. Policies at one stage run in declaration order, so a transform becomes the next policy's input. A block is a tripwire: it throws `GuardrailBlockedError` and the inspected value is not sent farther downstream. Stream checks are chunk-local, so use input or output checks for patterns that may cross delta boundaries. When output guardrails are configured, the engine buffers the model's deltas and releases the approved or transformed final text as one chunk; raw text is never streamed before the final decision.
+Guardrails can allow, transform, or block at three model-call boundaries: `input` runs after `processors.beforeLLM` and before the provider; `stream` sees each text delta before callbacks and subscribers; `output` runs after `processors.afterLLM` and before the response enters history. Policies at one stage run in declaration order, so a transform becomes the next policy's input. A block is a tripwire: it throws `GuardrailBlockedError` and the inspected value is not sent farther downstream. Stream checks are chunk-local, so use input or output checks for patterns that may cross delta boundaries. When output guardrails are configured, the engine buffers the model's text and thinking deltas and releases only the approved or transformed final values; raw text or reasoning is never streamed before the final decision.
 
 ```ts
 import {
