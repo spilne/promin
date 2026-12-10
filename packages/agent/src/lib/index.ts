@@ -47,6 +47,24 @@ export type {
   GuardrailStage,
   SafeGuardrailMetadata,
 } from "./guardrails/types.ts";
+export { piiGuardrail } from "./guardrails/pii-guardrail.ts";
+export type {
+  PiiCategory,
+  PiiGuardrailAction,
+  PiiGuardrailOptions,
+  PiiInputGuardrailOptions,
+  PiiOutputGuardrailOptions,
+  PiiStreamGuardrailOptions,
+} from "./guardrails/pii-guardrail.ts";
+export { promptInjectionGuardrail } from "./guardrails/prompt-injection-guardrail.ts";
+export type {
+  PromptInjectionGuardrailOptions,
+  PromptInjectionInputOptions,
+  PromptInjectionOutputOptions,
+  PromptInjectionStreamOptions,
+} from "./guardrails/prompt-injection-guardrail.ts";
+export { moderationGuardrail } from "./guardrails/moderation-guardrail.ts";
+export type { ModerationGuardrailOptions } from "./guardrails/moderation-guardrail.ts";
 
 // Budgets — per-turn, call-tree, thread and namespace spend limits.
 export {

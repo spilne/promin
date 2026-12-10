@@ -101,6 +101,9 @@ describe("entry points", () => {
       expect(entry).toHaveProperty("normalizeGuardrailMetadata");
       expect(entry).toHaveProperty("GuardrailBlockedError");
       expect(entry).toHaveProperty("GuardrailExecutionError");
+      expect(entry).toHaveProperty("piiGuardrail");
+      expect(entry).toHaveProperty("promptInjectionGuardrail");
+      expect(entry).toHaveProperty("moderationGuardrail");
     }
 
     const rootTypes: [AgentGuardrailsConfig?, Guardrail<string>?, GuardrailObservation?] = [];
