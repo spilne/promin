@@ -192,6 +192,9 @@ const LocalBackendSchema = z
     mcpServers: z.array(McpServerRecipeSchema).optional(),
     knowledge: KnowledgeSchema.optional(),
     maxStepsPerTurn: PositiveInt.optional(),
+    toolSearch: z
+      .object({ always: z.array(NonEmptyString), maxResults: PositiveInt.optional() })
+      .optional(),
     budget: TurnBudgetSchema.optional(),
     autoCompact: z.union([z.literal(false), z.object({}).passthrough()]).optional(),
     autoDistill: z.union([z.literal(false), z.object({}).passthrough()]).optional(),

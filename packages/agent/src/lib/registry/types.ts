@@ -114,6 +114,13 @@ export interface LocalAgentBackend {
   /** Per-turn step cap. Optional, runtime default applies when unset. */
   readonly maxStepsPerTurn?: number;
   /**
+   * Offer only the `always` tools up front and load the rest through
+   * `_search_tools` (`AgentActionConfig.toolSearch`). Names are tool names
+   * as the model sees them, MCP (`<server>__<tool>`) and auto-attached
+   * tools included: anything not listed is deferred.
+   */
+  readonly toolSearch?: import("../tool-search.ts").ToolSearchConfig;
+  /**
    * What one turn may spend, sub-agents included (`AgentActionConfig.budget`).
    * `maxCostUsd` needs the host to price the recipe's model
    * (`resolveLocalAgent({ costs })`). Unset: unlimited.

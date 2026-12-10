@@ -47,6 +47,8 @@ export interface HarnessOpts {
   llm?: LLMProvider;
   /** Host tools recipes may pick by name. */
   tools?: ResolveLocalAgentDeps["tools"];
+  /** The host's client-context resolver. */
+  clientContext?: ResolveLocalAgentDeps["clientContext"];
   /** `true`: a gate over the test lease store; `false`: no gate at all; unset: the default gate. */
   turnGate?: boolean;
   secrets?: boolean;
@@ -114,6 +116,7 @@ export async function bootAgents(opts: HarnessOpts = {}) {
           approvals,
           llm: () => llm,
           tools: opts.tools ?? {},
+          ...(opts.clientContext && { clientContext: opts.clientContext }),
           ...(opts.blobs && { blobs: opts.blobs }),
         });
         return (opts.wrapAgent ? opts.wrapAgent(agent) : agent) as never;

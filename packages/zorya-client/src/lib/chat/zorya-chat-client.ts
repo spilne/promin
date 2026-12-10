@@ -263,6 +263,11 @@ export class ZoryaChatClient {
   async sendMessage(params: {
     readonly threadId: string;
     readonly content: MessageContent;
+    /**
+     * What your UI is showing (a route, record ids, filters): any JSON
+     * value. The agent's host resolves it into context for this turn.
+     */
+    readonly clientContext?: unknown;
     readonly turnKey?: string;
     readonly signal?: AbortSignal;
   }): Promise<ChatTurnResult> {
@@ -271,6 +276,7 @@ export class ZoryaChatClient {
       path: this.threadPath(params.threadId),
       body: this.scoped({
         task: params.content,
+        ...(params.clientContext !== undefined && { clientContext: params.clientContext }),
         ...(params.turnKey !== undefined && { turnKey: params.turnKey }),
       }),
       ...(params.signal !== undefined && { signal: params.signal }),
@@ -304,6 +310,11 @@ export class ZoryaChatClient {
   streamMessage(params: {
     readonly threadId: string;
     readonly content: MessageContent;
+    /**
+     * What your UI is showing (a route, record ids, filters): any JSON
+     * value. The agent's host resolves it into context for this turn.
+     */
+    readonly clientContext?: unknown;
     readonly turnKey?: string;
     readonly signal?: AbortSignal;
   }): ChatTurnStream {
@@ -311,7 +322,11 @@ export class ZoryaChatClient {
       target: {
         start: {
           path: this.threadPath(params.threadId, "stream"),
-          body: this.scoped({ task: params.content, turnKey: params.turnKey ?? randomKey() }),
+          body: this.scoped({
+            task: params.content,
+            ...(params.clientContext !== undefined && { clientContext: params.clientContext }),
+            turnKey: params.turnKey ?? randomKey(),
+          }),
         },
         restartable: true,
         threadId: params.threadId,

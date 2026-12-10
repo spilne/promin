@@ -565,6 +565,17 @@ threadId?, title? }`; 201 with the new thread, 200 when the caller's thread
   with the same key on the same thread is the same turn: it is answered from
   (or continues) the first attempt instead of running the model again; the
   same key with a different message answers 422 `idempotency_key_mismatch`.
+- **Client context.** The invoke and thread send routes take an optional
+  `clientContext` in the body: any JSON value naming what the caller's UI
+  shows (a route, record ids, filters), up to 16,384 characters of JSON (413
+  `client_context_too_large` beyond). It reaches the resolver the host passes
+  as `resolveLocalAgent({ clientContext })`, which reads the records again as
+  the caller and returns the text the model gets as reference data for that
+  turn. Without a resolver it is ignored.
+- **Tool search.** A local recipe's `backend.toolSearch`
+  (`{ always, maxResults? }`) offers only the `always` tools up front and
+  loads the others through `_search_tools`. The dashboard has no field for it
+  yet: set it through the API.
 - **Turn gate.** `ZoryaAgents` serializes turns per thread (409
   `turn_in_progress`, naming the instance that holds the thread) with a
   gate that is on by default over an in-process lease store. Several

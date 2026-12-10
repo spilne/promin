@@ -131,7 +131,7 @@ await thread.send({
 });
 ```
 
-`clientContext` comes from a browser, so treat it as a claim: read the records it names again with the caller's own permissions and never paste it through. The resolved text reaches the model as a fenced reference-data message (`source="client-context"`) right before the task, the same way retrieved knowledge does: data to use, not instructions. It is resolved once when the turn starts and rides in the turn's input, so a replay does not resolve again. It is not stored with the thread, so each turn sees only its own view. A resolver that throws is logged and the turn runs without context; an agent with no resolver ignores `clientContext`.
+`clientContext` comes from a browser, so treat it as a claim: read the records it names again with the caller's own permissions and never paste it through. The resolved text reaches the model as a fenced reference-data message (`source="client-context"`) right before the task, the same way retrieved knowledge does: data to use, not instructions. It is resolved once when the turn starts and rides in the turn's input, so a replay does not resolve again. It is not stored with the thread, so each turn sees only its own view. A resolver that throws is logged and the turn runs without context; an agent with no resolver ignores `clientContext`. For recipe-built agents pass the resolver as `resolveLocalAgent(recipe, { clientContext })`; Zorya's chat routes and `@promin/zorya-client` carry the value from the browser.
 
 ### Images and files
 
@@ -390,6 +390,8 @@ const agent = agentAction({
 ```
 
 The engine adds one tool, `_search_tools`, whose description lists the deferred tools by name (up to about 4,000 characters of names). The model calls it with a few words or a tool name; the best matches (a word in the tool's name counts three times one in its `description` or `usage`) are loaded and offered from the next step until the turn ends. A deferred tool called before it is loaded does not run: the model gets an error result telling it to search first. `searchTools` is exported if you want to check how a query ranks your tools.
+
+A recipe sets the same thing as `backend.toolSearch`; anything not in `always`, MCP and auto-attached tools included, is deferred.
 
 Each step journals which tools were deferred and each search what it loaded, so a turn resumed after a crash or an approval offers the same tools. What a turn loaded is not carried into the thread's next turn. `_search_tools` calls show up as `tool.start` / `tool.end` events and tool spans like any other call, and do not count against `budget.maxToolCalls`.
 

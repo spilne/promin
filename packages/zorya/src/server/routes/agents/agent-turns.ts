@@ -202,7 +202,10 @@ export function invokeAgent(deps: AgentGatewayDeps) {
     const observeLive = beginLiveTurn({ deps, scoped, task: parsed.task, runId });
     try {
       const out = await scoped.agent.invoke(
-        { task: parsed.task },
+        {
+          task: parsed.task,
+          ...(parsed.clientContext !== undefined && { clientContext: parsed.clientContext }),
+        },
         {
           runId,
           runMetadata: {
@@ -257,7 +260,10 @@ export function streamAgent(deps: AgentGatewayDeps) {
     });
     const observeLive = beginLiveTurn({ deps, scoped, task: parsed.task, runId });
     const out = scoped.agent.stream(
-      { task: parsed.task },
+      {
+        task: parsed.task,
+        ...(parsed.clientContext !== undefined && { clientContext: parsed.clientContext }),
+      },
       {
         runId,
         runMetadata: {
@@ -304,6 +310,7 @@ export function sendThreadMessage(deps: AgentGatewayDeps) {
       threadId,
       scope: parsed,
       task: parsed.task,
+      ...(parsed.clientContext !== undefined && { clientContext: parsed.clientContext }),
       ...(turn.turnKey !== undefined && { turnKey: turn.turnKey }),
     });
     if (outcome.kind === "refused") return outcome.response;
@@ -333,6 +340,8 @@ export async function runThreadTurn(params: {
   readonly threadId: string;
   readonly scope: ScopeFields;
   readonly task: MessageContent;
+  /** What the caller's UI shows, for the agent's `clientContext` resolver. */
+  readonly clientContext?: unknown;
   readonly turnKey?: string;
 }): Promise<ThreadTurnOutcome> {
   const { deps, req, threadId } = params;
@@ -373,7 +382,10 @@ export async function runThreadTurn(params: {
       runId: threadTurnWorkflowId({ namespaceId: scoped.namespaceId, threadId, turnKey }),
     });
     const out = await thread.send(
-      { task: params.task },
+      {
+        task: params.task,
+        ...(params.clientContext !== undefined && { clientContext: params.clientContext }),
+      },
       { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
     );
     observeLive(out);
@@ -578,7 +590,10 @@ export async function startThreadTurnStream(params: {
       runId: turnId,
     });
     const out = thread.stream(
-      { task: invoke.task },
+      {
+        task: invoke.task,
+        ...(invoke.clientContext !== undefined && { clientContext: invoke.clientContext }),
+      },
       { turnKey, ...(lease.fence !== undefined && { fence: lease.fence }) },
     );
     observeLive(out);

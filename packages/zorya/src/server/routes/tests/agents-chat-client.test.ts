@@ -259,6 +259,94 @@ describe("chat client — threads and messages", () => {
   });
 });
 
+describe("chat client — client context and tool search", () => {
+  /** An LLM that answers "ok" and records what each call was given. */
+  function recordingLlm() {
+    const calls: LLMChatParams[] = [];
+    const llm: LLMProvider = {
+      chat: async (params) => {
+        calls.push(params);
+        return { content: "ok", finishReason: "stop" };
+      },
+    };
+    return { llm, calls };
+  }
+
+  it("resolves what the client says it shows into the turn's context", async () => {
+    const { llm, calls } = recordingLlm();
+    const seen: unknown[] = [];
+    const { server } = await bootAgents({
+      llm,
+      clientContext: {
+        resolve: ({ clientContext, namespaceId, resourceId }) => {
+          seen.push({ clientContext, namespaceId, resourceId });
+          return `Viewing ${(clientContext as { route: string }).route}`;
+        },
+      },
+    });
+    const chat = client({ server });
+
+    await chat.sendMessage({
+      threadId: "t-1",
+      content: "why is this late?",
+      clientContext: { route: "/jobs/J-12" },
+    });
+    await collect(
+      chat.streamMessage({
+        threadId: "t-1",
+        content: "and this?",
+        clientContext: { route: "/shipments/S-3" },
+      }),
+    );
+
+    expect(seen).toEqual([
+      { clientContext: { route: "/jobs/J-12" }, namespaceId: "ns", resourceId: "alice" },
+      { clientContext: { route: "/shipments/S-3" }, namespaceId: "ns", resourceId: "alice" },
+    ]);
+    expect(JSON.stringify(calls[0]!.messages)).toContain("Viewing /jobs/J-12");
+    const second = JSON.stringify(calls[1]!.messages);
+    expect(second).toContain("Viewing /shipments/S-3");
+    // The first turn's view is not part of the thread's history.
+    expect(second).not.toContain("Viewing /jobs/J-12");
+  });
+
+  it("refuses a client context that is too large", async () => {
+    const { server } = await bootAgents({ reply: () => "ok" });
+    const refused = await client({ server })
+      .sendMessage({ threadId: "t-1", content: "hi", clientContext: { blob: "x".repeat(20_000) } })
+      .catch((err: unknown) => err);
+    expect(refused).toBeInstanceOf(ZoryaChatError);
+    expect(refused).toMatchObject({ status: 413, code: "client_context_too_large" });
+  });
+
+  it("offers a recipe's always tools and the search tool", async () => {
+    const { llm, calls } = recordingLlm();
+    const make = (name: string) =>
+      tool({
+        name,
+        description: `${name} tool`,
+        parameters: z.object({}),
+        execute: async () => "ok",
+      });
+    const { server, registry } = await bootAgents({
+      llm,
+      tools: { find_jobs: make("find_jobs"), list_trucks: make("list_trucks") },
+    });
+    await registry.register({
+      id: "ops",
+      backend: {
+        ...localBackend,
+        role: { inline: { systemPrompt: "Ops desk", tools: ["find_jobs", "list_trucks"] } },
+        toolSearch: { always: ["find_jobs"] },
+      },
+    });
+
+    await client({ server, agentId: "ops" }).sendMessage({ threadId: "t-1", content: "hi" });
+
+    expect((calls[0]!.tools ?? []).map((t) => t.name)).toEqual(["find_jobs", "_search_tools"]);
+  });
+});
+
 describe("chat client — streamed turns", () => {
   it("streams a tool-calling turn as typed events with ids", async () => {
     const { server, ran } = await bootToolAgent({ requireApproval: false });

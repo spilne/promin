@@ -81,6 +81,8 @@ export interface InvokeRequest {
   readonly task?: unknown;
   /** Thread sends only: idempotency key of the turn (see `parseTurnKey`). */
   readonly turnKey?: unknown;
+  /** What the caller's UI shows: any JSON value (see `MAX_CLIENT_CONTEXT_CHARS`). */
+  readonly clientContext?: unknown;
   readonly namespaceId?: unknown;
   readonly resourceId?: unknown;
   readonly ownerId?: unknown;
@@ -89,7 +91,12 @@ export interface InvokeRequest {
 
 export interface ParsedInvoke extends ScopeFields {
   readonly task: MessageContent;
+  /** The request's `clientContext`, when it sent one. */
+  readonly clientContext?: unknown;
 }
+
+/** Longest accepted `clientContext`, as JSON text. It names what is on screen; it is not a payload. */
+export const MAX_CLIENT_CONTEXT_CHARS = 16_384;
 
 export interface ScopeFields {
   readonly namespaceId: string;
@@ -249,9 +256,20 @@ export function parseInvokeBody(params: {
   }
   const excess = taskSizeExcess(task.data);
   if (excess !== undefined) return { error: "task_too_large", status: 413, message: excess };
+  const clientContext = body.clientContext ?? undefined;
+  if (
+    clientContext !== undefined &&
+    JSON.stringify(clientContext).length > MAX_CLIENT_CONTEXT_CHARS
+  ) {
+    return {
+      error: "client_context_too_large",
+      status: 413,
+      message: `clientContext exceeds ${MAX_CLIENT_CONTEXT_CHARS} characters of JSON.`,
+    };
+  }
   const scope = deriveScope({ principal: requestPrincipal(req), requested: body });
   if ("error" in scope) return scope;
-  return { task: task.data, ...scope };
+  return { task: task.data, ...(clientContext !== undefined && { clientContext }), ...scope };
 }
 
 /** Longest accepted turn key. */

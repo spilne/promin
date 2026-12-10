@@ -49,6 +49,13 @@ import type { ModelCostRegistry } from "../metrics/types.ts";
 /** Caller-supplied runtime injectables. */
 export interface ResolveLocalAgentDeps {
   readonly runner: WorkflowRunner;
+  /**
+   * Turns what a caller's UI shows (a turn's `clientContext`) into
+   * reference data for the model — see `LocalAgentConfig.clientContext`.
+   * A host concern (it reads the host's own records), so it is not part
+   * of the recipe.
+   */
+  readonly clientContext?: import("../agent/client-context.ts").ClientContextConfig;
   readonly memory?: MemoryStore;
   /**
    * Pending-approval index the agent's thread turns record into and resume
@@ -285,6 +292,7 @@ export async function resolveLocalAgent(
       tools,
       systemPrompt,
       maxSteps: backend.maxStepsPerTurn,
+      ...(backend.toolSearch !== undefined && { toolSearch: backend.toolSearch }),
       ...(backend.budget !== undefined && { budget: backend.budget }),
       // Names the model for pricing (`costs`) and LLM metrics.
       llmProvider: backend.model.provider,
@@ -320,6 +328,7 @@ export async function resolveLocalAgent(
     autoDistill,
     contextBudget,
     ...(retrievers !== undefined && { retrievers }),
+    ...(deps.clientContext !== undefined && { clientContext: deps.clientContext }),
     // Auto-attach findAgent / callAgent only when both sides opt in:
     // the recipe declares `backend.network` AND the host wired runtime
     // deps. Recipe alone or deps alone is a no-op.

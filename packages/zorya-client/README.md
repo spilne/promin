@@ -53,7 +53,11 @@ for await (const event of chat.streamMessage({
 - **Sending.** `content` is a string or the text, image and file parts of
   `MessageContent` (`@promin/agent/browser`, re-exported from `./chat`).
   `sendMessage` waits for the turn (its answer, or the approvals it stopped
-  on); `streamMessage` streams it.
+  on); `streamMessage` streams it. Both take an optional `clientContext`
+  (what your UI is showing, as JSON) that the agent's host resolves into
+  context for the turn. A `tool-result` event carries `affects` (resources
+  the call changed: refetch them) and `effects` (what the UI should do now,
+  such as a navigation) when the tool declares them.
 - **Streamed events.** `turn-start`, `text-delta`, `reset` (drop the deltas
   from `fromSeq` on: a recovered model call restarts), `tool-call`,
   `tool-result`, `approval-required`, `retriever-failed`, `usage`, then one
