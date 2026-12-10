@@ -51,6 +51,7 @@ import type {
 } from "../agent/types.ts";
 import type { EpisodicRecord } from "../memory/types.ts";
 import type { Message, ToolCall } from "../message.ts";
+import type { ClientEffect } from "../tool.ts";
 import type { MessageContent } from "../content-part.ts";
 import type { PendingApproval } from "../approvals/pending-approval-store.ts";
 import type { CompactThreadOptions, DistillThreadOptions } from "../memory/consolidator.ts";
@@ -665,6 +666,14 @@ function parseToolFrame(params: {
   const affects = Array.isArray(frame.affects)
     ? frame.affects.filter((name): name is string => typeof name === "string")
     : [];
+  const effects = Array.isArray(frame.effects)
+    ? frame.effects.filter(
+        (effect): effect is ClientEffect =>
+          typeof effect === "object" &&
+          effect !== null &&
+          typeof (effect as { type?: unknown }).type === "string",
+      )
+    : [];
   return {
     type: "tool-result",
     result: {
@@ -673,6 +682,7 @@ function parseToolFrame(params: {
       content: frame.content,
       failed: frame.failed,
       ...(affects.length > 0 && { affects }),
+      ...(effects.length > 0 && { effects }),
     },
   };
 }

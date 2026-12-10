@@ -840,6 +840,7 @@ export type {
   AgentTool,
   ApprovalDecision,
   AutoApprove,
+  ClientEffect,
   ScopedToolContext,
   ElevatedToolContext,
   ScopedToolConfig,

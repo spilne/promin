@@ -1,4 +1,5 @@
 import type { BudgetDimension } from "./budget/budget.ts";
+import type { ClientEffect } from "./tool.ts";
 
 export type LogUsage = {
   inputTokens: number;
@@ -61,6 +62,8 @@ type SessionEventBody =
       content: string;
       /** Resources a successful call changed (`AgentTool.affects`), when it declares any. */
       affects?: ReadonlyArray<string>;
+      /** What the caller's UI should do (`AgentTool.clientEffects`), when the tool declares any. */
+      effects?: ReadonlyArray<ClientEffect>;
     }
   | {
       /**

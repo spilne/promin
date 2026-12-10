@@ -76,6 +76,7 @@ function toolCallingLlm(): LLMProvider {
 async function bootToolAgent(params: {
   requireApproval: boolean;
   affects?: ReadonlyArray<string>;
+  clientEffects?: ReadonlyArray<{ type: string; to: string }>;
 }) {
   let ran = 0;
   const lookup = tool({
@@ -84,6 +85,7 @@ async function bootToolAgent(params: {
     parameters: z.object({ orderId: z.string() }),
     ...(params.requireApproval && { requireApproval: true }),
     ...(params.affects && { affects: params.affects }),
+    ...(params.clientEffects && { clientEffects: params.clientEffects }),
     execute: async ({ orderId }) => {
       ran++;
       return { orderId, status: "shipped" };
@@ -310,6 +312,23 @@ describe("chat client — streamed turns", () => {
     expect(events.find((e) => e.type === "tool-result")).toMatchObject({
       toolCallId: "call-1",
       affects: ["orders"],
+    });
+  });
+
+  it("tells the client what to do on screen after a tool call", async () => {
+    const { server } = await bootToolAgent({
+      requireApproval: false,
+      clientEffects: [{ type: "navigate", to: "/orders/o-1" }],
+    });
+    const events = await collect(
+      client({ server, agentId: "orders" }).streamMessage({
+        threadId: "t-1",
+        content: "check o-1",
+      }),
+    );
+    expect(events.find((e) => e.type === "tool-result")).toMatchObject({
+      toolCallId: "call-1",
+      effects: [{ type: "navigate", to: "/orders/o-1" }],
     });
   });
 

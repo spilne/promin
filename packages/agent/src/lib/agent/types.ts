@@ -29,7 +29,7 @@ import type {
   PendingApproval,
   PendingApprovalBoundary,
 } from "../approvals/pending-approval-store.ts";
-import type { ApprovalDecision } from "../tool.ts";
+import type { ApprovalDecision, ClientEffect } from "../tool.ts";
 import type { CompactThreadOptions, DistillThreadOptions } from "../memory/consolidator.ts";
 import type { EpisodicRecord } from "../memory/types.ts";
 import type { TurnFence } from "../lease/agent-turn-gate.ts";
@@ -87,6 +87,8 @@ export interface ToolResult {
   readonly failed: boolean;
   /** Resources the call changed (`AgentTool.affects`), when it declares any. */
   readonly affects?: ReadonlyArray<string>;
+  /** What the caller's UI should do (`AgentTool.clientEffects`), when the tool declares any. */
+  readonly effects?: ReadonlyArray<ClientEffect>;
 }
 
 export interface UsageStats {

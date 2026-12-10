@@ -127,7 +127,7 @@ import {
   type TurnCompactionConfig,
 } from "./turn-compaction.ts";
 import { parseDelegationFrame, ROOT_FRAME, type DelegationFrame } from "./delegation/types.ts";
-import type { AgentTool, ApprovalDecision, AutoApprove, ToolScope } from "./tool.ts";
+import type { AgentTool, ApprovalDecision, AutoApprove, ClientEffect, ToolScope } from "./tool.ts";
 import { shouldAutoApprove } from "./tool.ts";
 import { TURN_TRACE_META_KEY, type TurnSpan, type TurnTrace } from "./trace.ts";
 import { runTraceExport, type AgentTraceContext, type AgentTraceExporter } from "./trace-export.ts";
@@ -596,6 +596,10 @@ interface ToolSnapshotEntry {
   readonly revalidate?: boolean;
   /** With `toolSearch`: not offered until a search loads it. */
   readonly deferred?: boolean;
+  /** Declares `affects`: a tool that changes things. */
+  readonly writes?: boolean;
+  /** Declares `clientEffects`: a tool that moves the caller's screen. */
+  readonly effects?: boolean;
 }
 
 type RoundMode = "normal" | "force-respond" | "force-answer";
@@ -811,6 +815,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         let stepsTaken = 0;
         // Deferred tools this turn's searches loaded, from journaled results.
         const loaded = new Set<string>();
+        // Whether a tool declaring `affects` ran earlier in this turn.
+        let wrote = false;
 
         // Compaction state: the turn's steps start after the seed; the
         // summary of compacted steps (when any) sits at `stepStart`.
@@ -849,6 +855,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   elevated: t.kind === "elevated",
                   secrets: t.usesSecrets === true,
                   ...(t.revalidate !== undefined && { revalidate: true }),
+                  ...(t.affects !== undefined && { writes: true }),
+                  ...(t.clientEffects !== undefined && { effects: true }),
                   ...(config.toolSearch &&
                     !config.toolSearch.always.includes(name) && { deferred: true }),
                 }),
@@ -1239,6 +1247,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                 { idempotent: true },
               )
             : calls.map(() => false);
+          // Keep the view: a screen tool does not run next to or after a write.
+          const stepWrites = calls.some((c) => snapshotByName.get(c.name)?.writes === true);
           for (const [index, call] of calls.entries()) {
             if (searching && call.name === SEARCH_TOOL_NAME) {
               const search = yield* searchStep({
@@ -1265,6 +1275,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               );
               continue;
             }
+            if (entry.effects && !entry.writes && (wrote || stepWrites)) {
+              results[index] = errorResult(call, KEEP_VIEW_MESSAGE);
+              continue;
+            }
             if (needsApproval[index]) {
               const decision = yield* approve({ step, call, entry });
               if (!decision.approved) {
@@ -1277,6 +1291,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             }
             toRun.push({ index, call, entry });
           }
+          if (toRun.some(({ entry }) => entry.writes)) wrote = true;
           if (toRun.length > 0) {
             spend = addUsage(spend, { ...EMPTY_USAGE, toolCalls: toRun.length });
             // Sub-agent calls of this step share what is left of the budget.
@@ -2036,6 +2051,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     durationMs: number;
     result: ToolResultMessage;
     affects?: ReadonlyArray<string>;
+    effects?: ReadonlyArray<ClientEffect>;
   }): void {
     const { step, call, durationMs, result } = params;
     const failed = result.isError === true;
@@ -2058,6 +2074,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
       failed,
       content: result.content,
       ...(!failed && params.affects?.length && { affects: params.affects }),
+      ...(!failed && params.effects?.length && { effects: params.effects }),
     });
   }
 
@@ -2068,6 +2085,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     // The live tool at execution time: a hot-reloaded tool runs its new code.
     const tool = resolveTools(config)[call.name];
     let affects: ReadonlyArray<string> | undefined;
+    let effects: ReadonlyArray<ClientEffect> | undefined;
     const result = tool
       ? await executeToolCall({
           call,
@@ -2091,6 +2109,12 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           onAffects: (changed) => {
             affects = changed;
           },
+          // A tool that writes does not also move the screen.
+          ...(tool.affects === undefined && {
+            onClientEffects: (declared: ReadonlyArray<ClientEffect>) => {
+              effects = declared;
+            },
+          }),
         })
       : errorResult(call, `Error: tool "${call.name}" is no longer available`);
     toolEnded({
@@ -2099,6 +2123,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
       durationMs: clock.currentTimeMs() - start,
       result,
       ...(affects && { affects }),
+      ...(effects && { effects }),
     });
     return result;
   }
@@ -2120,6 +2145,11 @@ function engineUsageOf(spend: BudgetUsage) {
 function ineffectiveBackoff(compaction: TurnCompactionConfig): number {
   return Math.max(4, (compaction.keepRecentSteps ?? 2) + 1);
 }
+
+/** What the model reads for a screen tool called next to or after a write. */
+const KEEP_VIEW_MESSAGE =
+  "Not run: something was changed in this turn, so the user's screen is kept as it is. " +
+  "Tell the user where to look instead.";
 
 /** What the model reads for a call its tool's `revalidate` turned down. */
 function staleMessage(reason: string): string {

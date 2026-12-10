@@ -1153,6 +1153,7 @@ async function pumpAgentRun(params: {
             content: event.result.content,
             failed: event.result.failed,
             ...(event.result.affects?.length && { affects: event.result.affects }),
+            ...(event.result.effects?.length && { effects: event.result.effects }),
           });
           break;
         case "approval-requested":

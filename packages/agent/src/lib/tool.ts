@@ -114,6 +114,13 @@ export interface ToolExecuteContext {
 }
 
 /**
+ * Something the caller's UI should do after a tool call: open a record,
+ * apply a filter. `type` and the other fields are a contract between the
+ * host's tools and its client; the engine only carries them. JSON values.
+ */
+export type ClientEffect = { readonly type: string } & Readonly<Record<string, unknown>>;
+
+/**
  * Thrown by a tool's `execute` when the change could not be applied
  * because what it targets is not in the state the call assumed (a version
  * moved, a status changed, someone else got there first). The engine turns
@@ -198,6 +205,19 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
   affects?:
     | ReadonlyArray<string>
     | ((call: { input: TInput; output: TOutput }) => ReadonlyArray<string>);
+  /**
+   * What the caller's UI should do after a successful call (open a record,
+   * apply a filter): a list, or a function of the call's input and output.
+   * Sent on `tool.end`; not shown to the model. For tools whose job is to
+   * move the screen, so the engine keeps the view steady around writes: a
+   * tool that declares this (and no `affects`) is not run in a step that
+   * also calls a tool declaring `affects`, nor later in that turn — the
+   * user should not be taken away from a change they are looking at. A
+   * tool that declares both runs, and its effects are not sent.
+   */
+  clientEffects?:
+    | ReadonlyArray<ClientEffect>
+    | ((call: { input: TInput; output: TOutput }) => ReadonlyArray<ClientEffect>);
   /**
    * Whether the engine may run this tool again for the same call after a
    * crash. A crash between starting a tool and recording its result leaves

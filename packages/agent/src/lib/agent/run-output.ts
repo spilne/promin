@@ -89,6 +89,7 @@ export function recordEvent(capture: RunCapture, e: SessionEvent): void {
           content: e.content,
           failed: e.failed,
           ...(e.affects?.length && { affects: e.affects }),
+          ...(e.effects?.length && { effects: e.effects }),
         },
       });
       capture.events.push({ type: "step-end", step });

@@ -1,6 +1,6 @@
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import { ToolConflictError } from "./tool.ts";
-import type { AgentTool, ToolExecuteContext, ToolScope } from "./tool.ts";
+import type { AgentTool, ClientEffect, ToolExecuteContext, ToolScope } from "./tool.ts";
 import type { ToolAuditLogger } from "./tool-audit/types.ts";
 import type { TurnFence } from "./lease/agent-turn-gate.ts";
 import type { ToolCall, ToolResultMessage, Message } from "./message.ts";
@@ -162,6 +162,34 @@ export interface ExecuteToolCallOptions {
   readonly onResult?: (call: ToolCall, output: unknown) => void;
   /** Called with what a successful call changed, when its tool declares `affects`. */
   readonly onAffects?: (affects: ReadonlyArray<string>) => void;
+  /** Called with a successful call's client effects, when its tool declares `clientEffects`. */
+  readonly onClientEffects?: (effects: ReadonlyArray<ClientEffect>) => void;
+}
+
+/** A successful call's client effects, per the tool's `clientEffects`; empty when it throws. */
+function clientEffectsOf(params: {
+  tool: AgentTool<any, any>;
+  input: unknown;
+  output: unknown;
+}): ReadonlyArray<ClientEffect> {
+  const { tool, input, output } = params;
+  if (tool.clientEffects === undefined) return [];
+  try {
+    const declared =
+      typeof tool.clientEffects === "function"
+        ? tool.clientEffects({ input, output })
+        : tool.clientEffects;
+    return declared.filter(
+      (effect) =>
+        typeof effect === "object" &&
+        effect !== null &&
+        typeof effect.type === "string" &&
+        effect.type !== "",
+    );
+  } catch (err) {
+    console.error(`[agent] clientEffects of tool "${tool.name}" threw:`, err);
+    return [];
+  }
 }
 
 /** What a successful call changed, per the tool's `affects`; empty when it throws. */
@@ -261,6 +289,8 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
     options.onResult?.(call, output);
     const affects = affectsOf({ tool, input: parsed, output });
     if (affects.length > 0) options.onAffects?.(affects);
+    const effects = clientEffectsOf({ tool, input: parsed, output });
+    if (effects.length > 0) options.onClientEffects?.(effects);
     const content = truncateToolContent(
       tool.toModelOutput
         ? tool.toModelOutput(output)

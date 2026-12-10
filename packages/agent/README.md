@@ -18,6 +18,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
   - [Output schema and conflicts](#output-schema-and-conflicts)
   - [Many tools: tool search](#many-tools-tool-search)
   - [Telling the UI what changed](#telling-the-ui-what-changed)
+  - [Moving the user's screen](#moving-the-users-screen)
   - [Revalidating a call](#revalidating-a-call)
   - [Multi-command tools](#multi-command-tools)
   - [Built-in tools](#built-in-tools)
@@ -407,6 +408,24 @@ const acknowledge = tool({
 ```
 
 `affects` is a list or a function of the call's `input` and `output`. A successful call's `tool.end` event carries it, and so do the `tool-result` event of `fullStream`, the Zorya SSE frame and `@promin/zorya-client`'s chat event, so a page showing those resources knows to refetch them (map the names to your query keys). It is not shown to the model, and a failed call sends none.
+
+### Moving the user's screen
+
+A tool can ask the caller's UI to do something after it runs: open a record, apply a filter. Declare `clientEffects`, a list or a function of the call's `input` and `output`; `type` and the other fields are your own contract with your client:
+
+```ts
+const openJob = tool({
+  name: "open_job",
+  description: "Open a job on the user's screen. Only when the user asked to see it.",
+  parameters: z.object({ id: z.string() }),
+  clientEffects: ({ input }) => [{ type: "navigate", to: `/jobs/${input.id}` }],
+  execute: async () => "opened",
+});
+```
+
+The effects travel the same way as `affects` (`tool.end`, the `tool-result` event of `fullStream`, the Zorya SSE frame, the zorya-client chat event) and are not shown to the model.
+
+The engine keeps the view steady around writes. A tool that declares `clientEffects` (and no `affects`) is not run in a step that also calls a tool declaring `affects`, nor later in that turn: the model gets an error result telling it to say where to look instead, so the user is not taken away from a change they are looking at. It runs before a write, and in the next turn. A tool that declares both runs, and its effects are not sent. Whether the user asked for the move is not something the engine can check: say so in the tool's description.
 
 ### Revalidating a call
 

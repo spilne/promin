@@ -777,6 +777,14 @@ export function chatEventsOf(message: SseMessage): ChatTurnEvent[] {
       const affects = Array.isArray(data.affects)
         ? data.affects.filter((name): name is string => typeof name === "string")
         : [];
+      const effects = Array.isArray(data.effects)
+        ? data.effects.filter(
+            (effect): effect is { readonly type: string } & Readonly<Record<string, unknown>> =>
+              typeof effect === "object" &&
+              effect !== null &&
+              typeof (effect as { type?: unknown }).type === "string",
+          )
+        : [];
       return [
         {
           ...base,
@@ -786,6 +794,7 @@ export function chatEventsOf(message: SseMessage): ChatTurnEvent[] {
           content,
           failed: data.failed === true,
           ...(affects.length > 0 && { affects }),
+          ...(effects.length > 0 && { effects }),
         },
       ];
     }

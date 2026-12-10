@@ -148,6 +148,14 @@ export type ChatTurnEvent =
        * refresh what the UI shows of them. Absent when it declares none.
        */
       readonly affects?: ReadonlyArray<string>;
+      /**
+       * What the UI should do now, as the tool declares it (`clientEffects`):
+       * open a record, apply a filter. `type` and the other fields are the
+       * host's own contract. Absent when the tool declares none.
+       */
+      readonly effects?: ReadonlyArray<
+        { readonly type: string } & Readonly<Record<string, unknown>>
+      >;
     })
   | (ChatEventBase & {
       /** A tool call waits for a decision (`decideApproval`). */
