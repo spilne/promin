@@ -223,6 +223,23 @@ describe("unwind policy — engine-integrity exits do not compensate", () => {
 });
 
 describe("unwind policy — genuine failures still compensate", () => {
+  it("an observer failure that overrides suspension unwinds completed work", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const rolled: string[] = [];
+    const err = await capture(
+      run({
+        storage,
+        workflowId: "observer-over-suspend",
+        body: chargeThen(rolled)(function* (ctx) {
+          ctx.waitForObserver(Promise.reject(new Error("observer storage failed")));
+          return yield* ctx.sleep(60_000);
+        }),
+      }),
+    );
+    expect((err as Error).message).toBe("observer storage failed");
+    expect(rolled).toEqual(["refund"]);
+  });
+
   it("a plain Error unwinds and journals the compensation", async () => {
     // Keeps the rows the engine discards after the unwind.
     const storage = new (class extends InMemoryWorkflowStorage {

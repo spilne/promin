@@ -9,6 +9,16 @@ export {
   STEP_LIMIT_ANSWER,
   StructuredOutputParseError,
 } from "./agent-action.ts";
+export {
+  AGENT_STREAM_BYTES_METADATA_KEY,
+  AGENT_STREAM_PROTOCOL_CAPABILITY,
+  AGENT_STREAM_PROTOCOL_METADATA_KEY,
+  AGENT_STREAM_PROTOCOL_VERSION,
+  AGENT_STREAM_STATE_METADATA_KEY,
+  reconstructDurableAgentText,
+  WORKER_AGENT_EVENTS_STREAM,
+  type DurableAgentEventBatch,
+} from "./durable-agent-events.ts";
 export type {
   AgentActionConfig,
   AgentGuardrailsConfig,

@@ -51,6 +51,7 @@ import {
   type WorkflowRunner,
 } from "@promin/workflow";
 import { PollLoop, describeError, isNetworkError } from "@promin/workflow/distributed";
+import { AGENT_STREAM_PROTOCOL_CAPABILITY } from "@promin/agent";
 import type { WorkflowStartClaim, ZoryaClient } from "./zorya-client.ts";
 import { WorkerControlSocket } from "./worker-control-socket.ts";
 
@@ -797,7 +798,9 @@ export class ZoryaWorker {
     if (this.stopping) return;
     await this.client.workerRegistry.register({
       workerId: this.workerId,
-      capabilities: this.config.capabilities ?? [],
+      capabilities: [
+        ...new Set([...(this.config.capabilities ?? []), AGENT_STREAM_PROTOCOL_CAPABILITY]),
+      ],
       concurrency: this.concurrency,
       metadata: this.buildMetadata(),
     });

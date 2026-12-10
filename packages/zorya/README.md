@@ -1703,6 +1703,21 @@ Zorya (no queue, no advertisement), use `ZoryaRunner` instead. See
 streams over the `/ws/worker` control socket (`WorkerControlSocket`,
 `runAgentTask`).
 
+`runAgentTask` also batches its structured session events into the shared
+workflow store. `GET /api/runs/:id/agent-stream` therefore replays and follows
+the stream through any Zorya replica, even when that replica does not own the
+worker socket. Event ids are `<workflowId>:<chunkIndex>:<eventIndex>`;
+`Last-Event-ID` resumes after that event, while
+`?from=<chunkIndex>:<eventIndex>` is inclusive. A disconnect only detaches the
+viewer. Each model-call attempt starts with `stream.reset`; consumers clear
+token text collected since the prior reset before applying later `token.delta`
+events, so a recovered pending call replaces its partial attempt. Events are
+fenced against stale workers, each event is capped at 64 KiB,
+and serialized event JSON at 4 MiB per run (excluding small batch/storage
+framing overhead); truncation is explicit in the stream. Run retention
+removes the log with the run. Older or custom workers that did not negotiate
+the durable protocol keep the process-local WebSocket relay.
+
 ## Source layout
 
 ```

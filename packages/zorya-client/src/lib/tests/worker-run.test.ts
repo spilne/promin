@@ -80,7 +80,7 @@ function setup(params: {
     controlSocket: false,
     pollWorkflowStarts: { intervalMs: 1_000, jitter: 0 },
   });
-  return { clock, worker, storage, claimLimits, starts };
+  return { clock, worker, storage, registry, claimLimits, starts };
 }
 
 describe("ZoryaWorker.run", () => {
@@ -207,7 +207,10 @@ describe("ZoryaWorker.run", () => {
     const echo = workflow<{ n: number }>({ name: "echo", version: "3" })
       .step("s", (ctx) => ctx.input.n * 2)
       .build();
-    const { worker, storage, starts } = setup({ concurrency: 1, workflows: [echo as never] });
+    const { worker, storage, starts } = setup({
+      concurrency: 1,
+      workflows: [echo as never],
+    });
     expect(
       await worker.run({
         workflow: "echo",

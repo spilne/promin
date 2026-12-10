@@ -404,6 +404,7 @@ export {
   runJournaledStep,
   completeSignal,
   completeDueSleeps,
+  currentJournaledContext,
   JournalNonDeterminismError,
   JournalStorageMissingError,
   type JournaledContext,

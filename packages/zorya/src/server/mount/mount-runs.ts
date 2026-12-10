@@ -551,7 +551,12 @@ export function mountRuns(params: MountRunsParams): void {
       action: "read",
       target: storedRun,
     }),
-    handler: streamAgentEvents(params.agentStreamHub),
+    handler: streamAgentEvents({
+      hub: params.agentStreamHub,
+      storage,
+      clock,
+      ...(sseIntervalMs !== undefined && { pollIntervalMs: sseIntervalMs }),
+    }),
   });
   declared({
     method: "POST",

@@ -66,12 +66,24 @@ function fakeWorker(): {
     runSources,
     // The real worker's `run` adds a slot, the hosting check and the start
     // route around this.
-    run: (params) => {
+    run: async (params) => {
       runSources.push(params.runSource);
+      await storage.createWorkflow({
+        workflowId: params.workflowId!,
+        workflowName: params.workflow.name,
+        workflowType: params.workflow._definition.type,
+        input: params.input,
+        runSource: params.runSource,
+        metadata: {
+          "promin.agentStreamProtocol": 1,
+          "promin.agentStreamBytes": 0,
+        },
+      });
       return runner.run({
         workflow: params.workflow,
         workflowId: params.workflowId!,
-        input: params.input,
+        input: undefined,
+        useStoredInput: true,
       });
     },
     streams,
@@ -144,6 +156,18 @@ describe("runAgentTask — wraps agentAction with worker.streams registration", 
     expect(types).toContain("tool.start");
     expect(types).toContain("tool.end");
     expect(types).toContain("turn.end");
+
+    const chunks = await worker.runner.storage.readStreamChunks({
+      workflowId: "agent-run-1",
+      streamId: "worker-agent-events",
+    });
+    const batches = chunks.map(
+      (chunk) => chunk.payload as { protocol: 1; events: unknown[]; bytes: number },
+    );
+    expect(batches.every((batch) => batch.protocol === 1 && batch.bytes > 0)).toBe(true);
+    expect(
+      batches.flatMap((batch) => batch.events).map((event) => (event as { type: string }).type),
+    ).toEqual(types);
 
     // Stream unregistered after completion — the worker's map no longer
     // points at this run.

@@ -30,6 +30,12 @@
 // ---------------------------------------------------------------------------
 
 import {
+  AGENT_STREAM_PROTOCOL_CAPABILITY,
+  AGENT_STREAM_BYTES_METADATA_KEY,
+  AGENT_STREAM_PROTOCOL_METADATA_KEY,
+  AGENT_STREAM_PROTOCOL_VERSION,
+} from "@promin/agent";
+import {
   SystemWallClock,
   isCancelledRun,
   isTerminalWorkflowStatus,
@@ -435,6 +441,8 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     ) {
       throw new RunStartRefusedError(workflowId);
     }
+    const durableAgentStream =
+      params.runSource === "agent" && (await this.workerSupportsAgentStream(workerId));
     const created = await createIdempotentRun({
       storage: this.storage,
       workflowId,
@@ -445,6 +453,12 @@ export class QueuedWorkflows extends ZoryaWorkflows {
           input: params.input,
           runSource: params.runSource ?? "api",
           runSourceId: workerId,
+          ...(durableAgentStream && {
+            metadata: {
+              [AGENT_STREAM_PROTOCOL_METADATA_KEY]: AGENT_STREAM_PROTOCOL_VERSION,
+              [AGENT_STREAM_BYTES_METADATA_KEY]: 0,
+            },
+          }),
           ...(params.namespace !== undefined && { namespace: params.namespace }),
           ...(securityContext !== undefined && { securityContext }),
           ...(version !== undefined && { version }),
@@ -826,6 +840,24 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     return this.executionSecurity
       ? this.executionSecurity.authorizeStoredRun(workflowId, "worker-claim")
       : true;
+  }
+
+  /** Keep durable agent runs on workers that can append their replay stream. */
+  async canWorkerClaim(workflowId: string, workerId: string | undefined): Promise<boolean> {
+    const run = await this.storage.loadWorkflow(workflowId);
+    if (run?.metadata?.[AGENT_STREAM_PROTOCOL_METADATA_KEY] !== AGENT_STREAM_PROTOCOL_VERSION) {
+      return true;
+    }
+    return workerId !== undefined && this.workerSupportsAgentStream(workerId);
+  }
+
+  private async workerSupportsAgentStream(workerId: string): Promise<boolean> {
+    const workers = await this.workerRegistry.list({ status: "active" });
+    return workers.some(
+      (worker) =>
+        worker.workerId === workerId &&
+        worker.capabilities.includes(AGENT_STREAM_PROTOCOL_CAPABILITY),
+    );
   }
 
   /** Recheck a worker's lock acquisition even if it bypassed the start queue. */

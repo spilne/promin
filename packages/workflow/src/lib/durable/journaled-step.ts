@@ -59,6 +59,7 @@ import { hasCapability } from "./storage/capabilities.ts";
 import { discardFailedAttempt, runsCompensations } from "./compensation-stack.ts";
 import { JournalStorageMissingError } from "./journal-errors.ts";
 import { activityScope, journaledBodyScope } from "./journaled-body-scope.ts";
+import { runInJournaledExecution } from "./journaled-execution-scope.ts";
 import type { ActivityYield, JournaledStepBody, RunChild } from "./journaled-context.ts";
 import { makeCtx } from "./journaled-ctx.ts";
 import type { UpdateEvent } from "./journaled-updates.ts";
@@ -75,6 +76,7 @@ export type {
 } from "./journaled-context.ts";
 export { JournalNonDeterminismError, JournalStorageMissingError } from "./journal-errors.ts";
 export { completeDueSleeps, completeSignal } from "./journal-wakeups.ts";
+export { currentJournaledContext } from "./journaled-execution-scope.ts";
 
 // ---------------------------------------------------------------------------
 // Runner — drive the generator, await each yielded promise, relay the value
@@ -192,7 +194,7 @@ export async function runJournaledStep<Input, Prev, Output>(params: {
       : workflowStorage
         ? (await workflowStorage.loadWorkflow(workflowId))?.metadata
         : undefined;
-  const { ctx, compensations, updates, settleMetadata, usage } = makeCtx({
+  const { ctx, compensations, updates, settleWrites, usage } = makeCtx({
     input,
     prev,
     workflowId,
@@ -263,19 +265,26 @@ export async function runJournaledStep<Input, Prev, Output>(params: {
     // started from a branch (ctx.child → runChild → runJournaledStep) must
     // allocate its slots from its own top-level counter, not the parent's
     // branch.
-    const output = await activityScope.exit(() => driveBody());
+    const output = await activityScope.exit(() => runInJournaledExecution(ctx, () => driveBody()));
     await updates.close();
     // Metadata writes settle before the step's outcome is checkpointed, so a
     // write that lost the fence stops the step instead of racing its result.
-    await settleMetadata();
+    await settleWrites();
     storeUsage();
     return output;
   } catch (bodyError) {
     storeUsage();
-    // The body's own error wins; a lost fence on a metadata write is
-    // already on its way to the reporter or irrelevant to a failing step.
-    await settleMetadata().catch(() => undefined);
-    if (runsCompensations(bodyError)) {
+    // Observer durability is part of the step contract. If it failed while
+    // the body was suspending or failing, that failure wins: resuming the
+    // body could otherwise publish a suffix after a missing stream prefix.
+    let writeError: unknown;
+    try {
+      await settleWrites();
+    } catch (error) {
+      writeError = error;
+    }
+    const finalError = writeError ?? bodyError;
+    if (runsCompensations(finalError)) {
       const rolledBack = await compensations.unwind();
       await discardFailedAttempt({
         storage,
@@ -285,7 +294,7 @@ export async function runJournaledStep<Input, Prev, Output>(params: {
         ...(guard !== undefined && { guard }),
       });
     }
-    throw bodyError;
+    throw finalError;
   }
 }
 

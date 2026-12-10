@@ -24,10 +24,14 @@ import { WorkerControlSocket, ZoryaClient, ZoryaWorker } from "@promin/zorya-cli
 import { ZoryaServer } from "../../server/server.ts";
 import { LocalWorkflows } from "../../index.ts";
 
-function listenServer(): { server: ZoryaServer; url: string; close: () => void } {
-  const storage = new InMemoryWorkflowStorage();
+function listenServer(storage = new InMemoryWorkflowStorage()): {
+  server: ZoryaServer;
+  url: string;
+  close: () => void;
+} {
   const server = new ZoryaServer({
     insecure: true,
+    sseIntervalMs: 10,
     workflows: new LocalWorkflows({
       storage,
       runner: createWorkflowRunner({ storage }),
@@ -384,6 +388,264 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
       // Release the reader so the ReadableStream isn't locked, then
       // cancel — same pattern as `EventSource.close()`.
       ac.abort();
+    } finally {
+      close();
+    }
+  });
+
+  it("replays and resumes worker events from shared storage without a local worker socket", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "remote-agent-run",
+      workflowName: "remote-agent",
+      input: {},
+      runSource: "agent",
+      runSourceId: "worker-a",
+      metadata: { "promin.agentStreamProtocol": 1, "promin.agentStreamBytes": 200 },
+    });
+    await storage.appendStreamChunk({
+      workflowId: "remote-agent-run",
+      streamId: "worker-agent-events",
+      appendedBy: "external",
+      payload: {
+        protocol: 1,
+        events: [
+          { type: "token.delta", delta: "hello" },
+          { type: "turn.end", answer: "hello" },
+        ],
+        bytes: 200,
+      },
+    });
+    await storage.completeWorkflow({ workflowId: "remote-agent-run", result: { ok: true } });
+    const { url, close } = listenServer(storage);
+    try {
+      const initial = await fetch(`${url}/api/runs/remote-agent-run/agent-stream`);
+      const events = readSSE(initial.body!);
+      expect((await events.next()).value?.event).toBe("ready");
+      const first = (await events.next()).value!;
+      const second = (await events.next()).value!;
+      expect(first).toMatchObject({ event: "agent-event" });
+      expect(JSON.parse(first.data)).toMatchObject({ type: "token.delta", delta: "hello" });
+      expect(JSON.parse(second.data)).toMatchObject({ type: "turn.end", answer: "hello" });
+      expect((await events.next()).done).toBe(true);
+
+      const resumed = await fetch(`${url}/api/runs/remote-agent-run/agent-stream`, {
+        headers: { "last-event-id": "remote-agent-run:0:0" },
+      });
+      const replay = readSSE(resumed.body!);
+      expect((await replay.next()).value?.event).toBe("ready");
+      const only = (await replay.next()).value!;
+      expect(JSON.parse(only.data)).toMatchObject({ type: "turn.end" });
+      expect((await replay.next()).done).toBe(true);
+
+      const from = await fetch(`${url}/api/runs/remote-agent-run/agent-stream?from=0:1`);
+      const inclusive = readSSE(from.body!);
+      expect((await inclusive.next()).value?.event).toBe("ready");
+      expect(JSON.parse((await inclusive.next()).value!.data)).toMatchObject({ type: "turn.end" });
+      expect((await inclusive.next()).done).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  it("follows durable worker events written after a viewer connects", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "live-remote-agent-run",
+      workflowName: "remote-agent",
+      input: {},
+      runSource: "agent",
+      runSourceId: "worker-a",
+      metadata: { "promin.agentStreamProtocol": 1, "promin.agentStreamBytes": 0 },
+    });
+    const { url, close } = listenServer(storage);
+    try {
+      const response = await fetch(`${url}/api/runs/live-remote-agent-run/agent-stream`);
+      const events = readSSE(response.body!);
+      expect((await events.next()).value?.event).toBe("ready");
+      await storage.appendStreamChunk({
+        workflowId: "live-remote-agent-run",
+        streamId: "worker-agent-events",
+        appendedBy: "external",
+        payload: {
+          protocol: 1,
+          events: [{ type: "token.delta", delta: "live" }],
+          bytes: 48,
+        },
+      });
+      const live = (await events.next()).value!;
+      expect(JSON.parse(live.data)).toMatchObject({ type: "token.delta", delta: "live" });
+      await storage.completeWorkflow({
+        workflowId: "live-remote-agent-run",
+        result: { ok: true },
+      });
+      expect((await events.next()).done).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  it("keeps a stored legacy agent run on the worker relay", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "legacy-agent-run",
+      workflowName: "legacy-agent",
+      input: {},
+      runSource: "agent",
+      runSourceId: "old-worker",
+    });
+    const { url, close } = listenServer(storage);
+    try {
+      const abort = new AbortController();
+      const response = await fetch(`${url}/api/runs/legacy-agent-run/agent-stream`, {
+        signal: abort.signal,
+      });
+      const events = readSSE(response.body!);
+      const ready = (await events.next()).value!;
+      expect(JSON.parse(ready.data)).toEqual({ workflowId: "legacy-agent-run" });
+      abort.abort();
+    } finally {
+      close();
+    }
+  });
+
+  for (const failureState of ["failed", undefined] as const) {
+    it(`reports replay_unavailable for a terminal durable run with no events${
+      failureState ? " and a persisted failure" : ""
+    }`, async () => {
+      const storage = new InMemoryWorkflowStorage();
+      await storage.createWorkflow({
+        workflowId: `empty-durable-${failureState ?? "missing-state"}`,
+        workflowName: "remote-agent",
+        input: {},
+        runSource: "agent",
+        metadata: {
+          "promin.agentStreamProtocol": 1,
+          "promin.agentStreamBytes": 0,
+          ...(failureState && { "promin.agentStreamState": failureState }),
+        },
+      });
+      await storage.completeWorkflow({
+        workflowId: `empty-durable-${failureState ?? "missing-state"}`,
+        result: { ok: true },
+      });
+      const { url, close } = listenServer(storage);
+      try {
+        const response = await fetch(
+          `${url}/api/runs/empty-durable-${failureState ?? "missing-state"}/agent-stream`,
+        );
+        const events = readSSE(response.body!);
+        expect((await events.next()).value?.event).toBe("ready");
+        const error = (await events.next()).value!;
+        expect(error.event).toBe("error");
+        expect(JSON.parse(error.data)).toEqual({ error: "replay_unavailable" });
+        expect((await events.next()).done).toBe(true);
+      } finally {
+        close();
+      }
+    });
+  }
+
+  it("fails closed when durable storage returns a non-contiguous chunk", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "gapped-agent-run",
+      workflowName: "remote-agent",
+      input: {},
+      metadata: { "promin.agentStreamProtocol": 1, "promin.agentStreamBytes": 10 },
+    });
+    await storage.appendStreamChunk({
+      workflowId: "gapped-agent-run",
+      streamId: "worker-agent-events",
+      appendedBy: "external",
+      payload: { protocol: 1, events: [{ type: "turn.start" }], bytes: 10 },
+    });
+    const read = storage.readStreamChunks.bind(storage);
+    storage.readStreamChunks = async (params) => {
+      const chunks = await read(params);
+      if (params.streamId !== "worker-agent-events") return chunks;
+      return chunks.map((chunk) => ({ ...chunk, chunkIndex: chunk.chunkIndex + 1 }));
+    };
+    const { url, close } = listenServer(storage);
+    try {
+      const response = await fetch(`${url}/api/runs/gapped-agent-run/agent-stream`);
+      const events = readSSE(response.body!);
+      expect((await events.next()).value?.event).toBe("ready");
+      const error = (await events.next()).value!;
+      expect(error.event).toBe("error");
+      expect(JSON.parse(error.data)).toEqual({ error: "replay_unavailable" });
+      expect((await events.next()).done).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  it("fails closed when a terminal replay cursor is beyond the stored log", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "future-cursor-agent-run",
+      workflowName: "remote-agent",
+      input: {},
+      metadata: { "promin.agentStreamProtocol": 1, "promin.agentStreamBytes": 10 },
+    });
+    await storage.appendStreamChunk({
+      workflowId: "future-cursor-agent-run",
+      streamId: "worker-agent-events",
+      appendedBy: "external",
+      payload: { protocol: 1, events: [{ type: "turn.start" }], bytes: 10 },
+    });
+    await storage.completeWorkflow({ workflowId: "future-cursor-agent-run", result: {} });
+    const { url, close } = listenServer(storage);
+    try {
+      const response = await fetch(
+        `${url}/api/runs/future-cursor-agent-run/agent-stream?from=100:0`,
+      );
+      const events = readSSE(response.body!);
+      expect((await events.next()).value?.event).toBe("ready");
+      const error = (await events.next()).value!;
+      expect(error.event).toBe("error");
+      expect(JSON.parse(error.data)).toEqual({ error: "replay_unavailable" });
+      expect((await events.next()).done).toBe(true);
+    } finally {
+      close();
+    }
+  });
+
+  it("fails closed when a failed run's durable stream ends without turn.failed", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "partial-failed-agent-run",
+      workflowName: "remote-agent",
+      input: {},
+      metadata: { "promin.agentStreamProtocol": 1, "promin.agentStreamBytes": 0 },
+    });
+    await storage.appendStreamChunk({
+      workflowId: "partial-failed-agent-run",
+      streamId: "worker-agent-events",
+      appendedBy: "external",
+      payload: {
+        protocol: 1,
+        events: [
+          { type: "stream.reset", segment: "think-0", attempt: "lost" },
+          { type: "token.delta", delta: "partial" },
+        ],
+        bytes: 100,
+      },
+    });
+    await storage.failWorkflow({
+      workflowId: "partial-failed-agent-run",
+      error: "stream storage unavailable",
+    });
+    const { url, close } = listenServer(storage);
+    try {
+      const response = await fetch(`${url}/api/runs/partial-failed-agent-run/agent-stream`);
+      const events = readSSE(response.body!);
+      expect((await events.next()).value?.event).toBe("ready");
+      expect((await events.next()).value?.event).toBe("agent-event");
+      expect((await events.next()).value?.event).toBe("agent-event");
+      const error = (await events.next()).value!;
+      expect(error.event).toBe("error");
+      expect(JSON.parse(error.data)).toEqual({ error: "replay_unavailable" });
     } finally {
       close();
     }

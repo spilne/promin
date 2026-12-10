@@ -111,7 +111,8 @@ import {
   type TurnBudget,
 } from "./budget/budget.ts";
 import type { ProcessorsConfig } from "./processors.ts";
-import type { SessionEventBus } from "./session-logger.ts";
+import { finalizeSessionEvent, type SessionEventBus } from "./session-logger.ts";
+import { flushDurableAgentEvents, persistDurableAgentEvent } from "./durable-agent-events.ts";
 import { StallDetector, type StallDetectorOptions } from "./stall-detector.ts";
 import type { ToolAuditLogger } from "./tool-audit/types.ts";
 import { zodToToolJsonSchema } from "./tool-json-schema.ts";
@@ -670,7 +671,9 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   const redactPriorThinking = config.redactPriorThinking ?? true;
   type EventBody = Parameters<SessionEventBus["emit"]>[0];
   const emit = (event: EventBody): void => {
-    bus?.emit({ ...event, ts: clock.currentTimeMs() } as EventBody);
+    const stamped = { ...event, ts: clock.currentTimeMs() } as EventBody;
+    const persisted = bus?.emit(stamped) ?? finalizeSessionEvent(stamped);
+    persistDurableAgentEvent(persisted);
   };
   const lifecycle = (event: Omit<AgentTurnLifecycleEvent, "at">): void => {
     if (!config.onLifecycle) return;
@@ -772,6 +775,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           { idempotent: true },
         );
         throw err;
+      } finally {
+        flushDurableAgentEvents();
       }
 
       function* turnBody(): Generator<ActivityYield, AgentResult, any> {
@@ -1987,8 +1992,14 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           errorClass: info.errorClass,
           error: info.error instanceof Error ? info.error.message : String(info.error),
         }),
-      run: () =>
-        runLlmCall({
+      run: () => {
+        emit({
+          type: "stream.reset",
+          turn: 0,
+          segment: `think-${step}`,
+          attempt: crypto.randomUUID(),
+        });
+        return runLlmCall({
           llm: config.llm,
           messages: llmMessages,
           tools: tools.length > 0 ? tools : undefined,
@@ -2014,7 +2025,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             emit({ type: "token.delta", turn: 0, delta });
           },
           ...(config.onThinking && { onThinking: config.onThinking }),
-        }),
+        });
+      },
     });
     emit({
       type: "llm.call",

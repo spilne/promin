@@ -40,6 +40,10 @@ export function claimWorkflowStarts(
   queue: WorkflowStartQueue,
   onClaimed?: (starts: ReadonlyArray<{ readonly workflowId: string }>) => void,
   authorize?: (start: WorkflowStartRecord) => boolean | Promise<boolean>,
+  canClaim?: (
+    start: WorkflowStartRecord,
+    workerId: string | undefined,
+  ) => boolean | Promise<boolean>,
 ) {
   return async (req: Request): Promise<Response> => {
     const { workflowSpecs, workerId, limit, claimId } = await parseBody({
@@ -72,7 +76,21 @@ export function claimWorkflowStarts(
         }
       }
       if (allowed) {
-        starts.push(start);
+        let compatible = true;
+        if (canClaim) {
+          try {
+            compatible = await canClaim(start, workerId);
+          } catch {
+            compatible = false;
+          }
+        }
+        if (compatible) {
+          starts.push(start);
+          continue;
+        }
+        if (start.claimToken !== undefined) {
+          await queue.release({ id: start.id, claimToken: start.claimToken }).catch(() => false);
+        }
         continue;
       }
       // The run guard terminalized the denied run. Consume this fenced

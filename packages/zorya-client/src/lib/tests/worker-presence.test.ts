@@ -6,6 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
+import { AGENT_STREAM_PROTOCOL_CAPABILITY } from "@promin/agent";
 import { FakeWallClock, InMemoryWorkflowStorage, workflow } from "@promin/workflow";
 import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
 import { ZoryaWorker } from "../worker.ts";
@@ -63,6 +64,7 @@ function setup() {
   };
   return {
     worker,
+    registry,
     sent,
     tick,
     answer: (next: { registered: boolean; advertised: boolean }) => {
@@ -73,10 +75,13 @@ function setup() {
 
 describe("ZoryaWorker presence", () => {
   it("registers and advertises once, then only touches", async () => {
-    const { worker, sent, tick } = setup();
+    const { worker, registry, sent, tick } = setup();
     worker.start();
     await worker.ready();
     expect(sent).toEqual(["register", "advertise"]);
+    expect((await registry.list({ status: "active" }))[0]?.capabilities).toContain(
+      AGENT_STREAM_PROTOCOL_CAPABILITY,
+    );
     await tick(3);
     expect(sent).toEqual(["register", "advertise", "touch", "touch", "touch"]);
     await worker.stop({ timeoutMs: 0 });

@@ -16,5 +16,10 @@ export {
   type ServerToWorker,
   type WorkerToServer,
 } from "./lib/index.ts";
-export { runAgentTask, type RunAgentTaskParams } from "./lib/index.ts";
+export {
+  runAgentTask,
+  WORKER_AGENT_EVENTS_STREAM,
+  type RunAgentTaskParams,
+  type WorkerAgentEventBatch,
+} from "./lib/index.ts";
 export * from "./lib/chat/index.ts";

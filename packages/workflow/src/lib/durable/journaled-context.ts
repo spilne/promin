@@ -16,7 +16,7 @@ import type { StepUsageMeter, UsageReport, UsageTotals } from "./budget.ts";
 import type { CompensationStack } from "./compensation-stack.ts";
 import type { Workflow } from "./durable-pipeline.ts";
 import type { JournalCursor } from "./journal-cursor.ts";
-import type { FenceGuard, WorkflowStorage } from "./workflow-storage.ts";
+import type { FenceGuard, StreamChunk, WorkflowStorage } from "./workflow-storage.ts";
 import type { ApprovalDecision, SignalType } from "../signals/define-signal.ts";
 
 /**
@@ -618,6 +618,42 @@ export interface JournaledContext<Input, Prev> {
     merge(patch: Record<string, unknown>): void;
     get(): Record<string, unknown>;
   };
+
+  /**
+   * Append an observer payload to a durable workflow stream under the
+   * current run lock's fence. Calls are ordered per stream and settle before
+   * this journaled body checkpoints its outcome, so a stale worker cannot
+   * publish after another worker takes the run over.
+   *
+   * This is intentionally not journaled: streams are observer surfaces, not
+   * workflow decisions. Supply a stable `chunkId` when retrying the same
+   * payload after an uncertain transport failure. `attempts` retries the
+   * same idempotent append as one ordered operation. With `requirePrefix`,
+   * a permanent failure also rejects later queued chunks instead of letting
+   * a suffix overtake or survive its missing prefix.
+   */
+  appendStreamChunk(params: {
+    readonly streamId: string;
+    readonly payload: unknown;
+    readonly chunkId?: string;
+    readonly attempts?: number;
+    readonly requirePrefix?: boolean;
+    readonly failBodyOnError?: boolean;
+  }): Promise<{ readonly chunkIndex: number }>;
+
+  /** Read one page of this run's durable observer stream. */
+  readStreamChunks(params: {
+    readonly streamId: string;
+    readonly since?: number;
+    readonly limit?: number;
+  }): Promise<ReadonlyArray<StreamChunk>>;
+
+  /**
+   * Keep this journaled body open until observer bookkeeping settles. A
+   * rejection fails the body at its next checkpoint, so durable observer
+   * state cannot silently diverge from the run it describes.
+   */
+  waitForObserver(promise: Promise<unknown>): void;
 
   /**
    * Bind a record of activity functions into a typed proxy where each

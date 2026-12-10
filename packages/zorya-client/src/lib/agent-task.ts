@@ -3,9 +3,9 @@
 // wired automatically.
 //
 // The "AgentWorker" pattern: a worker hosts an agent task, the agent's
-// SessionEventBus is registered on `worker.streams[workflowId]` for the
-// duration, and dashboard SSE clients receive token deltas + tool events
-// via the worker WebSocket relay (AgentStreamHub on the server).
+// SessionEventBus is registered on `worker.streams[workflowId]` for legacy
+// servers and local observers. New servers negotiate protocol v1 and the
+// agent engine persists fenced event batches that any replica can replay.
 //
 // Implemented as a free function rather than a new class because:
 //   - The wiring is three lines (bus + register + run + cleanup).
@@ -53,10 +53,11 @@ export interface RunAgentTaskParams {
 /**
  * Run an agent task on a worker with end-to-end streaming wired.
  *
- * Pairs the agent's SessionEventBus with `worker.streams[workflowId]` so
- * the worker control socket can forward events to dashboard SSE clients
- * (via the AgentStreamHub on the server). On completion (success or
- * failure) the registration is removed so streaming naturally ends.
+ * Pairs the agent's SessionEventBus with `worker.streams[workflowId]` for
+ * local/legacy observers and negotiates a fenced durable event stream for
+ * current servers. On completion (success or failure) the local registration
+ * is removed; durable viewers close when the stored run reaches a terminal
+ * state.
  *
  * Storage I/O routes through the worker's runner (which is bound to the
  * ZoryaClient's `RemoteWorkflowStorage`), so journaled activities + run
@@ -98,5 +99,8 @@ export async function runAgentTask<TOutput = unknown>(
     return result;
   } finally {
     unregister();
+    // The durable path is written from inside agentAction under the run
+    // lock's fence. This local registration remains for older servers and
+    // same-process observers.
   }
 }

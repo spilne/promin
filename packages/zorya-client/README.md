@@ -8,6 +8,31 @@ registration. `ZoryaWorker` drives queued workflow starts, and `ZoryaRunner`
 adapts remote workflow execution. The package also exports the worker control
 socket and the `runAgentTask` helper for running an agent task through Zorya.
 
+## Worker agent streams
+
+`runAgentTask` publishes the agent's structured session events to the worker
+control socket and durably batches them in the run's workflow storage. Read
+them from `GET /api/runs/:id/agent-stream`. Every event has
+`id: <workflowId>:<chunkIndex>:<eventIndex>`. `Last-Event-ID` resumes after
+that event; `?from=<chunkIndex>:<eventIndex>` starts at the named event.
+Because the log is shared, the request can
+land on a different Zorya replica than the worker socket. Disconnecting only
+detaches the viewer and never cancels the run.
+
+Each model-call attempt begins with `stream.reset`. Clear token text collected
+since the previous reset before applying later `token.delta` events; this keeps
+a recovered call coherent when a worker died after publishing only a partial
+answer. `reconstructDurableAgentText(events)` applies that rule for custom
+consumers.
+
+Persistence flushes every 100 ms or 4 KiB under the run lock's fence. An event
+larger than 64 KiB becomes a content-free `stream.event_truncated` record. The
+events' serialized JSON is capped at 4 MiB per run (excluding small batch and
+storage framing overhead), and slow storage is bounded with a coalesced
+`stream.truncated` backpressure record. The log is removed with the workflow by
+the ordinary run-retention policy. `WORKER_AGENT_EVENTS_STREAM` and
+`WorkerAgentEventBatch` expose the wire/storage contract for custom consumers.
+
 See the [Zorya guide](https://spilne.github.io/promin/docs/agent/zorya/)
 for server setup, authentication and API behavior.
 

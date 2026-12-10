@@ -95,7 +95,7 @@ export function makeCtx<Input, Prev>(params: {
    * Wait for the `ctx.metadata` writes in flight; rejects with the
    * `FenceTokenMismatchError` of a write the lock holder lost the fence for.
    */
-  settleMetadata: () => Promise<void>;
+  settleWrites: () => Promise<void>;
   /** What this body run reported. */
   usage: StepUsageMeter;
 } {
@@ -139,7 +139,7 @@ export function makeCtx<Input, Prev>(params: {
   // update the snapshot synchronously and dispatch an async storage merge,
   // so the call itself never throws. A failed write is never silent:
   //   - a `FenceTokenMismatchError` (the run's lock was lost) fails the step
-  //     when the step settles its writes (`settleMetadata`), like a journal
+  //     when the step settles its writes (`settleWrites`), like a journal
   //     write under a lost lock: the stale holder must stop, and the new
   //     holder re-drives the step;
   //   - any other error is reported through `onMetadataWriteError` (the
@@ -150,7 +150,9 @@ export function makeCtx<Input, Prev>(params: {
   //     execution still see it even though storage does not.
   const metadataState: Record<string, unknown> = { ...initialMetadata };
   const pendingWrites = new Set<Promise<void>>();
+  const streamTails = new Map<string, Promise<unknown>>();
   let lostFence: unknown;
+  let observerError: unknown;
   const reportWriteError =
     params.onMetadataWriteError ??
     (({ error }: { error: unknown; keys: readonly string[] }) =>
@@ -187,9 +189,10 @@ export function makeCtx<Input, Prev>(params: {
       .finally(() => pendingWrites.delete(write));
     pendingWrites.add(write);
   };
-  const settleMetadata = async (): Promise<void> => {
-    while (pendingWrites.size > 0) await Promise.all([...pendingWrites]);
+  const settleWrites = async (): Promise<void> => {
+    while (pendingWrites.size > 0) await Promise.all(pendingWrites);
     if (lostFence !== undefined) throw lostFence;
+    if (observerError !== undefined) throw observerError;
   };
   const metadata = {
     set(key: string, value: unknown): void {
@@ -207,6 +210,75 @@ export function makeCtx<Input, Prev>(params: {
     get(): Record<string, unknown> {
       return { ...metadataState };
     },
+  };
+
+  const appendStreamChunk: JournaledContext<Input, Prev>["appendStreamChunk"] = (params) => {
+    if (!workflowStorage) {
+      return Promise.reject(
+        new Error("ctx.appendStreamChunk requires a WorkflowStorage-backed runner"),
+      );
+    }
+    const previous = streamTails.get(params.streamId) ?? Promise.resolve();
+    const write = previous.then(async () => {
+      const attempts = Math.max(1, Math.floor(params.attempts ?? 1));
+      let lastError: unknown;
+      for (let attempt = 0; attempt < attempts; attempt += 1) {
+        try {
+          return await workflowStorage.appendStreamChunk({
+            workflowId,
+            streamId: params.streamId,
+            payload: params.payload,
+            appendedBy: "workflow",
+            ...(params.chunkId !== undefined && { chunkId: params.chunkId }),
+            ...(guard !== undefined && { guard }),
+          });
+        } catch (error) {
+          lastError = error;
+        }
+      }
+      throw lastError;
+    });
+    const observed = write.then(
+      () => undefined,
+      (error: unknown) => {
+        if (params.failBodyOnError) observerError ??= error;
+      },
+    );
+    const tail = params.requirePrefix ? write : observed;
+    streamTails.set(params.streamId, tail);
+    pendingWrites.add(observed);
+    void observed.finally(() => {
+      pendingWrites.delete(observed);
+      if (streamTails.get(params.streamId) === tail) streamTails.delete(params.streamId);
+    });
+    return write;
+  };
+
+  const readStreamChunks: JournaledContext<Input, Prev>["readStreamChunks"] = (params) => {
+    if (!workflowStorage) {
+      return Promise.reject(
+        new Error("ctx.readStreamChunks requires a WorkflowStorage-backed runner"),
+      );
+    }
+    return workflowStorage.readStreamChunks({
+      workflowId,
+      streamId: params.streamId,
+      ...(params.since !== undefined && { since: params.since }),
+      ...(params.limit !== undefined && { limit: params.limit }),
+    });
+  };
+
+  const waitForObserver: JournaledContext<Input, Prev>["waitForObserver"] = (promise) => {
+    let tracked!: Promise<void>;
+    tracked = Promise.resolve(promise)
+      .then(
+        () => undefined,
+        (error: unknown) => {
+          observerError ??= error;
+        },
+      )
+      .finally(() => pendingWrites.delete(tracked));
+    pendingWrites.add(tracked);
   };
 
   const ctx: JournaledContext<Input, Prev> = {
@@ -239,6 +311,9 @@ export function makeCtx<Input, Prev>(params: {
     dowhile,
     dountil,
     metadata,
+    appendStreamChunk,
+    readStreamChunks,
+    waitForObserver,
     reportUsage: makeReportUsage({ env, activity }),
     proxy: makeProxy(activity),
     setQueryHandler: <R>(name: string, handler: (args?: unknown) => R | Promise<R>): void => {
@@ -268,5 +343,5 @@ export function makeCtx<Input, Prev>(params: {
       });
     },
   };
-  return { ctx, compensations, updates, settleMetadata, usage };
+  return { ctx, compensations, updates, settleWrites, usage };
 }
