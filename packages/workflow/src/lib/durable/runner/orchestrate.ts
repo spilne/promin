@@ -285,12 +285,15 @@ export async function runWorkflowOrchestration(
           workflowId,
           namespace: runParams.namespace ?? lock.state?.namespace,
         });
-        const queries = openQueryScope(workflowId);
-        // Durable timers (sleeps, signal deadlines, run deadlines) are set and
-        // judged on the storage's clock, which every process agrees on.
-        const runClock = await storageAlignedClock({ storage: ctx.storage, clock });
-        const runCtx = runClock === clock ? ctx : { ...ctx, clock: runClock };
+        let queries: QueryScope | undefined;
         try {
+          // Durable timers (sleeps, signal deadlines, run deadlines) are set and
+          // judged on the storage's clock, which every process agrees on.
+          const runClock = await storageAlignedClock({ storage: ctx.storage, clock });
+          const runCtx = runClock === clock ? ctx : { ...ctx, clock: runClock };
+          // Stamped on the storage's clock, so query routing can order
+          // executions on different processes.
+          queries = openQueryScope({ workflowId, openedAtMs: runClock.currentTimeMs() });
           const result = await runChain({
             ctx: runCtx,
             params: runParams,
@@ -306,7 +309,7 @@ export async function runWorkflowOrchestration(
           stopTracingLock();
           // A suspended run keeps its handlers for a while: a resume here
           // re-registers them on replay, so they stay up across the wait.
-          queries.close({ suspended: errorTag(err) === "WorkflowSuspendedError" });
+          queries?.close({ suspended: errorTag(err) === "WorkflowSuspendedError" });
           throw err;
         }
       },

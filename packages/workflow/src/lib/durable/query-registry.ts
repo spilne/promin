@@ -20,6 +20,13 @@
 //   - only the scope that owns an entry can drop it, so an invocation that
 //     never got the lock (a duplicate run) cannot clear a live run's
 //     handlers.
+//
+// A suspended run's handlers can outlive its stay here: it may resume, and
+// even end, on another process meanwhile. `describeQueryHost` tells a
+// caller routing queries across processes whether this process holds the
+// run now (`live`) and when its execution took the lock (`openedAtMs`, on
+// the storage's clock), so it can prefer the live host and, among
+// suspended ones, the latest.
 // ---------------------------------------------------------------------------
 
 import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
@@ -34,6 +41,8 @@ const SWEEP_INTERVAL_MS = 1_000;
 
 interface Entry {
   readonly handlers: Map<string, QueryHandler>;
+  /** When the execution that registered the handlers took the run's lock (storage clock, ms). */
+  openedAtMs?: number;
   /** The scope hosting the run, while it runs here. */
   owner?: object;
   /** When a suspended run's handlers are dropped (ms, registry clock). */
@@ -91,16 +100,23 @@ function sweep(): void {
 }
 
 /**
- * Internal: called by the runner once it holds `workflowId`'s lock. The
- * new scope owns the workflow's entry; handlers a suspended execution left
- * stay until the replay registers them again.
+ * Internal: called by the runner once it holds `workflowId`'s lock, with
+ * the time it took it on the storage's clock (`openedAtMs`). The new scope
+ * owns the workflow's entry; handlers a suspended execution left stay
+ * until the replay registers them again.
  */
-export function openQueryScope(workflowId: string): QueryScope {
+export function openQueryScope(params: {
+  readonly workflowId: string;
+  readonly openedAtMs?: number;
+}): QueryScope {
+  const { workflowId } = params;
   sweep();
   const owner = {};
   const entry = liveEntry(workflowId) ?? { handlers: new Map<string, QueryHandler>() };
   entry.owner = owner;
   delete entry.evictAtMs;
+  if (params.openedAtMs === undefined) delete entry.openedAtMs;
+  else entry.openedAtMs = params.openedAtMs;
   registry.set(workflowId, entry);
 
   const owned = (): Entry | undefined => {
@@ -165,6 +181,31 @@ export async function invokeQueryHandler(params: {
 /** Whether any query handlers are registered for a workflow on this process. */
 export function hasQueryHandlers(workflowId: string): boolean {
   return (liveEntry(workflowId)?.handlers.size ?? 0) > 0;
+}
+
+/** How this process hosts a workflow's query handlers (see `describeQueryHost`). */
+export interface QueryHost {
+  /**
+   * The run executes here now. False once it suspended: the handlers kept
+   * for a resume here may be stale if it resumed elsewhere.
+   */
+  readonly live: boolean;
+  /** When the execution that registered the handlers took the run's lock (storage clock, ms). */
+  readonly openedAtMs?: number;
+}
+
+/**
+ * Whether this process has query handlers for a workflow and how it holds
+ * the run: `undefined` without handlers. Handlers registered outside a
+ * runner scope count as live.
+ */
+export function describeQueryHost(workflowId: string): QueryHost | undefined {
+  const entry = liveEntry(workflowId);
+  if (!entry || entry.handlers.size === 0) return undefined;
+  return {
+    live: entry.evictAtMs === undefined,
+    ...(entry.openedAtMs !== undefined && { openedAtMs: entry.openedAtMs }),
+  };
 }
 
 /** List registered handler names — used by the worker control surface. */

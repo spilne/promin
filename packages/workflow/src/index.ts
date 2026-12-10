@@ -417,6 +417,8 @@ export {
   invokeQueryHandler,
   hasQueryHandlers,
   listQueryHandlers,
+  describeQueryHost,
+  type QueryHost,
   configureQueryRegistry,
   DEFAULT_SUSPENDED_QUERY_TTL_MS,
 } from "./lib/durable/query-registry.ts";

@@ -10,6 +10,7 @@ import { workflow } from "../../durable-pipeline.ts";
 import { InMemoryWorkflowStorage } from "../../in-memory-storage.ts";
 import {
   configureQueryRegistry,
+  describeQueryHost,
   hasQueryHandlers,
   invokeQueryHandler,
   openQueryScope,
@@ -313,8 +314,8 @@ describe("query handler registry", () => {
   afterEach(() => configureQueryRegistry({ clock: SystemWallClock }));
 
   it("only the scope that owns a workflow's handlers can drop them", async () => {
-    const stale = openQueryScope("q-own");
-    const live = openQueryScope("q-own");
+    const stale = openQueryScope({ workflowId: "q-own" });
+    const live = openQueryScope({ workflowId: "q-own" });
     registerQueryHandler("q-own", "status", () => "busy");
 
     stale.close();
@@ -327,7 +328,7 @@ describe("query handler registry", () => {
   it("a suspended run's handlers are dropped after the TTL", async () => {
     const clock = FakeWallClock.create(0);
     configureQueryRegistry({ clock, suspendedTtlMs: 1_000 });
-    const scope = openQueryScope("q-ttl");
+    const scope = openQueryScope({ workflowId: "q-ttl" });
     registerQueryHandler("q-ttl", "status", () => "waiting");
     scope.close({ suspended: true });
 
@@ -341,17 +342,53 @@ describe("query handler registry", () => {
   it("a resume here takes the suspended handlers back and keeps them past the TTL", async () => {
     const clock = FakeWallClock.create(0);
     configureQueryRegistry({ clock, suspendedTtlMs: 1_000 });
-    openQueryScope("q-resume");
+    openQueryScope({ workflowId: "q-resume" });
     registerQueryHandler("q-resume", "status", () => "v1");
     // Suspend, then resume on this process before the TTL.
-    const first = openQueryScope("q-resume");
+    const first = openQueryScope({ workflowId: "q-resume" });
     first.close({ suspended: true });
-    const resumed = openQueryScope("q-resume");
+    const resumed = openQueryScope({ workflowId: "q-resume" });
     clock.advance(5_000);
     expect(await invokeQueryHandler({ workflowId: "q-resume", name: "status" })).toBe("v1");
     resumed.reset();
     expect(hasQueryHandlers("q-resume")).toBe(false);
     resumed.close();
     configureQueryRegistry({ suspendedTtlMs: 60 * 60 * 1000 });
+  });
+
+  it("describes a workflow's host: live while a scope holds it, then suspended", () => {
+    expect(describeQueryHost("q-host")).toBeUndefined();
+    const first = openQueryScope({ workflowId: "q-host", openedAtMs: 1_000 });
+    registerQueryHandler("q-host", "status", () => "v1");
+    expect(describeQueryHost("q-host")).toEqual({ live: true, openedAtMs: 1_000 });
+
+    first.close({ suspended: true });
+    expect(describeQueryHost("q-host")).toEqual({ live: false, openedAtMs: 1_000 });
+
+    const resumed = openQueryScope({ workflowId: "q-host", openedAtMs: 5_000 });
+    expect(describeQueryHost("q-host")).toEqual({ live: true, openedAtMs: 5_000 });
+    resumed.close();
+    expect(describeQueryHost("q-host")).toBeUndefined();
+  });
+
+  it("the runner stamps a run's handlers with when it took the lock, on the storage's clock", async () => {
+    // The storage's clock runs well ahead of this process's.
+    const storage = new InMemoryWorkflowStorage({ clock: FakeWallClock.create(100_000) });
+    const clock = FakeWallClock.create(5_000);
+    let host: ReturnType<typeof describeQueryHost>;
+    const wf = workflow({ name: "q-stamp" })
+      .journaled("main", function* (ctx) {
+        ctx.setQueryHandler("status", () => "running");
+        host = describeQueryHost("q-stamp-1");
+        return yield* ctx.activity("a", async () => 1);
+      })
+      .build();
+    await createWorkflowRunner({ storage, clock }).run({
+      workflow: wf,
+      workflowId: "q-stamp-1",
+      input: {},
+    });
+    expect(host!).toEqual({ live: true, openedAtMs: 100_000 });
+    expect(describeQueryHost("q-stamp-1")).toBeUndefined();
   });
 });

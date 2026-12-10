@@ -561,7 +561,7 @@ export function mountRuns(params: MountRunsParams): void {
       action: "signal",
       target: storedRun,
     }),
-    handler: queryRun({ workerWs: params.workerWs, clock }),
+    handler: queryRun({ workerWs: params.workerWs, storage, clock }),
   });
   declared({
     method: "GET",

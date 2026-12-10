@@ -39,7 +39,7 @@
 import {
   SystemWallClock,
   createWorkflowRunner,
-  hasQueryHandlers,
+  describeQueryHost,
   invokeQueryHandler,
   isTerminalWorkflowStatus,
   listQueryHandlers,
@@ -1413,21 +1413,31 @@ export class ZoryaWorker {
     });
     // Query handlers registered by a run this worker drives
     // (`ctx.setQueryHandler`). `{ hosted: false }` lets the server's
-    // broadcast find the worker that drives the run.
+    // broadcast find the worker that drives the run; `live` and
+    // `openedAtMs` let it prefer the worker holding the run now over one
+    // still keeping a suspended run's handlers.
     control.onCommand("query", async (args) => {
       const {
         workflowId,
         name,
         args: queryArgs,
       } = args as { workflowId: string; name: string; args?: unknown };
-      if (!hasQueryHandlers(workflowId)) return { hosted: false };
-      const result = await invokeQueryHandler({ workflowId, name, args: queryArgs });
-      return { hosted: true, result };
+      const host = describeQueryHost(workflowId);
+      if (!host) return { hosted: false };
+      // A handler that throws still answers as this host, so the server
+      // can tell the live host's error from a stale host's answer.
+      try {
+        const result = await invokeQueryHandler({ workflowId, name, args: queryArgs });
+        return { hosted: true, ...host, result };
+      } catch (err) {
+        return { hosted: true, ...host, error: err instanceof Error ? err.message : String(err) };
+      }
     });
     control.onCommand("query-list", (args) => {
       const { workflowId } = args as { workflowId: string };
-      if (!hasQueryHandlers(workflowId)) return { hosted: false };
-      return { hosted: true, handlers: listQueryHandlers(workflowId) };
+      const host = describeQueryHost(workflowId);
+      if (!host) return { hosted: false };
+      return { hosted: true, ...host, handlers: listQueryHandlers(workflowId) };
     });
   }
 }

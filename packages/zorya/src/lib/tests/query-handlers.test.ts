@@ -11,6 +11,8 @@
 //   - Query against a workflow not running on any worker → 404.
 //   - Query for a name that doesn't exist on the hosting worker →
 //     500 with a handler-throw style message.
+//   - A run that moved between workers answers from the worker holding it
+//     now; without one, from the latest suspended host, unless it ended.
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from "bun:test";
@@ -199,6 +201,141 @@ describe("Workflow query handlers — ctx.setQueryHandler + POST /api/runs/:id/q
       });
       expect(r.status).toBe(400);
       await ws.stop();
+    } finally {
+      close();
+    }
+  });
+});
+
+describe("Workflow query handlers — a run that moved between workers", () => {
+  type Reply = {
+    hosted: boolean;
+    live?: boolean;
+    openedAtMs?: number;
+    result?: unknown;
+    error?: string;
+  };
+
+  /** A worker connected to `url` answering `query` with `reply()`. */
+  async function worker(params: {
+    server: ZoryaServer;
+    url: string;
+    workerId: string;
+    reply: () => Reply | Promise<Reply>;
+  }): Promise<WorkerControlSocket> {
+    const ws = new WorkerControlSocket({
+      url: params.url,
+      workerId: params.workerId,
+      reconnectDelayMs: 50,
+    });
+    ws.onCommand("query", () => params.reply());
+    ws.start();
+    await waitFor(
+      () => params.server.workerWs.connectedWorkers(),
+      (xs) => xs.includes(params.workerId),
+    );
+    return ws;
+  }
+
+  async function query(url: string, workflowId: string): Promise<Response> {
+    return await fetch(`${url}/api/runs/${workflowId}/query`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "status" }),
+    });
+  }
+
+  it("answers from the worker holding the run, not one keeping its suspended handlers", async () => {
+    const { server, storage, url, close } = listenServer();
+    try {
+      await storage.createWorkflow({ workflowId: "moved", workflowName: "wf", input: {} });
+      // A ran it first and kept its handlers after it suspended; it answers first.
+      const a = await worker({
+        server,
+        url,
+        workerId: "w-a",
+        reply: () => ({ hosted: true, live: false, openedAtMs: 1_000, result: "stale from A" }),
+      });
+      // B resumed it and holds it now; it answers later.
+      let answerB: () => void = () => {};
+      const bAnswered = new Promise<void>((r) => (answerB = r));
+      const b = await worker({
+        server,
+        url,
+        workerId: "w-b",
+        reply: async () => {
+          await bAnswered;
+          return { hosted: true, live: true, openedAtMs: 2_000, result: "live from B" };
+        },
+      });
+      const res = query(url, "moved");
+      await new Promise((r) => setTimeout(r, 50));
+      answerB();
+      expect(await (await res).json()).toEqual({ result: "live from B" });
+
+      // The live host's handler error is the answer, not A's stale state.
+      const failing = await worker({
+        server,
+        url,
+        workerId: "w-b2",
+        reply: () => ({ hosted: true, live: true, openedAtMs: 3_000, error: "handler threw" }),
+      });
+      await b.stop();
+      const errored = await query(url, "moved");
+      expect(errored.status).toBe(500);
+      expect(((await errored.json()) as { message: string }).message).toBe("handler threw");
+
+      await a.stop();
+      await failing.stop();
+    } finally {
+      close();
+    }
+  });
+
+  it("without a live host, the latest suspended host answers", async () => {
+    const { server, storage, url, close } = listenServer();
+    try {
+      await storage.createWorkflow({ workflowId: "parked", workflowName: "wf", input: {} });
+      const later = await worker({
+        server,
+        url,
+        workerId: "w-later",
+        reply: () => ({ hosted: true, live: false, openedAtMs: 2_000, result: "from the resume" }),
+      });
+      const earlier = await worker({
+        server,
+        url,
+        workerId: "w-earlier",
+        reply: () => ({
+          hosted: true,
+          live: false,
+          openedAtMs: 1_000,
+          result: "from the first run",
+        }),
+      });
+      const res = await query(url, "parked");
+      expect(await res.json()).toEqual({ result: "from the resume" });
+      await later.stop();
+      await earlier.stop();
+    } finally {
+      close();
+    }
+  });
+
+  it("a run that ended answers 404 though a worker keeps its suspended handlers", async () => {
+    const { server, storage, url, close } = listenServer();
+    try {
+      await storage.createWorkflow({ workflowId: "ended", workflowName: "wf", input: {} });
+      await storage.completeWorkflow({ workflowId: "ended", result: "done" });
+      const a = await worker({
+        server,
+        url,
+        workerId: "w-left",
+        reply: () => ({ hosted: true, live: false, openedAtMs: 1_000, result: "stale" }),
+      });
+      const res = await query(url, "ended");
+      expect(res.status).toBe(404);
+      await a.stop();
     } finally {
       close();
     }
