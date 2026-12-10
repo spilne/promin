@@ -84,7 +84,9 @@ describe("executeGuardrails", () => {
         stage: "input",
         guardrails,
         context,
-        onObservation: (observation) => observations.push(observation),
+        onObservation: (observation) => {
+          observations.push(observation);
+        },
       });
     } catch (error) {
       caught = error;
@@ -120,7 +122,9 @@ describe("executeGuardrails", () => {
         stage: "input",
         guardrails: [guardrail],
         context,
-        onObservation: (observation) => observations.push(observation),
+        onObservation: (observation) => {
+          observations.push(observation);
+        },
       });
     } catch (error) {
       caught = error;
@@ -164,7 +168,9 @@ describe("executeGuardrails", () => {
         stage: "output",
         guardrails,
         context,
-        onObservation: (observation) => observations.push(observation),
+        onObservation: (observation) => {
+          observations.push(observation);
+        },
       }),
     ).toBe("ok!");
     expect(observations[0]).toMatchObject({
@@ -191,7 +197,9 @@ describe("executeGuardrails", () => {
       stage: "input",
       guardrails,
       context,
-      onObservation: (observation) => observations.push(observation),
+      onObservation: (observation) => {
+        observations.push(observation);
+      },
     });
 
     expect(observations).toEqual([
@@ -233,11 +241,13 @@ describe("executeGuardrails", () => {
         },
       ],
       context,
-      onObservation: (observation) => observations.push(observation),
+      onObservation: (observation) => {
+        observations.push(observation);
+      },
     });
 
     const [observation] = observations;
-    expect(observation?.reason.length).toBe(256);
+    expect(observation?.reason?.length).toBe(256);
     expect(Object.keys(observation?.metadata ?? {})).toHaveLength(16);
     expect(observation?.metadata.long).toHaveLength(256);
     expect(observation?.metadata).not.toHaveProperty("nested");

@@ -1,3 +1,6 @@
+import type { LLMResponse } from "../llm-provider.ts";
+import type { Message } from "../message.ts";
+
 export type GuardrailStage = "input" | "stream" | "output";
 
 export type GuardrailAction = "allow" | "transform" | "block";
@@ -49,10 +52,21 @@ export interface Guardrail<T> {
   recordAllows?: boolean;
 }
 
+/** Policies applied around every model call of an agent turn. */
+export interface AgentGuardrailsConfig {
+  /** Runs after `beforeLLM` processors and before the provider sees messages. */
+  input?: ReadonlyArray<Guardrail<Message[]>>;
+  /** Runs on each text delta before callbacks and event subscribers see it. */
+  stream?: ReadonlyArray<Guardrail<string>>;
+  /** Runs after `afterLLM` processors and before the response enters history. */
+  output?: ReadonlyArray<Guardrail<LLMResponse>>;
+}
+
 export interface GuardrailObservation {
   guardrailId: string;
   stage: GuardrailStage;
   action: GuardrailObservationAction;
+  startedAt: number;
   durationMs: number;
   reason?: string;
   metadata: SafeGuardrailMetadata;

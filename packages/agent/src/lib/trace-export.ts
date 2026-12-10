@@ -272,6 +272,19 @@ export function createOpenTelemetryAgentTraceExporter(
           });
           return { name: PROMIN_AGENT_SPAN_NAMES.approval(child.toolName), attrs };
         }
+        if (child.kind === "guardrail") {
+          Object.assign(attrs, {
+            [P.guardrailId]: child.guardrailId,
+            [P.guardrailStage]: child.stage,
+            [P.guardrailAction]: child.action,
+            [P.guardrailMetadata]: JSON.stringify(child.metadata),
+          });
+          if (child.reason) attrs[P.guardrailReason] = child.reason;
+          if (child.errorMode) attrs[P.guardrailErrorMode] = child.errorMode;
+          if (child.action === "block" || (child.action === "error" && child.errorMode === "block"))
+            attrs[G.errorType] = "GuardrailError";
+          return { name: PROMIN_AGENT_SPAN_NAMES.guardrail(child.guardrailId), attrs };
+        }
         attrs[P.compactionCompacted] = child.compacted;
         attrs[P.compactionSummarized] = child.summarized;
         if (!child.summarized) return { name: PROMIN_AGENT_SPAN_NAMES.compaction, attrs };

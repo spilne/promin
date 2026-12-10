@@ -1,5 +1,11 @@
 import type { BudgetDimension } from "./budget/budget.ts";
 import type { ClientEffect } from "./tool.ts";
+import type {
+  GuardrailErrorMode,
+  GuardrailObservationAction,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "./guardrails/types.ts";
 
 export type LogUsage = {
   inputTokens: number;
@@ -41,6 +47,20 @@ type SessionEventBody =
       delayMs: number;
       errorClass: string;
       error: string;
+    }
+  | {
+      /** A content-free policy decision made around one model call. */
+      type: "guardrail.checked";
+      turn: number;
+      step: number;
+      guardrailId: string;
+      stage: GuardrailStage;
+      action: GuardrailObservationAction;
+      startedAt: number;
+      durationMs: number;
+      reason?: string;
+      metadata: SafeGuardrailMetadata;
+      errorMode?: GuardrailErrorMode;
     }
   | {
       type: "tool.start";

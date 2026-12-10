@@ -140,6 +140,9 @@ import type { ToolRegistry } from "./tool-registry.ts";
 import { buildToolDefs } from "./tool-registry.ts";
 import type { TurnFence } from "./lease/agent-turn-gate.ts";
 import { compileOutputSchema } from "./dag/output-schema.ts";
+import type { AgentGuardrailsConfig } from "./guardrails/types.ts";
+
+export type { AgentGuardrailsConfig } from "./guardrails/types.ts";
 
 /** Immutable workflow type stamped on every durable agent turn. */
 export const AGENT_TURN_WORKFLOW_TYPE = "agent-turn";
@@ -430,6 +433,8 @@ export interface AgentActionConfig<TOutput = any> {
    */
   structuredOutputRepairs?: number;
   processors?: ProcessorsConfig;
+  /** Input, streaming, and final-output policy checks around each model call. */
+  guardrails?: AgentGuardrailsConfig;
   /** Extended-thinking budget forwarded to every LLM call (off on forced rounds). */
   thinkingBudgetTokens?: number;
   /** Output-token cap forwarded to every LLM call. */
@@ -996,6 +1001,9 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             { idempotent: true },
           );
           const response = thought.value;
+          for (const observation of response.guardrailObservations ?? []) {
+            spans.push({ kind: "guardrail", step, ...observation });
+          }
           spans.push({
             kind: "think",
             step,
@@ -1987,6 +1995,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           ...(toolChoice !== undefined && { toolChoice }),
           rateLimiter: config.rateLimiter,
           processors: config.processors,
+          guardrails: config.guardrails,
           processorCtx: { step, turn: 0, workflowId: params.workflowId, isReplay: params.isReplay },
           thinkingBudgetTokens,
           ...(params.maxTokens !== undefined && { maxTokens: params.maxTokens }),
@@ -1997,6 +2006,9 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           ...(config.llmProvider && { provider: config.llmProvider }),
           ...(config.llmModel && { model: config.llmModel }),
           ...(config.metricLabels && { metricLabels: config.metricLabels }),
+          onGuardrailObservation: (observation) => {
+            emit({ type: "guardrail.checked", turn: 0, step, ...observation });
+          },
           onChunk: (delta) => {
             config.onChunk?.(delta);
             emit({ type: "token.delta", turn: 0, delta });
@@ -2184,14 +2196,20 @@ function orderSpans(spans: ReadonlyArray<TurnSpan>): TurnSpan[] {
   for (const span of spans) {
     if (span.kind === "think") thinkStart.set(span.step, span.startedAt);
   }
-  const rank = { compaction: 0, think: 1, approval: 2, tool: 3 } as const;
+  const rank = (span: TurnSpan): number => {
+    if (span.kind === "compaction") return 0;
+    if (span.kind === "guardrail") return span.stage === "input" ? 1 : 3;
+    if (span.kind === "think") return 2;
+    if (span.kind === "approval") return 4;
+    return 5;
+  };
   const at = (span: TurnSpan): number => span.startedAt ?? thinkStart.get(span.step) ?? 0;
   const callId = (span: TurnSpan): string => ("toolCallId" in span ? span.toolCallId : "");
   return [...spans].sort(
     (a, b) =>
       at(a) - at(b) ||
       a.step - b.step ||
-      rank[a.kind] - rank[b.kind] ||
+      rank(a) - rank(b) ||
       (callId(a) < callId(b) ? -1 : callId(a) > callId(b) ? 1 : 0),
   );
 }
