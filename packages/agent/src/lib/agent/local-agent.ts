@@ -182,8 +182,8 @@ export interface LocalAgentConfig<TOutput = any> {
   /**
    * Engine settings every turn runs with — the `agentAction` config minus
    * the per-run wiring (`bus`, `scope`, `signal`), which LocalAgent
-   * supplies. Every field is honored on every path (invoke, stream,
-   * thread send / stream / resume).
+   * supplies. Every field, including processors and guardrails, is honored
+   * on every path (invoke, stream, thread send / stream / resume).
    */
   readonly agent: AgentEngineConfig<TOutput> & {
     readonly outputSchema?: z.ZodType<TOutput>;

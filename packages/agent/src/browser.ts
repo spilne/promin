@@ -30,6 +30,28 @@ export { MCP_RECIPE_SERVER_NAME } from "./lib/mcp/types.ts";
 export type { McpHttpServerRecipe, McpServerRecipe, McpServerRefRecipe } from "./lib/mcp/types.ts";
 export type { BudgetDimension, BudgetUsage, TurnBudget } from "./lib/budget/budget.ts";
 export {
+  executeGuardrails,
+  GuardrailBlockedError,
+  GuardrailExecutionError,
+  normalizeGuardrailMetadata,
+} from "./lib/guardrails/execute-guardrails.ts";
+export type { ExecuteGuardrailsParams } from "./lib/guardrails/execute-guardrails.ts";
+export type {
+  AgentGuardrailsConfig,
+  Guardrail,
+  GuardrailAction,
+  GuardrailContext,
+  GuardrailDecision,
+  GuardrailErrorMode,
+  GuardrailMetadata,
+  GuardrailMetadataValue,
+  GuardrailObservation,
+  GuardrailObservationAction,
+  GuardrailObservationRecorder,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "./lib/guardrails/types.ts";
+export {
   contentText,
   describeContent,
   filePart,

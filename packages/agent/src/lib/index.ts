@@ -11,6 +11,7 @@ export {
 } from "./agent-action.ts";
 export type {
   AgentActionConfig,
+  AgentGuardrailsConfig,
   AgentEngineConfig,
   AgentFinishReason,
   AgentInput,
@@ -23,6 +24,29 @@ export type {
   TurnTranscript,
   TurnUsageRecorder,
 } from "./agent-action.ts";
+
+// Guardrails — provider-neutral input, stream, and output policy boundaries.
+export {
+  executeGuardrails,
+  GuardrailBlockedError,
+  GuardrailExecutionError,
+  normalizeGuardrailMetadata,
+} from "./guardrails/execute-guardrails.ts";
+export type { ExecuteGuardrailsParams } from "./guardrails/execute-guardrails.ts";
+export type {
+  Guardrail,
+  GuardrailAction,
+  GuardrailContext,
+  GuardrailDecision,
+  GuardrailErrorMode,
+  GuardrailMetadata,
+  GuardrailMetadataValue,
+  GuardrailObservation,
+  GuardrailObservationAction,
+  GuardrailObservationRecorder,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "./guardrails/types.ts";
 
 // Budgets — per-turn, call-tree, thread and namespace spend limits.
 export {

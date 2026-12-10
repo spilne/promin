@@ -62,6 +62,19 @@ export function recordEvent(capture: RunCapture, e: SessionEvent): void {
       capture.text.push(e.delta);
       capture.events.push({ type: "text-delta", delta: e.delta });
       break;
+    case "guardrail.checked":
+      capture.events.push({
+        type: "guardrail-checked",
+        guardrailId: e.guardrailId,
+        stage: e.stage,
+        action: e.action,
+        startedAt: e.startedAt,
+        durationMs: e.durationMs,
+        ...(e.reason !== undefined && { reason: e.reason }),
+        metadata: e.metadata,
+        ...(e.errorMode !== undefined && { errorMode: e.errorMode }),
+      });
+      break;
     case "tool.start": {
       capture.toolStartByCallId.set(e.toolCallId, { input: e.input });
       capture.events.push({
