@@ -94,7 +94,7 @@ sandboxRunner:
   namespace: promin-sandboxes
   createNamespace: false
   runtimeClassName: gvisor
-  replicas: 2
+  replicas: 1
   maxConcurrentPerNamespace: 4
   maxTtlMs: 900000
   resources:

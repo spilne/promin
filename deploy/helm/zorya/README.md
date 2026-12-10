@@ -38,4 +38,6 @@ Set `sandboxRunner.enabled=true` only after provisioning the sandbox namespace,
 a gVisor/Kata RuntimeClass, and isolated nodes labelled
 `promin.dev/sandbox-node=true`. Add `SANDBOX_RUNNER_SHARED_KEY` to the existing
 Secret. The runner gets a narrow Role in the sandbox namespace; the main Zorya
-service account intentionally has no Job or pod permissions.
+service account intentionally has no Job or pod permissions. The default is a
+single runner replica because its replay ledger and per-namespace quota are
+process-local; do not scale it until those controls use a shared coordinator.
