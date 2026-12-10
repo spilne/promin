@@ -2086,6 +2086,8 @@ export interface AgentStreamHandlers {
   onDelta: (delta: string, seq?: number) => void;
   /** Recovery restarted an unfinished model call; discard deltas from this sequence. */
   onReset?: (info: { fromSeq: number }) => void;
+  /** Content-free policy decision emitted around a model call. */
+  onGuardrailChecked?: (status: GuardrailStatus) => void;
   /** Workflow suspended on an approval gate — banner should render. */
   onApprovalRequested?: (info: { toolCallId: string; toolName: string; input?: unknown }) => void;
   /** Convenience: equivalent to `onSuspended` but typed for the resume side. */
@@ -2101,6 +2103,15 @@ export interface AgentStreamHandlers {
     };
   }) => void;
   onError?: (message: string) => void;
+}
+
+export interface GuardrailStatus {
+  guardrailId: string;
+  stage: "input" | "stream" | "output";
+  action: "allow" | "transform" | "block" | "error";
+  reason?: string;
+  metadata: Record<string, string | number | boolean | null>;
+  errorMode?: "block" | "allow";
 }
 
 /** `GET .../threads/:threadId/stream` — where a dropped turn stream is resumed. */
@@ -2144,6 +2155,8 @@ export function dispatchAgentStreamMessage(params: {
     handlers.onSuspended?.(
       payload as Parameters<NonNullable<AgentStreamHandlers["onSuspended"]>>[0],
     );
+  } else if (event === "guardrail-checked") {
+    handlers.onGuardrailChecked?.(payload as unknown as GuardrailStatus);
   } else if (event === "reset" && typeof payload?.fromSeq === "number") {
     handlers.onReset?.({ fromSeq: payload.fromSeq });
   } else if (typeof payload?.delta === "string") {

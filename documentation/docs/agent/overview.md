@@ -204,7 +204,7 @@ const { output, finishReason } = await runner.run({
 
 **Journal.** Each side effect is one activity: `turn-start`, `transcript-open` (with a `transcript`), `before-turn`, then per step `plan-<n>` (tool-set snapshot and compaction cut), `compact-<n>` (the step summary, when compacting), `think-<n>` (the LLM call), `step-<n>-hook` (`onStep`), `step-<n>-approvals` (the `autoApprove` verdicts), `step-<n>-approval-<id>-start` / `-end` around the decision, `tool-<name>-<n>-<id>` (each tool call, in parallel), `stall-<n>`, `budget-<n>` (with a budget: whether the next LLM call fits); then `after-turn`, `transcript-commit` (with a `transcript`), `turn-usage` (with a `usageRecorder`) and `turn-end` (or `turn-failed` when the turn throws). Control flow between activities reads only the input and journaled values, so a replay takes the recorded path — a tool or `autoApprove` policy edited while a turn is suspended doesn't change it. Time comes from the injected `clock` (a `WallClock`), inside activities only. Every activity except a non-idempotent tool call is idempotent: a crash inside one re-runs it on recovery.
 
-**Events.** Every bus event (`turn.start`, `llm.call`, `llm.retry`, `token.delta`, `tool.start` / `tool.progress` / `tool.end`, `compact`, `compaction.ineffective`, `approval.requested` / `approval.decision`, `stall.detected`, `step_limit.hit`, `budget.exceeded`, `turn.end` / `turn.aborted` / `turn.failed`) is emitted by the activity that produced it, so a replay never re-emits an event for a recorded activity. An approval resume streams only what happens after the resume. `approval.requested` carries the tool name and input; tool events carry the `toolCallId`.
+**Events.** Every bus event (`turn.start`, `llm.call`, `llm.retry`, `token.delta`, `guardrail.checked`, `tool.start` / `tool.progress` / `tool.end`, `compact`, `compaction.ineffective`, `approval.requested` / `approval.decision`, `stall.detected`, `step_limit.hit`, `budget.exceeded`, `turn.end` / `turn.aborted` / `turn.failed`) is emitted by the activity that produced it, so a replay never re-emits an event for a recorded activity. An approval resume streams only what happens after the resume. `approval.requested` carries the tool name and input; tool events carry the `toolCallId`.
 
 **LLM calls** are idempotent activities: a crash mid-call re-runs the call on recovery. Failures are classified with `classifyLLMError`: `transient` and `rate_limit` are retried per `llmRetry` (exponential backoff, or the server's `Retry-After` up to `maxRetryAfterMs`); `context_overflow` and `permanent` fail the turn. If the provider is already a `resilientLLM`, set `llmRetry: false`.
 
@@ -237,7 +237,56 @@ Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) an
 
 **Structured output.** With `outputSchema`, the engine offers a `_respond` tool and forces it through `tool_choice` once the model is ready to answer (from the first step when the agent has no other tools, after a prose answer otherwise — the forced round gets a user nudge, so a request never ends on the assistant's prose; extended thinking is off for a forced round, which Anthropic requires). Other tool calls in a `_respond` response are answered as not run. A payload that fails the schema goes back to the model with the validation errors, up to `structuredOutputRepairs` (default 2) times, then the turn fails with `StructuredOutputParseError`; the repair round keeps the agent's tools available, so the model can re-issue a skipped call.
 
-**Settings.** `budget`, `thinkingBudgetTokens`, `maxTokens`, `redactPriorThinking`, `compaction`, `metrics` (+ `costs`, `llmProvider`, `llmModel`, `metricLabels`: `llm.*`, `tool.*`, `approval.*`), `hooks.beforeTurn` / `hooks.afterTurn`, `onLifecycle`, `onStep` (with `feedback`), `onToolCall`, `onToolResult`, `onChunk`, `onThinking`, `processors`, `rateLimiter`, `scope`, `toolAuditLogger`. `LocalAgent`'s `agent` field is `AgentEngineConfig` — this config minus the per-run `bus` / `scope` / `signal` / `transcript` / `approvalIndex` / `usageRecorder` it supplies — and every field reaches every turn.
+**Settings.** `budget`, `thinkingBudgetTokens`, `maxTokens`, `redactPriorThinking`, `compaction`, `metrics` (+ `costs`, `llmProvider`, `llmModel`, `metricLabels`: `llm.*`, `tool.*`, `approval.*`), `guardrails`, `hooks.beforeTurn` / `hooks.afterTurn`, `onLifecycle`, `onStep` (with `feedback`), `onToolCall`, `onToolResult`, `onChunk`, `onThinking`, `processors`, `rateLimiter`, `scope`, `toolAuditLogger`. `LocalAgent`'s `agent` field is `AgentEngineConfig` — this config minus the per-run `bus` / `scope` / `signal` / `transcript` / `approvalIndex` / `usageRecorder` it supplies — and every field reaches every turn.
+
+### Guardrails
+
+Guardrails can allow, transform, or block at three model-call boundaries: `input` runs after `processors.beforeLLM` and before the provider; `stream` sees each text delta before callbacks and subscribers; `output` runs after `processors.afterLLM` and before the response enters history. Policies at one stage run in declaration order, so a transform becomes the next policy's input. A block is a tripwire: it throws `GuardrailBlockedError` and the inspected value is not sent farther downstream. Stream checks are chunk-local, so use input or output checks for patterns that may cross delta boundaries.
+
+```ts
+import {
+  LocalAgent,
+  moderationGuardrail,
+  piiGuardrail,
+  promptInjectionGuardrail,
+  type Guardrail,
+} from "@promin/agent";
+
+const secretTripwire: Guardrail<string> = {
+  id: "secret-output",
+  stage: "stream",
+  evaluate: (delta) =>
+    delta.includes("PRIVATE_KEY")
+      ? { action: "block", reason: "secret_marker_detected" }
+      : { action: "allow" },
+};
+
+const agent = new LocalAgent({
+  // runner, llm, memory, ...
+  agent: {
+    guardrails: {
+      input: [
+        promptInjectionGuardrail(),
+        piiGuardrail({ action: "redact", replacement: "[private]" }),
+      ],
+      stream: [secretTripwire],
+      output: [
+        moderationGuardrail({
+          stage: "output",
+          moderate: async (response) =>
+            (await classifierAllows(response.content))
+              ? { action: "allow" }
+              : { action: "block", reason: "moderation_rejected" },
+        }),
+      ],
+    },
+  },
+});
+```
+
+`piiGuardrail` detects email, phone, valid IPv4, and Luhn-valid payment-card candidates and can block or redact. `promptInjectionGuardrail` checks untrusted user and tool input against default or custom phrases. `moderationGuardrail` adapts an async host-owned classifier without adding a provider dependency. Each factory also supports `stream` and `output` stages.
+
+Policy exceptions fail closed as `GuardrailExecutionError`. Set `onError: "allow"` only when availability is more important than enforcement. Allows are quiet unless `recordAllows: true`. Decisions are journaled, so replay rebuilds their trace spans without calling policies again. `guardrail.checked`, `fullStream`, traces, and Zorya expose only the policy id, stage, action, bounded reason, bounded scalar metadata, timing, and error mode—never the inspected prompt, delta, or response.
 
 ### Thread turns
 

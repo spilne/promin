@@ -631,7 +631,9 @@ false` turns it off. Scheduled and recovered turns take the same gate.
 - **Streams.** A turn stream sends a `thread` frame (thread and turn ids),
   unnamed `{ delta }` text frames, `tool-call` (`toolCallId`, `toolName`,
   `input`) and `tool-result` (`content` as the model saw it, `failed`)
-  frames, `step-end`, `approval-requested`, `retriever-failed` and `reset`,
+  frames, `step-end`, `guardrail-checked` (policy id, stage, action, safe
+  reason and bounded scalar metadata—never inspected content),
+  `approval-requested`, `retriever-failed` and `reset`,
   and ends with `finish` (text, finish reason, usage), `suspended` (waiting
   for approvals) or `error`. Every event carries `id: <turnId>:<seq>`;
   `turnId` is the turn's workflow id (also in the `thread` frame and the

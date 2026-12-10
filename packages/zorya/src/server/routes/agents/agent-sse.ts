@@ -1139,6 +1139,16 @@ async function pumpAgentRun(params: {
           send("step-end", { step: event.step });
           firstDeltaOfStep = true;
           break;
+        case "guardrail-checked":
+          send("guardrail-checked", {
+            guardrailId: event.guardrailId,
+            stage: event.stage,
+            action: event.action,
+            ...(event.reason !== undefined && { reason: event.reason }),
+            metadata: event.metadata,
+            ...(event.errorMode !== undefined && { errorMode: event.errorMode }),
+          });
+          break;
         case "tool-call":
           send("tool-call", {
             toolCallId: event.call.id,

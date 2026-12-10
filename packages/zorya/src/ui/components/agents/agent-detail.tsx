@@ -2,7 +2,12 @@ import type * as preact from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useFetch } from "../../hooks/use-fetch.ts";
 import { useNamespace } from "../../hooks/use-namespace.ts";
-import { api, instancesApi, type AgentInstanceDto } from "../../api/client.ts";
+import {
+  api,
+  instancesApi,
+  type AgentInstanceDto,
+  type GuardrailStatus,
+} from "../../api/client.ts";
 import type {
   Message,
   RegisteredAgent,
@@ -11,6 +16,7 @@ import type {
 import { Page } from "../ui/page.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 import { formatRelative } from "../../lib/format.ts";
+import { guardrailStatusLabel } from "../../lib/guardrail-status.ts";
 import { toast } from "../../lib/dialogs.ts";
 import { Markdown } from "../../lib/markdown.tsx";
 import { MemoryInspector } from "./memory-inspector.tsx";
@@ -652,6 +658,7 @@ function ThreadSidebar({
 interface PendingAssistant {
   text: string;
   done: boolean;
+  guardrails?: Array<GuardrailStatus>;
   error?: string;
   usage?: {
     inputTokens: number;
@@ -801,6 +808,9 @@ export function ChatPane({
       streamedDeltasRef.current = streamedDeltasRef.current.filter((delta) => delta.seq < fromSeq);
       const text = streamedDeltasRef.current.map((delta) => delta.text).join("");
       setPending((p) => (p ? { ...p, text } : p));
+    },
+    onGuardrailChecked: (status) => {
+      setPending((p) => (p ? { ...p, guardrails: [...(p.guardrails ?? []), status] } : p));
     },
     onApprovalRequested: (info) => {
       setPendingApproval(info);
@@ -1039,6 +1049,7 @@ export function ChatPane({
             done={pending.done}
             error={pending.error}
             usage={pending.usage}
+            guardrails={pending.guardrails}
           />
         )}
 
@@ -1527,11 +1538,13 @@ function PendingBubble({
   done,
   error,
   usage,
+  guardrails,
 }: {
   text: string;
   done: boolean;
   error?: string;
   usage?: PendingAssistant["usage"];
+  guardrails?: PendingAssistant["guardrails"];
 }) {
   return (
     <div class="chat chat-start">
@@ -1542,8 +1555,28 @@ function PendingBubble({
         {text ? <Markdown text={text} /> : <span class="opacity-50">…</span>}
         {!done && <span class="ml-1 opacity-50 animate-pulse">▍</span>}
       </div>
+      {guardrails?.map((status, index) => (
+        <GuardrailStatusRow
+          key={`${status.guardrailId}-${status.stage}-${index}`}
+          status={status}
+        />
+      ))}
       {error && <div class="chat-footer text-error text-xs mt-1">{error}</div>}
       {usage && <UsageFooter usage={usage} />}
+    </div>
+  );
+}
+
+function GuardrailStatusRow({ status }: { status: GuardrailStatus }) {
+  const tone =
+    status.action === "block" || (status.action === "error" && status.errorMode !== "allow")
+      ? "text-error border-error/30"
+      : status.action === "transform"
+        ? "text-warning border-warning/30"
+        : "text-base-content/60 border-base-content/20";
+  return (
+    <div class={`chat-footer mt-1 rounded border px-2 py-1 text-[10px] ${tone}`}>
+      <span class="font-mono">{guardrailStatusLabel(status)}</span>
     </div>
   );
 }
