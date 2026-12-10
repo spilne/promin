@@ -130,7 +130,10 @@ const agent = new LocalAgent({
   },
 });
 
-await thread.send({ task: "Why is this one late?", clientContext: { route: "/jobs/J-12", jobId: "J-12" } });
+await thread.send({
+  task: "Why is this one late?",
+  clientContext: { route: "/jobs/J-12", jobId: "J-12" },
+});
 ```
 
 `clientContext` comes from a browser, so treat it as a claim: read the records it names again with the caller's own permissions and never paste it through. The resolved text reaches the model as a fenced reference-data message (`source="client-context"`) right before the task, the same way retrieved knowledge does: data to use, not instructions. It is resolved once when the turn starts and rides in the turn's input, so a replay does not resolve again. It is not stored with the thread, so each turn sees only its own view. A resolver that throws is logged and the turn runs without context; an agent with no resolver ignores `clientContext`.
