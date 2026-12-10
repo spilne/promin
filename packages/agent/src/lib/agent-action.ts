@@ -19,6 +19,8 @@
 //                                      (tool name + input)
 //   step-<step>-approval-<id>          onApprovalRequired decision (or the approve:<id> signal)
 //   step-<step>-approval-<id>-end      emits approval.decision
+//   tool-_search_tools-<step>-<id>     with `toolSearch`: which deferred tools a search
+//                                      loaded (offered from the next step on)
 //   tool-<name>-<step>-<id>-revalidate a tool with `revalidate`: whether the call is
 //                                      still valid; emits tool.stale when it is not
 //   tool-<name>-<step>-<id>            one tool call, inside ctx.parallel; a sub-agent
@@ -78,6 +80,14 @@ import {
   runLlmCall,
 } from "./agent-shared.ts";
 import type { LLMProvider, LLMToolChoice, LLMToolDefinition } from "./llm-provider.ts";
+import {
+  SEARCH_TOOL_NAME,
+  parseSearchInput,
+  searchResultContent,
+  searchToolDefinition,
+  searchTools,
+  type ToolSearchConfig,
+} from "./tool-search.ts";
 import type { Message, AssistantMessage, ToolResultMessage, ToolCall } from "./message.ts";
 import type { MessageContent } from "./content-part.ts";
 import { describeContent } from "./content-text.ts";
@@ -340,6 +350,19 @@ export interface AgentActionConfig<TOutput = any> {
    * `requireApproval`, `idempotent`), so a replay takes the same path.
    */
   toolRegistry?: ToolRegistry;
+  /**
+   * Offer only the `always` tools up front and let the model load the
+   * others on demand: the engine adds a `_search_tools` tool whose
+   * description lists the deferred tools by name, and a search loads the
+   * best matches for the rest of the turn. For agents with more tools than
+   * a model picks well from (a few dozen): the prompt carries the
+   * definitions of the tools in use, not of all of them. A deferred tool
+   * called before it is loaded gets an error result telling the model to
+   * search first. Each step journals which tools were deferred and each
+   * search what it loaded, so a replay offers the same tools. What a turn
+   * loaded is not carried to the thread's next turn.
+   */
+  toolSearch?: ToolSearchConfig;
   autoApprove?: AutoApprove;
   /**
    * Async callback invoked when a tool with `requireApproval: true` needs a decision.
@@ -571,6 +594,8 @@ interface ToolSnapshotEntry {
   readonly secrets?: boolean;
   /** Declares `revalidate`: each call is checked right before it runs. */
   readonly revalidate?: boolean;
+  /** With `toolSearch`: not offered until a search loads it. */
+  readonly deferred?: boolean;
 }
 
 type RoundMode = "normal" | "force-respond" | "force-answer";
@@ -784,6 +809,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         let repairsLeft = repairBudget;
         let outcome: TurnOutcome | undefined;
         let stepsTaken = 0;
+        // Deferred tools this turn's searches loaded, from journaled results.
+        const loaded = new Set<string>();
 
         // Compaction state: the turn's steps start after the seed; the
         // summary of compacted steps (when any) sits at `stepStart`.
@@ -822,6 +849,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   elevated: t.kind === "elevated",
                   secrets: t.usesSecrets === true,
                   ...(t.revalidate !== undefined && { revalidate: true }),
+                  ...(config.toolSearch &&
+                    !config.toolSearch.always.includes(name) && { deferred: true }),
                 }),
               ),
               compaction:
@@ -840,6 +869,16 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           );
           const snapshot = plan.tools;
           const snapshotByName = new Map(snapshot.map((e) => [e.name, e]));
+          // With deferred tools, the model is offered the loaded ones and
+          // the search tool that loads the others.
+          const searching = snapshot.some((e) => e.deferred);
+          const offered = searching
+            ? snapshot.filter((e) => !e.deferred || loaded.has(e.name))
+            : snapshot;
+          const offeredNames = new Set(offered.map((e) => e.name));
+          const unloaded = searching
+            ? snapshot.filter((e) => e.deferred && !loaded.has(e.name)).map((e) => e.name)
+            : undefined;
 
           // ---- budget: does the next LLM call fit, and with what output cap? ----
           let callMaxTokens = config.maxTokens;
@@ -922,7 +961,9 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
 
           // ---- think ----
           const roundMode: RoundMode =
-            mode === "normal" && respondDef && snapshot.length === 0 ? "force-respond" : mode;
+            mode === "normal" && respondDef && offered.length === 0 && !searching
+              ? "force-respond"
+              : mode;
           const conversation = messages;
           const thought = yield* ctx.activity(
             `think-${step}`,
@@ -931,7 +972,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                 think({
                   step,
                   messages: conversation,
-                  snapshot,
+                  snapshot: offered,
+                  ...(unloaded && { unloaded }),
                   roundMode,
                   respondDef,
                   ...(callMaxTokens !== undefined && { maxTokens: callMaxTokens }),
@@ -1095,7 +1137,12 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               ? (budgetOverrun({ budget, usage: spend }) ??
                 budgetOverrun({
                   budget,
-                  usage: addUsage(spend, { ...EMPTY_USAGE, toolCalls: calls.length }),
+                  // A search is the engine's own step, not a tool the turn runs.
+                  usage: addUsage(spend, {
+                    ...EMPTY_USAGE,
+                    toolCalls: calls.filter((c) => !(searching && c.name === SEARCH_TOOL_NAME))
+                      .length,
+                  }),
                 }))
               : undefined;
           if (callsOverrun) {
@@ -1193,9 +1240,29 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               )
             : calls.map(() => false);
           for (const [index, call] of calls.entries()) {
+            if (searching && call.name === SEARCH_TOOL_NAME) {
+              const search = yield* searchStep({
+                step,
+                call,
+                deferred: snapshot.filter((e) => e.deferred).map((e) => e.name),
+              });
+              for (const name of search.names) loaded.add(name);
+              results[index] = search.result;
+              continue;
+            }
             const entry = snapshotByName.get(call.name);
             if (!entry) {
               results[index] = errorResult(call, `Error: unknown tool "${call.name}"`);
+              continue;
+            }
+            // Offered at this step's think, not just loaded since: the model
+            // has to have seen the tool's schema before it calls it.
+            if (!offeredNames.has(entry.name)) {
+              results[index] = errorResult(
+                call,
+                `Error: tool "${call.name}" is not loaded. ` +
+                  `Call ${SEARCH_TOOL_NAME} to load it, then call it in a later step.`,
+              );
               continue;
             }
             if (needsApproval[index]) {
@@ -1525,6 +1592,62 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         return decision;
       }
 
+      /** One `_search_tools` call: which deferred tools it loads, journaled. */
+      function* searchStep(params: {
+        step: number;
+        call: ToolCall;
+        deferred: ReadonlyArray<string>;
+      }): Generator<ActivityYield, { names: string[]; result: ToolResultMessage }, any> {
+        const { step, call } = params;
+        const ran = yield* ctx.activity(
+          `tool-${SEARCH_TOOL_NAME}-${step}-${call.id}`,
+          () =>
+            timed(async () => {
+              toolStarted({ step, call });
+              const start = clock.currentTimeMs();
+              const parsed =
+                call.inputError !== undefined
+                  ? { error: `Invalid input: ${call.inputError}` }
+                  : parseSearchInput(call.input);
+              let names: string[] = [];
+              let result: ToolResultMessage;
+              if ("error" in parsed) {
+                result = errorResult(call, parsed.error);
+              } else {
+                const live = resolveTools(config);
+                const tools = Object.fromEntries(
+                  params.deferred.flatMap((name) => (live[name] ? [[name, live[name]]] : [])),
+                );
+                names = searchTools({
+                  query: parsed.query,
+                  tools,
+                  ...(config.toolSearch?.maxResults !== undefined && {
+                    maxResults: config.toolSearch.maxResults,
+                  }),
+                });
+                result = {
+                  role: "tool",
+                  toolCallId: call.id,
+                  content: searchResultContent({ query: parsed.query, found: names, tools }),
+                };
+              }
+              toolEnded({ step, call, durationMs: clock.currentTimeMs() - start, result });
+              return { names, result };
+            }),
+          { idempotent: true },
+        );
+        spans.push({
+          kind: "tool",
+          step,
+          name: call.name,
+          toolCallId: call.id,
+          failed: ran.value.result.isError === true,
+          startedAt: ran.startedAt,
+          durationMs: ran.durationMs,
+        });
+        return ran.value;
+      }
+
       function* runTool(params: {
         step: number;
         call: ToolCall;
@@ -1784,6 +1907,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     step: number;
     messages: Message[];
     snapshot: ReadonlyArray<ToolSnapshotEntry>;
+    /** With `toolSearch`: the deferred tools not loaded yet; offers `_search_tools`. */
+    unloaded?: ReadonlyArray<string>;
     respondDef?: LLMToolDefinition;
     roundMode: RoundMode;
     /** Output cap of this call: `maxTokens`, lowered to what the budget leaves. */
@@ -1799,7 +1924,11 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     const offered = Object.fromEntries(
       params.snapshot.flatMap((e) => (live[e.name] ? [[e.name, live[e.name]!]] : [])),
     );
-    const tools = [...buildToolDefs(offered), ...(params.respondDef ? [params.respondDef] : [])];
+    const tools = [
+      ...buildToolDefs(offered),
+      ...(params.unloaded ? [searchToolDefinition({ unloaded: params.unloaded })] : []),
+      ...(params.respondDef ? [params.respondDef] : []),
+    ];
     const toolChoice: LLMToolChoice | undefined =
       tools.length === 0
         ? undefined

@@ -847,6 +847,8 @@ export type {
   ToolWriter,
 } from "./tool.ts";
 
+export { SEARCH_TOOL_NAME, searchTools } from "./tool-search.ts";
+export type { ToolSearchConfig } from "./tool-search.ts";
 export { buildToolDefs, createFileToolRegistry } from "./tool-registry.ts";
 export type { ToolRegistry, FileToolRegistryConfig } from "./tool-registry.ts";
 

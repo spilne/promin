@@ -21,6 +21,9 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
   - [Budgets](#budgets)
 - [Tools](#tools)
   - [tool()](#tool)
+  - [Many tools: tool search](#many-tools-tool-search)
+  - [Telling the UI what changed](#telling-the-ui-what-changed)
+  - [Revalidating a call](#revalidating-a-call)
   - [Multi-command tools](#multi-command-tools)
   - [Built-in tools](#built-in-tools)
   - [MCP servers](#mcp-servers)
@@ -181,7 +184,7 @@ const { output, finishReason } = await runner.run({
 
 Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) and `ctx.timeoutMs` (from the tool's `timeoutMs`, else the agent's `toolTimeoutMs`). Tool failures come back as results with `isError: true` (invalid input, a throw, a timeout, a cancellation, a rejected approval, an unknown tool); Anthropic receives the flag as `is_error`.
 
-**Tool-set snapshot.** Tools are re-read every step (a `toolRegistry` hot-reloads), and each step journals the names, `requireApproval` and `idempotent` it saw, so a tool edited while a turn is suspended doesn't change the path the replay takes.
+**Tool-set snapshot.** Tools are re-read every step (a `toolRegistry` hot-reloads), and each step journals the names, `requireApproval` and `idempotent` it saw, so a tool edited while a turn is suspended doesn't change the path the replay takes. With [`toolSearch`](#many-tools-tool-search) the snapshot also records which tools are deferred.
 
 **Approvals.** A `requireApproval` tool not covered by `autoApprove` asks `onApprovalRequired` (journaled) or suspends on the `approve:<toolCallId>` signal (`ctx.approval`). Before it suspends, the `-start` activity records the request in the run's `approvalIndex` (a `PendingApprovalStore` for thread turns) and carries the tool name and input, which `listPendingSignals` reads.
 
@@ -321,6 +324,23 @@ const calculator = tool({
 `execute(input, ctx)` gets `ctx.toolCallId`, `ctx.signal` and `ctx.timeoutMs` from the engine (see [Engine contract](#engine-contract)). Mark a tool `idempotent: true` when running it twice for the same `toolCallId` is safe, and give it a `timeoutMs` to bound one call.
 
 Elevated tools (`createElevatedTool`) must `await ctx.audit({ action, target })` before acting: it writes an `intent` record to the `ToolAuditLogger` at once, and the factory writes a `completed` / `failed` record when the body settles.
+
+### Many tools: tool search
+
+Every tool an agent has is described to the model on every call, and models pick worse once they see more than a few dozen. With `toolSearch`, only the `always` tools are offered up front; the rest are loaded when the model asks for them:
+
+```ts
+const agent = agentAction({
+  name: "ops",
+  llm,
+  tools, // 200 of them
+  toolSearch: { always: ["find_jobs", "get_job_context"], maxResults: 5 },
+});
+```
+
+The engine adds one tool, `_search_tools`, whose description lists the deferred tools by name (up to about 4,000 characters of names). The model calls it with a few words or a tool name; the best matches (a word in the tool's name counts three times one in its `description` or `usage`) are loaded and offered from the next step until the turn ends. A deferred tool called before it is loaded does not run: the model gets an error result telling it to search first. `searchTools` is exported if you want to check how a query ranks your tools.
+
+Each step journals which tools were deferred and each search what it loaded, so a turn resumed after a crash or an approval offers the same tools. What a turn loaded is not carried into the thread's next turn. `_search_tools` calls show up as `tool.start` / `tool.end` events and tool spans like any other call, and do not count against `budget.maxToolCalls`.
 
 ### Telling the UI what changed
 
