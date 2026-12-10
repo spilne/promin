@@ -53,6 +53,19 @@ const listenerConnections = async () =>
     await pg.sql`SELECT pid FROM pg_stat_activity WHERE application_name = 'promin-wakeups-test'`
   ).map((r) => Number(r.pid));
 
+/**
+ * Listener connections whose LISTEN has run: idle after it. A connection
+ * shows up in pg_stat_activity before it LISTENs, and a NOTIFY sent in
+ * between never reaches it.
+ */
+const listeningConnections = async () =>
+  (
+    await pg.sql`
+      SELECT pid FROM pg_stat_activity
+      WHERE application_name = 'promin-wakeups-test'
+        AND state = 'idle' AND query LIKE 'LISTEN %'`
+  ).map((r) => Number(r.pid));
+
 function wakeups(extra?: { minReconnectMs?: number; onError?: (e: unknown) => void }) {
   return new PgWakeups({
     db: pg.db,
@@ -77,7 +90,7 @@ describe("PgWakeups", () => {
     const seen: Array<[string, string | undefined]> = [];
     const off = listener.onWake({ topic: "results", handler: (k) => seen.push(["results", k]) });
     const offSteps = listener.onWake({ topic: "steps", handler: (k) => seen.push(["steps", k]) });
-    await eventually(async () => (await listenerConnections()).length === 1);
+    await eventually(async () => (await listeningConnections()).length === 1);
 
     await sender.notify({ topic: "results", key: "42" });
     await sender.notify({ topic: "steps" });
@@ -106,8 +119,8 @@ describe("PgWakeups", () => {
         keys.push(k);
       },
     });
-    await eventually(async () => (await listenerConnections()).length === 1);
-    const [pid] = await listenerConnections();
+    await eventually(async () => (await listeningConnections()).length === 1);
+    const [pid] = await listeningConnections();
 
     await pg.sql`SELECT pg_terminate_backend(${pid!})`;
     // Reconnected on a new backend; the reconnect itself is the one wake.
@@ -174,6 +187,7 @@ describe("PgWakeups", () => {
       void worker.start();
       // The first claim runs at start; the next is a minute away.
       await new Promise((r) => setTimeout(r, 300));
+      if (workerWakeups) await eventually(async () => (await listeningConnections()).length === 1);
       const id = await queue.enqueue({ workflowId: "w", stepName: "s", input: {} });
       const settled = async () => (await queue.get(id))?.status === "completed";
       let ok = false;
@@ -200,7 +214,7 @@ describe("PgWakeups", () => {
     await pg.sql`INSERT INTO wf_workflows (workflow_id, workflow_name, input) VALUES ('sig-1', 'w', '{}'::jsonb)`;
     const keys: Array<string | undefined> = [];
     w.onWake({ topic: "signals", handler: (k) => keys.push(k) });
-    await eventually(async () => (await listenerConnections()).length === 1);
+    await eventually(async () => (await listeningConnections()).length === 1);
     await storage.deliverSignal({ workflowId: "sig-1", signalName: "go", payload: { ok: true } });
     await eventually(() => keys.includes("sig-1"));
     await w.close();
