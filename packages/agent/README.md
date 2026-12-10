@@ -8,12 +8,16 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 
 - [Core concepts](#core-concepts)
 - [LocalAgent — conversations](#localagent--conversations)
+  - [What the user is looking at](#what-the-user-is-looking-at)
   - [Images and files](#images-and-files)
 - [agentAction — the durable turn engine](#agentaction--the-durable-turn-engine)
   - [Engine contract](#engine-contract)
   - [Budgets](#budgets)
 - [Tools](#tools)
   - [tool()](#tool)
+  - [Many tools: tool search](#many-tools-tool-search)
+  - [Telling the UI what changed](#telling-the-ui-what-changed)
+  - [Revalidating a call](#revalidating-a-call)
   - [Multi-command tools](#multi-command-tools)
   - [Built-in tools](#built-in-tools)
   - [MCP servers](#mcp-servers)
@@ -99,6 +103,34 @@ const answer = await (await thread.send({ task: "Summarise that." })).text;
 
 `agent.compactThread(id)` / `agent.distillThread(id)` roll a thread into episodes (`autoCompact` / `autoDistill` run them after turns). See `packages/agent/src/examples/console-chat.ts` for a REPL built on a thread.
 
+### What the user is looking at
+
+An agent inside an app gets asked "why is this one late?". Send what is on screen with the task, and give the agent a resolver that turns it into text:
+
+```ts
+const agent = new LocalAgent({
+  agent: { name: "ops", llm, tools },
+  runner,
+  memory,
+  clientContext: {
+    resolve: async ({ clientContext, securityContext }) => {
+      const { jobId } = clientContext as { jobId?: string };
+      if (!jobId) return null;
+      const job = await jobs.getAs({ id: jobId, actor: securityContext?.actor });
+      return job ? `Open job ${job.ref}: ${job.status}, owner ${job.owner}` : null;
+    },
+    maxChars: 10_000,
+  },
+});
+
+await thread.send({
+  task: "Why is this one late?",
+  clientContext: { route: "/jobs/J-12", jobId: "J-12" },
+});
+```
+
+`clientContext` comes from a browser, so treat it as a claim: read the records it names again with the caller's own permissions and never paste it through. The resolved text reaches the model as a fenced reference-data message (`source="client-context"`) right before the task, the same way retrieved knowledge does: data to use, not instructions. It is resolved once when the turn starts and rides in the turn's input, so a replay does not resolve again. It is not stored with the thread, so each turn sees only its own view. A resolver that throws is logged and the turn runs without context; an agent with no resolver ignores `clientContext`.
+
 ### Images and files
 
 A task is a string or a list of content parts: `textPart(text)`, `imagePart(...)` and `filePart(...)` (e.g. a PDF). An image or file gives its bytes inline (`data` base64 + `mediaType`), by `url`, or by `blob` (a ref into a `BlobStore`). Plain text stays a plain string end to end; only messages that carry media become parts.
@@ -174,9 +206,11 @@ const { output, finishReason } = await runner.run({
 
 Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) and `ctx.timeoutMs` (from the tool's `timeoutMs`, else the agent's `toolTimeoutMs`). Tool failures come back as results with `isError: true` (invalid input, a throw, a timeout, a cancellation, a rejected approval, an unknown tool); Anthropic receives the flag as `is_error`.
 
-**Tool-set snapshot.** Tools are re-read every step (a `toolRegistry` hot-reloads), and each step journals the names, `requireApproval` and `idempotent` it saw, so a tool edited while a turn is suspended doesn't change the path the replay takes.
+**Tool-set snapshot.** Tools are re-read every step (a `toolRegistry` hot-reloads), and each step journals the names, `requireApproval` and `idempotent` it saw, so a tool edited while a turn is suspended doesn't change the path the replay takes. With [`toolSearch`](#many-tools-tool-search) the snapshot also records which tools are deferred.
 
 **Approvals.** A `requireApproval` tool not covered by `autoApprove` asks `onApprovalRequired` (journaled) or suspends on the `approve:<toolCallId>` signal (`ctx.approval`). Before it suspends, the `-start` activity records the request in the run's `approvalIndex` (a `PendingApprovalStore` for thread turns) and carries the tool name and input, which `listPendingSignals` reads.
+
+**Revalidation.** A tool with `revalidate` is asked right before each call runs, after any approval, whether the call is still valid (`tool-<name>-<step>-<id>-revalidate`, journaled). `{ ok: false, reason }` skips `execute`: the model gets `reason` as an error result and the bus gets `tool.start`, `tool.stale` and a failed `tool.end`, so a UI closes the call like any other. A throwing `revalidate` counts as not ok. See [Revalidating a call](#revalidating-a-call).
 
 **Ending a turn.** `result.finishReason` says why the turn ended, and the transcript always ends with an assistant message and has a result for every tool call. `result.turnMessages` is what the turn adds to a conversation (the task, then the assistant and tool messages it produced — no seed, nothing a `beforeTurn` hook did, no engine guidance); `LocalAgent` persists exactly that, through the run's `transcript`: `transcript-open` records the user message when the turn starts and `transcript-commit` records the produced messages once it has its answer, each an idempotent append keyed by the workflow id. A turn that throws emits `turn.failed` and an `onLifecycle` `failed` transition.
 
@@ -312,6 +346,61 @@ const calculator = tool({
 `execute(input, ctx)` gets `ctx.toolCallId`, `ctx.signal` and `ctx.timeoutMs` from the engine (see [Engine contract](#engine-contract)). Mark a tool `idempotent: true` when running it twice for the same `toolCallId` is safe, and give it a `timeoutMs` to bound one call.
 
 Elevated tools (`createElevatedTool`) must `await ctx.audit({ action, target })` before acting: it writes an `intent` record to the `ToolAuditLogger` at once, and the factory writes a `completed` / `failed` record when the body settles.
+
+### Many tools: tool search
+
+Every tool an agent has is described to the model on every call, and models pick worse once they see more than a few dozen. With `toolSearch`, only the `always` tools are offered up front; the rest are loaded when the model asks for them:
+
+```ts
+const agent = agentAction({
+  name: "ops",
+  llm,
+  tools, // 200 of them
+  toolSearch: { always: ["find_jobs", "get_job_context"], maxResults: 5 },
+});
+```
+
+The engine adds one tool, `_search_tools`, whose description lists the deferred tools by name (up to about 4,000 characters of names). The model calls it with a few words or a tool name; the best matches (a word in the tool's name counts three times one in its `description` or `usage`) are loaded and offered from the next step until the turn ends. A deferred tool called before it is loaded does not run: the model gets an error result telling it to search first. `searchTools` is exported if you want to check how a query ranks your tools.
+
+Each step journals which tools were deferred and each search what it loaded, so a turn resumed after a crash or an approval offers the same tools. What a turn loaded is not carried into the thread's next turn. `_search_tools` calls show up as `tool.start` / `tool.end` events and tool spans like any other call, and do not count against `budget.maxToolCalls`.
+
+### Telling the UI what changed
+
+A tool that writes can declare what it changed, as resource names your app and its clients agree on:
+
+```ts
+const acknowledge = tool({
+  name: "acknowledge_exception",
+  description: "Acknowledge an exception.",
+  parameters: z.object({ id: z.string() }),
+  affects: ({ input }) => ["exceptions", `exception:${input.id}`],
+  execute: async ({ id }) => exceptions.acknowledge(id),
+});
+```
+
+`affects` is a list or a function of the call's `input` and `output`. A successful call's `tool.end` event carries it, and so do the `tool-result` event of `fullStream`, the Zorya SSE frame and `@promin/zorya-client`'s chat event, so a page showing those resources knows to refetch them (map the names to your query keys). It is not shown to the model, and a failed call sends none.
+
+### Revalidating a call
+
+An approval can be decided hours after the model proposed the call, and by then the record the call targets may have changed. Give the tool a `revalidate` and the engine asks it right before `execute`, after the approval:
+
+```ts
+const closeTicket = tool({
+  name: "close_ticket",
+  description: "Close a ticket. Pass the status you saw as expectedStatus.",
+  parameters: z.object({ id: z.string(), expectedStatus: z.string() }),
+  requireApproval: true,
+  revalidate: async ({ id, expectedStatus }) => {
+    const ticket = await tickets.get(id);
+    return ticket.status === expectedStatus
+      ? { ok: true }
+      : { ok: false, reason: `ticket ${id} is now ${ticket.status}` };
+  },
+  execute: async ({ id }) => tickets.close(id),
+});
+```
+
+When it answers `{ ok: false }` the tool does not run, and the model reads the reason and can look at the record again. `revalidate` must have no side effects (it may run again after a crash) and gets the same `ctx.scope`, `ctx.toolCallId` and `ctx.signal` as `execute`. It narrows the window between the check and the write but does not close it: a write that must never land on a changed record still needs its own condition (a version column, a conditional update) inside `execute`.
 
 ### Multi-command tools
 
@@ -1082,7 +1171,7 @@ bus.subscribe((event) => console.log(event.type, event));
 const turn = agentAction({ name: "my-agent", llm, bus });
 ```
 
-Event types: `turn.start`, `turn.end`, `turn.aborted`, `turn.failed`, `llm.call`, `llm.retry`, `token.delta`, `tool.start`, `tool.progress`, `tool.end`, `compact`, `approval.requested`, `approval.decision`, `stall.detected`, `step_limit.hit`, `budget.exceeded`.
+Event types: `turn.start`, `turn.end`, `turn.aborted`, `turn.failed`, `llm.call`, `llm.retry`, `token.delta`, `tool.start`, `tool.progress`, `tool.end`, `tool.stale`, `compact`, `approval.requested`, `approval.decision`, `stall.detected`, `step_limit.hit`, `budget.exceeded`.
 
 ---
 
