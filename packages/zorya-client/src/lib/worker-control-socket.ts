@@ -33,8 +33,10 @@ export type WorkerToServer =
       workerId: string;
       capabilities?: readonly string[];
       claimsStarts?: boolean;
+      freeSlots?: number;
     }
   | { kind: "pong" }
+  | { kind: "slots"; free: number }
   | { kind: "frame"; streamId: string; payload: unknown }
   | { kind: "reply"; requestId: string; ok: true; result?: unknown }
   | { kind: "reply"; requestId: string; ok: false; error: string };
@@ -60,6 +62,11 @@ export interface WorkerControlSocketConfig {
    * queries or agent streams is never woken for work.
    */
   claimsStarts?: boolean;
+  /**
+   * Free slots for claimed starts, sent on identify so the server's
+   * wake-ups favour workers with room (see `reportFreeSlots`).
+   */
+  freeSlots?: () => number;
   /** Worker API key, sent as `Authorization: Bearer ...` on the upgrade request. */
   apiKey?: string;
   /**
@@ -101,6 +108,9 @@ export class WorkerControlSocket {
   private readonly workerId: string;
   private readonly capabilities?: readonly string[];
   private readonly claimsStarts: boolean;
+  private readonly freeSlots?: () => number;
+  /** Free slots the server was last told on this connection. */
+  private reportedFreeSlots?: number;
   private readonly apiKey?: string;
   private readonly initialDelayMs: number;
   private readonly maxDelayMs: number;
@@ -122,6 +132,7 @@ export class WorkerControlSocket {
     this.workerId = config.workerId;
     this.capabilities = config.capabilities;
     this.claimsStarts = config.claimsStarts ?? false;
+    this.freeSlots = config.freeSlots;
     this.apiKey = config.apiKey;
     this.initialDelayMs = config.reconnectDelayMs ?? 250;
     this.maxDelayMs = config.maxReconnectDelayMs ?? 30_000;
@@ -167,6 +178,18 @@ export class WorkerControlSocket {
    */
   sendFrame(streamId: string, payload: unknown): boolean {
     return this.send({ kind: "frame", streamId, payload });
+  }
+
+  /**
+   * Tell the server how many slots are free for claimed starts, when that
+   * changed since it was last told on this connection. Returns whether a
+   * message went out.
+   */
+  reportFreeSlots(free: number): boolean {
+    if (this.state !== "open" || free === this.reportedFreeSlots) return false;
+    if (!this.send({ kind: "slots", free })) return false;
+    this.reportedFreeSlots = free;
+    return true;
   }
 
   /**
@@ -229,11 +252,14 @@ export class WorkerControlSocket {
     ws.addEventListener("open", () => {
       if (this.ws !== ws) return; // a socket replaced by stop() and a restart
       // Identify before anything else.
+      const freeSlots = this.freeSlots?.();
+      this.reportedFreeSlots = freeSlots;
       this.send({
         kind: "identify",
         workerId: this.workerId,
         capabilities: this.capabilities,
         claimsStarts: this.claimsStarts,
+        ...(freeSlots !== undefined && { freeSlots }),
       });
       this.state = "open";
       // The reconnect delay resets only once the server answers (below):

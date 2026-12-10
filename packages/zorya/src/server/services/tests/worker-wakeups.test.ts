@@ -20,9 +20,14 @@ class SocketsDouble implements WakeupSockets {
   /** Connected sockets that never claim (agent, query or control-only). */
   readonly nonClaiming = new Set<string>();
   readonly sent: Array<{ workerId: string; message: WorkerWsOutbound }> = [];
+  /** Free slots each worker reported (absent: never reported). */
+  readonly slots = new Map<string, number>();
   private readonly handlers = new Set<(e: WorkerConnectionEvent) => void>();
   claimingWorkers(): string[] {
     return [...this.connected];
+  }
+  freeSlots(workerId: string): number | undefined {
+    return this.slots.get(workerId);
   }
   send(params: { workerId: string; message: WorkerWsOutbound }): boolean {
     if (!this.connected.has(params.workerId) && !this.nonClaiming.has(params.workerId)) {
@@ -36,8 +41,9 @@ class SocketsDouble implements WakeupSockets {
     return () => this.handlers.delete(handler);
   }
   /** Simulate a worker identifying on its socket. */
-  identify(workerId: string, params: { claimsStarts?: boolean } = {}): void {
+  identify(workerId: string, params: { claimsStarts?: boolean; freeSlots?: number } = {}): void {
     const claimsStarts = params.claimsStarts ?? true;
+    if (params.freeSlots !== undefined) this.slots.set(workerId, params.freeSlots);
     (claimsStarts ? this.connected : this.nonClaiming).add(workerId);
     for (const h of this.handlers) h({ workerId, connected: true, claimsStarts });
   }
@@ -240,6 +246,57 @@ describe("WorkerWakeups — how many", () => {
     // Two per start (1 + margin), a different pair each time, covering the fleet.
     for (const r of rounds) expect(r).toHaveLength(2);
     expect(new Set(rounds.flat()).size).toBe(10);
+    wakeups.stop();
+  });
+
+  it("skips workers that reported no free slots", async () => {
+    const { sockets, connect, notifyApart, wakeups } = setup();
+    for (const id of ["full-1", "full-2", "room"]) await connect(id, [ad("x")]);
+    sockets.slots.set("full-1", 0);
+    sockets.slots.set("full-2", 0);
+    for (let i = 0; i < 4; i++) {
+      const s = start("x");
+      await notifyApart(s);
+      wakeups.claimed([s]);
+    }
+    expect(sockets.counts()).toEqual({ room: 4 });
+    wakeups.stop();
+  });
+
+  it("wakes none while every matching worker is full, and follows up once one has room", async () => {
+    const { sockets, connect, wakeups, clock } = setup({ followUpMs: 250 });
+    for (const id of ["a", "b"]) await connect(id, [ad("x")]);
+    sockets.slots.set("a", 0);
+    sockets.slots.set("b", 0);
+    wakeups.notify(start("x"));
+    await wakeups.idle();
+    expect(sockets.sent).toEqual([]);
+
+    sockets.slots.set("b", 2);
+    clock.advance(250);
+    await wakeups.idle();
+    await new Promise((r) => setImmediate(r));
+    expect(sockets.counts()).toEqual({ b: 1 });
+    wakeups.stop();
+  });
+
+  it("sizes a send by free slots: a worker with room for all its starts is enough", async () => {
+    const { sockets, connect, wakeups } = setup();
+    const fleet = Array.from({ length: 10 }, (_, i) => `w${i}`);
+    for (const id of fleet) await connect(id, [ad("x")]);
+    for (const id of fleet) sockets.slots.set(id, 8);
+    // Five starts in one send: one worker's eight slots cover them, plus the margin.
+    for (let i = 0; i < 5; i++) wakeups.notify(start("x"));
+    await wakeups.idle();
+    expect(Object.keys(sockets.counts())).toHaveLength(2);
+    wakeups.stop();
+  });
+
+  it("does not wake a worker that identifies with no free slots", async () => {
+    const { sockets, wakeups } = setup();
+    sockets.identify("busy", { freeSlots: 0 });
+    sockets.identify("idle", { freeSlots: 4 });
+    expect(sockets.counts()).toEqual({ idle: 1 });
     wakeups.stop();
   });
 

@@ -483,6 +483,7 @@ export class ZoryaWorker {
         workerId: this.workerId,
         capabilities: this.config.capabilities,
         claimsStarts: this.claims !== undefined,
+        freeSlots: () => Math.max(0, this.freeSlots()),
         apiKey: this.client.apiKey,
         reconnectDelayMs: csCfg.reconnectDelayMs,
         maxReconnectDelayMs: csCfg.maxReconnectDelayMs,
@@ -871,6 +872,8 @@ export class ZoryaWorker {
       return "idle";
     }
     for (const claim of claims) this.launch(claim);
+    // The server routes wake-ups to workers with room.
+    this.control?.reportFreeSlots(Math.max(0, this.freeSlots()));
     return claims.length === limit ? "again" : "idle";
   }
 

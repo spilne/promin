@@ -6,7 +6,7 @@
 // Covered: a notified worker claims without waiting for its poll; a lost
 // notification falls back to the poll; a burst is coalesced; wake-ups
 // follow the workflow name and version; a worker with every slot busy
-// ignores the wake and claims once a slot frees.
+// (it reports its free slots) is not woken and claims once a slot frees.
 // ---------------------------------------------------------------------------
 
 import { afterEach, describe, expect, it } from "bun:test";
@@ -316,7 +316,7 @@ describe("worker wake-ups", () => {
     expect(spent).toBeLessThan(POLL_MS);
   });
 
-  it("a worker with every slot busy ignores the wake, then claims when a slot frees", async () => {
+  it("a worker with every slot busy is not woken, then claims when a slot frees", async () => {
     const dep = deploy();
     const gates: Array<() => void> = [];
     const gated = workflow<number>({ name: "gated" })
@@ -328,13 +328,19 @@ describe("worker wake-ups", () => {
     const w = dep.worker({ workflows: asDefs(gated), workerId: "w1", concurrency: 1 });
     await dep.ready([w]);
 
+    expect(dep.server.workerWs.freeSlots("w1")).toBe(1);
     await dep.queued.trigger("gated", 1, { workflowId: "g-1" });
     await driveUntil({ clock: dep.clock, done: () => gates.length === 1 });
+    // The claim that filled the slot told the server.
+    await driveUntil({ clock: dep.clock, done: () => dep.server.workerWs.freeSlots("w1") === 0 });
     const busy = w.stats;
 
     await dep.queued.trigger("gated", 2, { workflowId: "g-2" });
-    await driveUntil({ clock: dep.clock, done: () => w.stats.wakeups > busy.wakeups });
-    expect(w.stats.wakeupsIgnored - busy.wakeupsIgnored).toBe(1);
+    for (let i = 0; i < 10; i++) {
+      await settle(dep.clock);
+      dep.clock.advance(50);
+    }
+    expect(w.stats.wakeups).toBe(busy.wakeups);
     expect(w.stats.claimCalls).toBe(busy.claimCalls);
 
     gates.shift()!();
@@ -345,6 +351,8 @@ describe("worker wake-ups", () => {
       clock: dep.clock,
       done: async () => (await dep.status("g-2")) === "completed",
     });
+    // The claim after the last run found nothing and reported the slot free.
+    await driveUntil({ clock: dep.clock, done: () => dep.server.workerWs.freeSlots("w1") === 1 });
   });
 
   it("wakes a few of many idle workers per trigger, not the whole fleet", async () => {

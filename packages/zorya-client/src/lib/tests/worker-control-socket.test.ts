@@ -140,3 +140,44 @@ describe("WorkerControlSocket reconnects", () => {
     expect(clock.pendingCount()).toBe(0);
   });
 });
+
+describe("WorkerControlSocket free slots", () => {
+  it("sends free slots on identify, then only when they change, and afresh after a reconnect", async () => {
+    FakeSocket.created = [];
+    const clock = FakeWallClock.create(0);
+    let free = 3;
+    const socket = new WorkerControlSocket({
+      url: "http://zorya.test",
+      workerId: "w1",
+      claimsStarts: true,
+      freeSlots: () => free,
+      reconnectDelayMs: 100,
+      WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+      clock,
+    });
+    // Not open yet: nothing to send on.
+    expect(socket.reportFreeSlots(2)).toBe(false);
+    socket.start();
+    const first = FakeSocket.created[0]!;
+    first.emit("open");
+    expect(first.sent[0]).toEqual({
+      kind: "identify",
+      workerId: "w1",
+      claimsStarts: true,
+      freeSlots: 3,
+    });
+    expect(socket.reportFreeSlots(3)).toBe(false);
+    expect(socket.reportFreeSlots(0)).toBe(true);
+    expect(socket.reportFreeSlots(0)).toBe(false);
+    expect(first.sent.slice(1)).toEqual([{ kind: "slots", free: 0 }]);
+
+    free = 1;
+    first.emit("close");
+    await elapse(clock, 200);
+    const second = FakeSocket.created[1]!;
+    second.emit("open");
+    expect(second.sent[0]).toMatchObject({ kind: "identify", freeSlots: 1 });
+    expect(socket.reportFreeSlots(1)).toBe(false);
+    await socket.stop();
+  });
+});

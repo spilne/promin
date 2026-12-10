@@ -112,6 +112,30 @@ describe("WorkerWebSocketServer — inbound validation", () => {
     ]);
   });
 
+  it("keeps the free slots a worker reports on identify and in slots messages", () => {
+    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const ws = open(server);
+    // Before identify, a slots message names no worker: ignored.
+    raw(server, ws, '{"kind":"slots","free":9}');
+    raw(server, ws, '{"kind":"identify","workerId":"w1","claimsStarts":true,"freeSlots":4}');
+    expect(server.freeSlots("w1")).toBe(4);
+    raw(server, ws, '{"kind":"slots","free":0}');
+    expect(server.freeSlots("w1")).toBe(0);
+    raw(server, open(server), '{"kind":"identify","workerId":"silent","claimsStarts":true}');
+    expect(server.freeSlots("silent")).toBeUndefined();
+    expect(server.freeSlots("gone")).toBeUndefined();
+  });
+
+  it("rejects a slots message with a negative or fractional count", () => {
+    for (const frame of ['{"kind":"slots","free":-1}', '{"kind":"slots","free":1.5}']) {
+      const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+      const ws = open(server);
+      raw(server, ws, '{"kind":"identify","workerId":"w1"}');
+      raw(server, ws, frame);
+      expect(ws.closed?.code).toBe(1008);
+    }
+  });
+
   it("contains a throwing subscriber and reports nothing fatal", () => {
     const errors: unknown[] = [];
     const server = new WorkerWebSocketServer({

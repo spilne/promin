@@ -1585,14 +1585,16 @@ What the worker does:
   advertises the workflows and versions it hosts;
 - claims starts of those workflows as soon as Zorya makes them claimable:
   Zorya sends a small "work available" message over the `/ws/worker`
-  control socket to about as many connected workers as there are new
-  starts (round-robin among those that host the run's workflow and
-  version; a burst is coalesced into a few messages), and they claim at
-  once. A start still unclaimed 250 ms later (the woken workers were busy)
-  wakes every matching worker. A claim takes at most as many starts as the
-  worker has free slots and claims again at once while batches come back
-  full; a worker with every slot busy ignores the message, since a freed
-  slot claims anyway. Polling stays the fallback for a lost message or a
+  control socket to connected workers with room for the new starts
+  (round-robin among those that host the run's workflow and version, until
+  their free slots cover the starts, plus one; a burst is coalesced into a
+  few messages), and they claim at once. The worker reports its free slots
+  when it connects and after each claim that changed them; one with every
+  slot busy is not woken, since a freed slot claims anyway. A start still
+  unclaimed 250 ms later (the woken workers were busy, a message was lost)
+  wakes as many more matching workers, plus three. A claim takes at most
+  as many starts as the worker has free slots and claims again at once
+  while batches come back full. Polling stays the fallback for a lost message or a
   start queued on another Zorya instance: every 5 s (±20% jitter) while
   the control socket is open, every 1 s while it is not (not yet
   connected, dropped, refused — reported once per outage) or with

@@ -11,8 +11,9 @@
 // Wire shape (JSON over a single WebSocket per worker):
 //
 //   Worker → Server
-//     { kind: "identify", workerId, capabilities? }
+//     { kind: "identify", workerId, capabilities?, claimsStarts?, freeSlots? }
 //     { kind: "pong" }
+//     { kind: "slots", free }                // free slots changed (wake-up routing)
 //     { kind: "frame", streamId, payload }   // unidirectional push
 //     { kind: "reply", requestId, ok: true|false, result?, error? }
 //
@@ -63,8 +64,12 @@ export const WorkerWsInboundSchema = z.union([
     capabilities: z.array(z.string().max(256)).max(256).optional(),
     /** The worker claims queued starts, so work-available wake-ups concern it. */
     claimsStarts: z.boolean().optional(),
+    /** Slots free for claimed starts now (see the `slots` message). */
+    freeSlots: z.number().int().min(0).max(1_000_000).optional(),
   }),
   z.object({ kind: z.literal("pong") }),
+  /** The worker's free slots changed: wake-ups favour workers with room. */
+  z.object({ kind: z.literal("slots"), free: z.number().int().min(0).max(1_000_000) }),
   z.object({
     kind: z.literal("frame"),
     streamId: z.string().min(1).max(1024),
@@ -119,6 +124,8 @@ interface WorkerWsData {
   workerId?: string;
   /** Identified as claiming queued starts (wake-up target). */
   claimsStarts?: boolean;
+  /** Free slots the worker last reported; absent until it does. */
+  freeSlots?: number;
   /** Last `pong` arrival time (ms). Updated on pong; checked by heartbeat tick. */
   lastPongAt: number;
   /** Closes the socket if `identify` does not arrive in time. */
@@ -447,6 +454,11 @@ export class WorkerWebSocketServer {
     return out;
   }
 
+  /** Free slots `workerId` last reported; `undefined` when it never did or is not connected. */
+  freeSlots(workerId: string): number | undefined {
+    return this.workers.get(workerId)?.data.freeSlots;
+  }
+
   // -------------------------------------------------------------------------
   // Internal
   // -------------------------------------------------------------------------
@@ -575,6 +587,8 @@ export class WorkerWebSocketServer {
         if (ws.data.workerId !== undefined && ws.data.workerId !== msg.workerId) this.forget(ws);
         ws.data.workerId = msg.workerId;
         ws.data.claimsStarts = msg.claimsStarts === true;
+        if (msg.freeSlots === undefined) delete ws.data.freeSlots;
+        else ws.data.freeSlots = msg.freeSlots;
         // Replace a prior socket that went quiet (the worker reconnected
         // before the old one's close arrived). It hits its close handler
         // later but won't evict the new entry: that checks `existing === ws`.
@@ -601,6 +615,9 @@ export class WorkerWebSocketServer {
       }
       case "pong":
         ws.data.lastPongAt = this.clock.currentTimeMs();
+        return;
+      case "slots":
+        if (ws.data.workerId !== undefined) ws.data.freeSlots = msg.free;
         return;
       case "frame": {
         if (!ws.data.workerId) return; // unidentified frame — ignore

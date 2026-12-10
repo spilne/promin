@@ -16,13 +16,18 @@
 //     advertised after the last read, or the registry forgot it) matches
 //     too, and the index is re-read on the next send — once per newly
 //     unknown worker, not on every send
-//   - how many: each send wakes about as many matching workers as it has
-//     starts (plus `WAKE_MARGIN`), taken round-robin, not every matching
-//     worker — a fleet of idle workers would otherwise answer every trigger
-//     with a claim each. A start not claimed within `followUpMs` (the woken
-//     workers were busy, a message was lost) wakes as many more, plus
-//     `FOLLOW_UP_MARGIN`, continuing the rotation, so other workers get
-//     it; after that the workers' polls cover it
+//   - room: a worker reports its free slots on identify and after each
+//     claim that changed them. One that reported none is not woken — it
+//     claims by itself when a slot frees — and one that has not reported
+//     counts as one slot
+//   - how many: each send wakes matching workers with room, taken
+//     round-robin, until their free slots cover its starts, plus
+//     `WAKE_MARGIN` workers — not every matching worker: a fleet of idle
+//     workers would otherwise answer every trigger with a claim each. A
+//     start not claimed within `followUpMs` (the woken workers were busy, a
+//     message was lost) wakes as many more, plus `FOLLOW_UP_MARGIN`,
+//     continuing the rotation, so other workers get it; after that the
+//     workers' polls cover it
 //   - coalesced: the first notice after a quiet spell is sent at once;
 //     notices within `coalesceMs` of a send merge into one trailing send
 //   - bounded: at most `MAX_PENDING_STARTS` notices wait between sends and
@@ -56,6 +61,8 @@ export interface QueuedStartNotice {
 export interface WakeupSockets {
   /** Connected workers that identified as claiming queued starts. */
   claimingWorkers(): string[];
+  /** Free slots a worker last reported; `undefined` when it has not. */
+  freeSlots(workerId: string): number | undefined;
   send(params: { workerId: string; message: WorkerWsOutbound }): boolean;
   /** Connect / disconnect of identified workers. */
   onConnection(handler: (event: WorkerConnectionEvent) => void): () => void;
@@ -161,7 +168,9 @@ export class WorkerWakeups {
     // A worker that just identified missed whatever was told before it
     // was registered: wake it once.
     this.unsubscribe = this.sockets.onConnection(({ workerId, connected, claimsStarts }) => {
-      if (connected && claimsStarts && !this.stopped) this.wake(workerId);
+      if (connected && claimsStarts && !this.stopped && this.slotsOf(workerId) > 0) {
+        this.wake(workerId);
+      }
     });
   }
 
@@ -247,7 +256,7 @@ export class WorkerWakeups {
     const connected = this.sockets.claimingWorkers();
     if (connected.length === 0) return;
     if (params.everyone) {
-      for (const workerId of connected) this.wake(workerId);
+      for (const workerId of connected) if (this.slotsOf(workerId) > 0) this.wake(workerId);
       return;
     }
     const byWorker = await this.coverageByWorker();
@@ -255,18 +264,22 @@ export class WorkerWakeups {
     const targets = new Set<string>();
     const now = this.clock.currentTimeMs();
     for (const group of params.groups) {
-      const matching = connected.filter((workerId) =>
+      const covering = connected.filter((workerId) =>
         covers({ coverage: byWorker.get(workerId), notice: group.notice }),
       );
-      if (matching.length === 0) continue;
+      if (covering.length === 0) continue;
+      const matching = covering.filter((workerId) => this.slotsOf(workerId) > 0);
       const trackable = this.tracked.size + group.workflowIds.length <= MAX_TRACKED_STARTS;
       if (!trackable) {
         for (const workerId of matching) targets.add(workerId);
         continue;
       }
+      // Tracked even when every matching worker is full: one may have
+      // room by the follow-up.
       for (const workerId of this.rotate({
         workers: matching,
-        count: group.workflowIds.length + WAKE_MARGIN,
+        slots: group.workflowIds.length,
+        margin: WAKE_MARGIN,
       })) {
         targets.add(workerId);
       }
@@ -279,15 +292,33 @@ export class WorkerWakeups {
     this.armFollowUp();
   }
 
-  /** `count` of `workers`, round-robin across sends. */
-  private rotate(params: { workers: readonly string[]; count: number }): string[] {
+  /**
+   * Workers from `workers`, round-robin across sends, until their free
+   * slots cover `slots`, then `margin` more.
+   */
+  private rotate(params: { workers: readonly string[]; slots: number; margin: number }): string[] {
     const { workers } = params;
-    const count = Math.min(params.count, workers.length);
+    if (workers.length === 0) return [];
     const start = this.cursor % workers.length;
-    this.cursor = (this.cursor + count) % 1_000_000_007;
     const out: string[] = [];
-    for (let i = 0; i < count; i++) out.push(workers[(start + i) % workers.length]!);
+    let covered = 0;
+    let extra = 0;
+    for (let i = 0; i < workers.length; i++) {
+      if (covered >= params.slots) {
+        if (extra >= params.margin) break;
+        extra++;
+      }
+      const workerId = workers[(start + i) % workers.length]!;
+      out.push(workerId);
+      covered += this.slotsOf(workerId);
+    }
+    this.cursor = (this.cursor + out.length) % 1_000_000_007;
     return out;
+  }
+
+  /** A worker's free slots for routing: one when it has not reported. */
+  private slotsOf(workerId: string): number {
+    return this.sockets.freeSlots(workerId) ?? 1;
   }
 
   private armFollowUp(): void {
@@ -330,13 +361,14 @@ export class WorkerWakeups {
         if (this.stopped) return;
         const targets = new Set<string>();
         for (const { notice, count } of due.values()) {
-          const matching = connected.filter((workerId) =>
-            covers({ coverage: byWorker.get(workerId), notice }),
+          const matching = connected.filter(
+            (workerId) =>
+              covers({ coverage: byWorker.get(workerId), notice }) && this.slotsOf(workerId) > 0,
           );
-          if (matching.length === 0) continue;
           for (const workerId of this.rotate({
             workers: matching,
-            count: count + FOLLOW_UP_MARGIN,
+            slots: count,
+            margin: FOLLOW_UP_MARGIN,
           })) {
             targets.add(workerId);
           }
