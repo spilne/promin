@@ -243,14 +243,16 @@ export interface McpClient {
   /** The server's `initialize` instructions, when it sent any. */
   readonly instructions?: string;
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]>;
-  listResources(options?: McpCallOptions): Promise<McpResourceDefinition[]>;
-  listResourceTemplates(options?: McpCallOptions): Promise<McpResourceTemplateDefinition[]>;
-  readResource(params: {
+  /** Optional for compatibility with custom connectors written before resources support. */
+  listResources?(options?: McpCallOptions): Promise<McpResourceDefinition[]>;
+  listResourceTemplates?(options?: McpCallOptions): Promise<McpResourceTemplateDefinition[]>;
+  readResource?(params: {
     readonly uri: string;
     readonly options?: McpCallOptions;
   }): Promise<McpResourceContent[]>;
-  listPrompts(options?: McpCallOptions): Promise<McpPromptDefinition[]>;
-  getPrompt(params: {
+  /** Optional for compatibility with custom connectors written before prompts support. */
+  listPrompts?(options?: McpCallOptions): Promise<McpPromptDefinition[]>;
+  getPrompt?(params: {
     readonly name: string;
     readonly arguments?: Readonly<Record<string, string>>;
     readonly options?: McpCallOptions;

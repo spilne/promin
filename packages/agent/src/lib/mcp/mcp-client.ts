@@ -21,7 +21,7 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
+import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   ErrorCode,
@@ -118,12 +118,48 @@ export function createMcpTransport(params: {
   if (credential !== undefined && params.authProvider !== undefined) {
     throw new Error(`MCP server '${server.name}' cannot use both bearer and OAuth authentication.`);
   }
+  if (params.authProvider !== undefined && Object.keys(headers).length > 0) {
+    throw new Error(
+      `MCP server '${server.name}' cannot use static headers with OAuth authentication.`,
+    );
+  }
   if (credential !== undefined) headers["authorization"] = `Bearer ${credential}`;
   return new StreamableHTTPClientTransport(new URL(server.url), {
     fetch: async (url, init) => capResponse({ response: await outbound(String(url), init), limit }),
     requestInit: { headers },
     ...(params.authProvider !== undefined && { authProvider: params.authProvider }),
   });
+}
+
+/**
+ * Complete an interactive OAuth authorization-code flow outside the hidden
+ * transport, then reconnect through the pool. The host must resolve
+ * `authProvider` for the same complete caller scope that began the flow.
+ */
+export async function completeMcpOAuth(params: {
+  readonly server: Extract<McpServerConfig, { readonly transport: "http" }>;
+  readonly authProvider: OAuthClientProvider;
+  readonly authorizationCode: string;
+  readonly policy?: OutboundPolicy;
+}): Promise<void> {
+  if (params.server.headers && Object.keys(params.server.headers).length > 0) {
+    throw new Error(
+      `MCP server '${params.server.name}' cannot use static headers with OAuth authentication.`,
+    );
+  }
+  const policy: OutboundPolicy = {
+    ...params.policy,
+    ...(params.server.allowPrivateNetwork === true && { allowPrivateNetworks: true }),
+  };
+  const outbound = createOutboundFetch({ policy, maxRedirects: 0 });
+  const result = await auth(params.authProvider, {
+    serverUrl: params.server.url,
+    authorizationCode: params.authorizationCode,
+    fetchFn: (url, init) => outbound(String(url), init),
+  });
+  if (result !== "AUTHORIZED") {
+    throw new Error(`MCP server '${params.server.name}' OAuth authorization did not complete.`);
+  }
 }
 
 /** `response` with its body cut off (as an error) past `limit` bytes. */
@@ -225,6 +261,9 @@ class SdkMcpClient implements McpClient {
   }
 
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchTools(options);
+    }
     // Cached for the connection's life; a `tools/list_changed`
     // notification drops the cache.
     this.toolList ??= this.fetchTools(options);
@@ -236,6 +275,9 @@ class SdkMcpClient implements McpClient {
   }
 
   listResources(options?: McpCallOptions): Promise<McpResourceDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchResources(options);
+    }
     this.resourceList ??= this.fetchResources(options);
     const pending = this.resourceList;
     pending.catch(() => {
@@ -269,6 +311,9 @@ class SdkMcpClient implements McpClient {
   }
 
   listResourceTemplates(options?: McpCallOptions): Promise<McpResourceTemplateDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchResourceTemplates(options);
+    }
     this.resourceTemplateList ??= this.fetchResourceTemplates(options);
     const pending = this.resourceTemplateList;
     pending.catch(() => {
@@ -319,6 +364,9 @@ class SdkMcpClient implements McpClient {
   }
 
   listPrompts(options?: McpCallOptions): Promise<McpPromptDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchPrompts(options);
+    }
     this.promptList ??= this.fetchPrompts(options);
     const pending = this.promptList;
     pending.catch(() => {
@@ -399,6 +447,10 @@ class SdkMcpClient implements McpClient {
       }
       const remaining = deadline - this.clock.currentTimeMs();
       if (remaining <= 0) throw new Error(`${params.what} did not finish in time`);
+      if (cursor !== undefined) {
+        if (cursors.has(cursor)) throw new Error(`${params.what} returned a cursor cycle`);
+        cursors.add(cursor);
+      }
       const response = await this.guard({
         signal: params.options?.signal,
         run: () => params.page(cursor, remaining),
@@ -408,8 +460,7 @@ class SdkMcpClient implements McpClient {
         throw new Error(`${params.what} returned more than ${MAX_LISTED_MCP_ITEMS} items`);
       }
       cursor = response.nextCursor;
-      if (cursor === undefined || cursors.has(cursor)) return items;
-      cursors.add(cursor);
+      if (cursor === undefined) return items;
     }
   }
 
@@ -426,6 +477,10 @@ class SdkMcpClient implements McpClient {
       const remaining = deadline - this.clock.currentTimeMs();
       if (remaining <= 0) throw new Error("tools/list did not finish in time");
       const pageCursor = cursor;
+      if (pageCursor !== undefined) {
+        if (cursors.has(pageCursor)) throw new Error("tools/list returned a cursor cycle");
+        cursors.add(pageCursor);
+      }
       const result = await this.guard({
         signal: options?.signal,
         run: () =>
@@ -445,8 +500,7 @@ class SdkMcpClient implements McpClient {
         throw new Error(`tools/list returned more than ${MAX_LISTED_TOOLS} tools`);
       }
       cursor = result.nextCursor;
-      if (cursor === undefined || cursors.has(cursor)) return tools;
-      cursors.add(cursor);
+      if (cursor === undefined) return tools;
     }
   }
 

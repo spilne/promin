@@ -81,6 +81,17 @@ describe("ZoryaMcpServers", () => {
         },
       ]),
     ).toThrow(/cannot both be set/);
+    expect(() =>
+      parseMcpServersConfig([
+        {
+          name: "docs",
+          transport: "http",
+          url: "https://mcp.example.test",
+          headers: { "x-private": "secret" },
+          oauthProviderRef: "workforce",
+        },
+      ]),
+    ).toThrow(/headers and oauthProviderRef cannot both be set/);
   });
 
   it("refuses duplicate or unsafe server names", () => {

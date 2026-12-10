@@ -112,6 +112,14 @@ export class McpCredentialRotatedError extends Error {
   }
 }
 
+/** A custom/legacy connector does not implement the requested MCP capability. */
+export class McpCapabilityUnsupportedError extends Error {
+  constructor(capability: string) {
+    super(`The MCP connector does not support ${capability}`);
+    this.name = "McpCapabilityUnsupportedError";
+  }
+}
+
 const DEFAULT_MAX_CLIENTS = 64;
 /** Groups remembered for credential rotation, beyond which the oldest are forgotten. */
 const MAX_GROUPS = 10_000;
@@ -218,27 +226,35 @@ export class McpClientPool {
         this.run({
           entry: entryFor(),
           signal: options?.signal,
-          op: (c) => c.listResources(options),
+          op: (c) => requireCapability(c, "listResources", "resources/list").call(c, options),
         }),
       listResourceTemplates: async (options) =>
         this.run({
           entry: entryFor(),
           signal: options?.signal,
-          op: (c) => c.listResourceTemplates(options),
+          op: (c) =>
+            requireCapability(c, "listResourceTemplates", "resources/templates/list").call(
+              c,
+              options,
+            ),
         }),
       readResource: async (read) =>
         this.run({
           entry: entryFor(),
           signal: read.options?.signal,
-          op: (c) => c.readResource(read),
+          op: (c) => requireCapability(c, "readResource", "resources/read").call(c, read),
         }),
       listPrompts: async (options) =>
-        this.run({ entry: entryFor(), signal: options?.signal, op: (c) => c.listPrompts(options) }),
+        this.run({
+          entry: entryFor(),
+          signal: options?.signal,
+          op: (c) => requireCapability(c, "listPrompts", "prompts/list").call(c, options),
+        }),
       getPrompt: async (prompt) =>
         this.run({
           entry: entryFor(),
           signal: prompt.options?.signal,
-          op: (c) => c.getPrompt(prompt),
+          op: (c) => requireCapability(c, "getPrompt", "prompts/get").call(c, prompt),
         }),
       callTool: async (call) =>
         this.run({ entry: entryFor(), signal: call.options?.signal, op: (c) => c.callTool(call) }),
@@ -404,6 +420,16 @@ export class McpClientPool {
     });
     return { server, authProvider };
   }
+}
+
+function requireCapability<K extends keyof McpClient>(
+  client: McpClient,
+  key: K,
+  name: string,
+): NonNullable<McpClient[K]> {
+  const method = client[key];
+  if (method === undefined || method === null) throw new McpCapabilityUnsupportedError(name);
+  return method as NonNullable<McpClient[K]>;
 }
 
 /** Wait for a call slot on `entry`, or reject when `signal` aborts first. */

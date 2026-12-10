@@ -202,4 +202,26 @@ describe("DefaultAgentToolCatalog", () => {
     const cat = new DefaultAgentToolCatalog({});
     expect(await cat.list()).toEqual({ tools: [], errors: [] });
   });
+
+  it("does not start interactive OAuth discovery without a caller scope", async () => {
+    const { pool, connections } = mcpPool({ tools: { docs: ["search"] } });
+    const cat = new DefaultAgentToolCatalog({
+      mcp: {
+        pool,
+        servers: [
+          {
+            name: "docs",
+            transport: "http",
+            url: "https://mcp.example.test",
+            oauthProviderRef: "workforce",
+          },
+        ],
+      },
+    });
+    const listing = await cat.list();
+    expect(listing.tools).toEqual([]);
+    expect(listing.errors[0]).toMatchObject({ server: "docs", code: "oauth_required" });
+    expect(connections).toHaveLength(0);
+    await pool.closeAll();
+  });
 });

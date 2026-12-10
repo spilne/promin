@@ -79,15 +79,16 @@ describe("tools/list", () => {
     await pool.closeAll();
   }, 5_000);
 
-  it("stops at a repeated cursor", async () => {
+  it("rejects a repeated cursor", async () => {
     const { pool } = hostilePool((s) =>
       s.setRequestHandler(ListToolsRequestSchema, async () => ({
         tools: [{ name: "t", inputSchema: { type: "object" } }],
         nextCursor: "same",
       })),
     );
-    const set = await createMcpTools({ handle: pool.server({ server: EVIL_SERVER }) });
-    expect(Object.keys(set.tools)).toEqual(["evil__t"]);
+    await expect(createMcpTools({ handle: pool.server({ server: EVIL_SERVER }) })).rejects.toThrow(
+      /cursor cycle/,
+    );
     await pool.closeAll();
   });
 

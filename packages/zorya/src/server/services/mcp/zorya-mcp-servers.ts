@@ -15,6 +15,7 @@
 // ---------------------------------------------------------------------------
 
 import {
+  completeMcpOAuth,
   listMcpToolCatalog,
   loadMcpToolsFromRecipe,
   McpClientPool,
@@ -102,6 +103,8 @@ export class ZoryaMcpServers {
   private readonly loadTimeoutMs: number;
   private readonly log: (line: string, detail?: unknown) => void;
   private readonly clock: WallClock;
+  private readonly outboundPolicy: OutboundPolicy | undefined;
+  private readonly resolveOAuthProvider: McpOAuthProviderFactory | undefined;
 
   constructor(config: ZoryaMcpServersConfig) {
     const seen = new Set<string>();
@@ -122,6 +125,8 @@ export class ZoryaMcpServers {
     this.loadTimeoutMs = config.loadTimeoutMs ?? DEFAULT_MCP_LOAD_TIMEOUT_MS;
     this.log = config.log ?? ((line, detail) => console.warn(line, ...(detail ? [detail] : [])));
     this.clock = config.clock ?? SystemWallClock;
+    this.outboundPolicy = config.outboundPolicy;
+    this.resolveOAuthProvider = config.resolveOAuthProvider;
     this.pool =
       config.pool ??
       new McpClientPool({
@@ -211,6 +216,39 @@ export class ZoryaMcpServers {
         credential: resolved.value,
         credentialScope: resolved.scope,
       }),
+    });
+  }
+
+  /** Exchange an interactive OAuth callback code for this exact caller scope. */
+  async completeOAuth(params: {
+    readonly server: string;
+    readonly scope: McpCallerScope | undefined;
+    readonly authorizationCode: string;
+  }): Promise<void> {
+    if (params.scope === undefined) {
+      throw new Error(`MCP server '${params.server}' OAuth completion needs the caller's scope.`);
+    }
+    const server = this.servers.find((candidate) => candidate.name === params.server);
+    if (server === undefined) throw new Error(`MCP server '${params.server}' is not allowlisted.`);
+    if (server.transport !== "http" || server.oauthProviderRef === undefined) {
+      throw new Error(`MCP server '${params.server}' is not configured for OAuth.`);
+    }
+    if (this.resolveOAuthProvider === undefined) {
+      throw new Error(
+        `MCP server '${params.server}' requires OAuth provider '${server.oauthProviderRef}', but no resolver is configured.`,
+      );
+    }
+    const authProvider = await this.resolveOAuthProvider({
+      providerRef: server.oauthProviderRef,
+      server,
+      ...(params.scope.namespaceId !== undefined && { namespaceId: params.scope.namespaceId }),
+      ...(params.scope.resourceId !== undefined && { resourceId: params.scope.resourceId }),
+    });
+    await completeMcpOAuth({
+      server,
+      authProvider,
+      authorizationCode: params.authorizationCode,
+      ...(this.outboundPolicy !== undefined && { policy: this.outboundPolicy }),
     });
   }
 

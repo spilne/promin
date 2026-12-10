@@ -784,6 +784,7 @@ export {
 } from "./mcp/mcp-tools.ts";
 export { mcpToolName, PROVIDER_TOOL_NAME } from "./mcp/mcp-tool-name.ts";
 export {
+  completeMcpOAuth,
   connectMcpClient,
   createMcpTransport,
   DEFAULT_MCP_MAX_RESPONSE_BYTES,
@@ -800,6 +801,7 @@ export {
 } from "./mcp/mcp-stdio-transport.ts";
 export { McpInputValidators, sanitizeValidationSchema } from "./mcp/mcp-schema-validator.ts";
 export {
+  McpCapabilityUnsupportedError,
   McpClientPool,
   McpCredentialRotatedError,
   McpPoolClosedError,

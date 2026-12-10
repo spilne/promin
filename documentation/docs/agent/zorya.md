@@ -1090,6 +1090,10 @@ the allowlisted, credential-resolved handle for non-tool use. It supports
 `listResources`, `listResourceTemplates`, `readResource`, `listPrompts`, and
 `getPrompt`; all use the same scoped connection, deadline, concurrency limit,
 and outbound policy as tool calls.
+After an interactive provider redirects back, call
+`mcp.completeOAuth({ server, scope, authorizationCode })` with the exact scope
+that began authorization, then retry the request. Zorya resolves the same
+scoped provider and exchanges the code without exposing the transport.
 
 `GET /api/agents/_catalog/tools` lists the allowlisted servers' tools (source,
 MCP tool name, transport, approval, idempotency) and reports servers it could

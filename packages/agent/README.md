@@ -677,6 +677,11 @@ const rendered = await handle.getPrompt({
   provider for the complete namespace/resource scope before connecting. Bearer
   `credentialRef` and OAuth are mutually exclusive; recipes cannot select a
   provider or receive its tokens.
+  For interactive authorization-code flows, resolve the provider for the
+  callback's same scope and call `completeMcpOAuth({ server, authProvider,
+authorizationCode })`; the next pooled request reconnects with its stored
+  tokens. Static server headers are refused with OAuth so they cannot leak to
+  a different authorization-server origin.
 - **Recipe endpoints**: `{ name, transport: "http", url, tools? }` entries are
   refused unless the host passes `recipeHttpServers: true`; they always
   require approval, expose at most 32 tools and never get a credential (a

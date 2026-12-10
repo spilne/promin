@@ -46,8 +46,19 @@ export const McpServerConfigSchema = z.discriminatedUnion("transport", [
       oauthProviderRef: NonEmpty.optional(),
     })
     .strict()
-    .refine((server) => !(server.credentialRef && server.oauthProviderRef), {
-      message: "credentialRef and oauthProviderRef cannot both be set",
+    .superRefine((server, ctx) => {
+      if (server.credentialRef && server.oauthProviderRef) {
+        ctx.addIssue({
+          code: "custom",
+          message: "credentialRef and oauthProviderRef cannot both be set",
+        });
+      }
+      if (server.oauthProviderRef && server.headers && Object.keys(server.headers).length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          message: "headers and oauthProviderRef cannot both be set",
+        });
+      }
     }),
 ]);
 
