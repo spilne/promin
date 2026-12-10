@@ -69,6 +69,61 @@ curl -s http://localhost:4100/api/workflows/distributed-job/runs \
   -d '{"input":{"id":1,"delayMs":250}}'
 ```
 
+## Deploy an invoice workflow
+
+Start the coordinator and opt-in invoice worker from this directory:
+
+```bash
+docker compose up --build -d central invoice-worker
+docker compose logs -f invoice-worker
+```
+
+Once the worker logs `registered review_invoice@1`, use Ctrl+C to exit the
+log viewer. An ERP integration or internal tool can then start a run:
+
+```bash
+curl -fsS -X POST http://localhost:4100/api/workflows/review_invoice/runs \
+  -H 'Authorization: Bearer dev-operator-key-change-me' \
+  -H 'Content-Type: application/json' \
+  -d '{"input":{"invoiceId":"inv_123"},"workflowId":"invoice-review-inv_123"}'
+```
+
+Fetch the run until its status is `completed`:
+
+```bash
+curl -fsS http://localhost:4100/api/runs/invoice-review-inv_123 \
+  -H 'Authorization: Bearer dev-operator-key-change-me'
+```
+
+The result is `{"invoiceId":"inv_123","decision":"needs_review"}` because
+the sample subtotal differs from the purchase order. The worker loads the
+invoice record from its own environment. Only the invoice ID and review
+summary are stored as workflow input and result. Reusing the run ID returns
+the existing run. Use a fresh run ID to rerun after changing the sample.
+`needs_review` is a review result. A human approval flow would add a durable
+wait for a signal.
+
+The worker image and entry point illustrate what a customer would deploy in
+their own environment. A real worker would replace the fixture lookup with
+a call to its private invoice service. It connects outbound to Zorya and
+needs only the worker credential. Tools that trigger or read runs use a
+separate API credential.
+
+Use `docker compose --profile invoice down` to stop the stack and its
+opt-in invoice worker while keeping the run data.
+
+### Tenant isolation
+
+This Compose project puts the invoice worker in its own container. The
+coordinator, worker credentials, queue, and run database are shared with
+the other workflow workers. The worker key authenticates the worker API
+and limits which storage methods it can call. A workflow name, version, or
+namespace does not bind that key to one tenant's runs. Use this stack with
+trusted workers. For a tenant-isolated pilot, give each tenant its own
+coordinator, credentials, and storage. A shared SaaS coordinator would
+need server-enforced tenant scopes for registration, claims, and run data
+access.
+
 ## Try the data-quality app
 
 Open <http://localhost:4300> after starting the stack. Select **Orders** or

@@ -127,6 +127,15 @@ services:
       <<: *worker-environment
       WORKER_ID: worker-four
 
+  invoice-worker:
+    <<: *worker
+    profiles: ["invoice"]
+    command: ["bun", "--conditions=@promin/source", "run", "invoice-worker.ts"]
+    environment:
+      <<: *worker-environment
+      INVOICE_RECORDS: >-
+        {"inv_123":{"subtotalCents":12500,"purchaseOrderCents":12000}}
+
   agent-one-node:
     <<: *agent
     deploy:
