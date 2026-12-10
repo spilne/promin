@@ -70,6 +70,11 @@ export {
 } from "./server/server-config.ts";
 export type { ServiceState, ServiceStatus } from "./server/service-lifecycle.ts";
 export {
+  provisionZoryaBootstrap,
+  type ZoryaBootstrapConfig,
+  type ZoryaBootstrapTenant,
+} from "./server/bootstrap.ts";
+export {
   ZoryaWorkflows,
   LocalWorkflows,
   QueuedWorkflows,

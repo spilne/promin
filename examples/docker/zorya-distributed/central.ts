@@ -47,17 +47,24 @@ const agents = new ZoryaAgents({
   },
 });
 
-const server = new ZoryaServer({
-  workflows,
-  agents,
-  apiKeys: [apiKey],
-  remoteWorkers: { apiKeys: [workerApiKey] },
-  remoteDeployments: {
+const server = ZoryaServer.builder()
+  .workflows(workflows)
+  .agents(agents)
+  .apiKeys([apiKey])
+  .remoteWorkers({ apiKeys: [workerApiKey] })
+  .namespaces(stack.namespaceRegistry)
+  .bootstrap({
+    namespaces: ["default", "demo", "docker-smoke", "data-quality-demo"].map((id) => ({ id })),
+    tenants: [
+      { id: "invoice-demo", displayName: "Invoice Demo", namespaces: [{ id: "production" }] },
+    ],
+  })
+  .remoteDeployments({
     registry: stack.remoteDeploymentRegistry,
     endpointPolicy: remoteAgentPolicy,
     sweepIntervalMs: 5_000,
-  },
-});
+  })
+  .build();
 
 const listening = server.listen({ port });
 await server.ready();

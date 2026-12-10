@@ -108,6 +108,7 @@ import {
   mountSkills,
 } from "./mount/mount-registries.ts";
 import { adoptStoredNamespaces, mountNamespaces } from "./mount/mount-namespaces.ts";
+import { bootstrapRecords, provisionBootstrapRecords } from "./bootstrap.ts";
 import { mountEvals } from "./mount/mount-evals.ts";
 import { mountMcpEndpoints } from "./mount/mount-mcp-endpoints.ts";
 import { mountRpc } from "./mount/mount-rpc.ts";
@@ -212,6 +213,7 @@ export class ZoryaServer {
 
   private readonly planes: AuthPlanes;
   private readonly lifecycle: ServiceLifecycle;
+  private bootstrapPending: boolean;
   private readonly shutdownTimeoutMs: number;
   private readonly liveStreams = new LiveStreams();
   private readonly inFlight: InFlightRequests;
@@ -236,6 +238,11 @@ export class ZoryaServer {
 
   constructor(config: ZoryaServerConfig) {
     this.requestAdmission = config.requestAdmission;
+    const bootstrap = config.bootstrap && bootstrapRecords(config.bootstrap);
+    if (bootstrap && !config.namespaces) {
+      throw new TypeError("ZoryaServer: bootstrap requires a namespace registry");
+    }
+    this.bootstrapPending = bootstrap !== undefined;
     if (
       config.agents &&
       config.insecure !== true &&
@@ -478,6 +485,17 @@ export class ZoryaServer {
       });
     }
     this.lifecycle = new ServiceLifecycle({
+      ...(bootstrap &&
+        namespaces && {
+          beforeStart: {
+            name: "bootstrap",
+            start: async () => {
+              await provisionBootstrapRecords(namespaces, bootstrap);
+              this.bootstrapPending = false;
+            },
+            stop: async () => {},
+          },
+        }),
       services: managedServices({
         workflows: this.workflows,
         security: config.security && {
@@ -890,6 +908,7 @@ export class ZoryaServer {
   private async handleRequest(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     if (this.stopping && !isProbePath(path)) return jsonError(503, "shutting_down");
+    if (this.bootstrapPending && !isProbePath(path)) return jsonError(503, "bootstrap_pending");
 
     if (isOperatorApiPath({ method: req.method, path }) || isMcpEndpointPath(path)) {
       const principal = await this.security.authenticate({

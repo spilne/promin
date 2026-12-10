@@ -79,19 +79,21 @@ docker compose logs -f invoice-worker
 ```
 
 Once the worker logs `registered review_invoice@1`, use Ctrl+C to exit the
-log viewer. An ERP integration or internal tool can then start a run:
+log viewer. The coordinator seeds the `invoice-demo` tenant and its
+`production` namespace before it becomes ready. An ERP integration or
+internal tool can then start a run:
 
 ```bash
 curl -fsS -X POST http://localhost:4100/api/workflows/review_invoice/runs \
   -H 'Authorization: Bearer dev-operator-key-change-me' \
   -H 'Content-Type: application/json' \
-  -d '{"input":{"invoiceId":"inv_123"},"workflowId":"invoice-review-inv_123"}'
+  -d '{"input":{"invoiceId":"inv_123"},"workflowId":"invoice-production-review-inv_123","namespace":"tenant:invoice-demo:production"}'
 ```
 
 Fetch the run until its status is `completed`:
 
 ```bash
-curl -fsS http://localhost:4100/api/runs/invoice-review-inv_123 \
+curl -fsS http://localhost:4100/api/runs/invoice-production-review-inv_123 \
   -H 'Authorization: Bearer dev-operator-key-change-me'
 ```
 

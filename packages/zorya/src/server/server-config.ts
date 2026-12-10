@@ -7,6 +7,7 @@ import type { OutboundPolicy, RemoteDeploymentRegistry, SecretsStorage } from "@
 import type { BlobStore, NamespaceRegistry, WallClock } from "@promin/workflow";
 import type { WorkerRegistry } from "@promin/workflow/distributed";
 import type { AuthConfig } from "./auth.ts";
+import type { ZoryaBootstrapConfig } from "./bootstrap.ts";
 import type { MetricsProvider } from "./routes/metrics.ts";
 import type { WebhookDeliveryStore, WebhookSourceConfig } from "./routes/webhooks.ts";
 import type { WorkersProvider } from "./routes/workers.ts";
@@ -259,6 +260,8 @@ export interface ZoryaServerConfig extends AuthConfig {
    * namespace is accepted and `/api/namespaces` reports `configured: false`.
    */
   namespaces?: NamespaceRegistry;
+  /** Create missing tenant and namespace records before serving work. Requires `namespaces`. */
+  bootstrap?: ZoryaBootstrapConfig;
   /**
    * Optional blob store for chat attachments (`InMemoryBlobStore`,
    * `FileSystemBlobStore`, `S3BlobStore`, `SqliteBlobStore`,

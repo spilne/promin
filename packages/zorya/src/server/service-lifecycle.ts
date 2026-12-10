@@ -31,6 +31,8 @@ export interface ServiceStatus {
 
 export interface ServiceLifecycleConfig {
   services: ReadonlyArray<ManagedService>;
+  /** Complete this startup service before attempting the other services. */
+  beforeStart?: ManagedService;
   /** Time source for retry backoff. Default: `SystemWallClock`. */
   clock?: WallClock;
   /** Delay before the first retry (ms). Doubles per failure. Default: 500. */
@@ -51,6 +53,7 @@ interface Entry {
 
 export class ServiceLifecycle {
   private readonly entries: Entry[];
+  private readonly beforeStart?: Entry;
   private readonly clock: WallClock;
   private readonly initialRetryDelayMs: number;
   private readonly maxRetryDelayMs: number;
@@ -64,6 +67,13 @@ export class ServiceLifecycle {
       service,
       status: { name: service.name, state: "pending", attempts: 0 },
     }));
+    if (config.beforeStart) {
+      this.beforeStart = {
+        service: config.beforeStart,
+        status: { name: config.beforeStart.name, state: "pending", attempts: 0 },
+      };
+      this.entries.unshift(this.beforeStart);
+    }
     this.clock = config.clock ?? SystemWallClock;
     this.initialRetryDelayMs = config.initialRetryDelayMs ?? 500;
     this.maxRetryDelayMs = config.maxRetryDelayMs ?? 30_000;
@@ -74,7 +84,8 @@ export class ServiceLifecycle {
   start(): void {
     if (this.started || this.stopped) return;
     this.started = true;
-    for (const entry of this.entries) this.attempt(entry);
+    if (this.beforeStart) this.attempt(this.beforeStart);
+    else this.startServices();
     this.settleWaiters();
   }
 
@@ -130,6 +141,7 @@ export class ServiceLifecycle {
         if (this.stopped) return;
         entry.status.state = "started";
         delete entry.status.lastError;
+        if (entry === this.beforeStart) this.startServices();
         this.settleWaiters();
       } catch (err) {
         if (this.stopped) return;
@@ -150,6 +162,12 @@ export class ServiceLifecycle {
     void attempt.finally(() => {
       if (entry.attempt === attempt) entry.attempt = undefined;
     });
+  }
+
+  private startServices(): void {
+    for (const entry of this.entries) {
+      if (entry !== this.beforeStart) this.attempt(entry);
+    }
   }
 
   private settleWaiters(): void {

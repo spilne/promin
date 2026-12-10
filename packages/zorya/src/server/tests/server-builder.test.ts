@@ -105,6 +105,7 @@ describe("ZoryaServer.builder()", () => {
       mcp: stub<ZoryaMcpServers>("mcp"),
       mcpEndpoints: stub<ZoryaMcpEndpoints>("mcpEndpoints"),
       namespaces: new InMemoryNamespaceRegistry(),
+      bootstrap: { namespaces: [{ id: "demo" }] },
       blobs: new InMemoryBlobStore(),
       workflowBuilder: stub<ZoryaWorkflowBuilder>("workflowBuilder"),
       webhooks: { sources: { github: stub("github-source") } },
@@ -148,6 +149,7 @@ describe("ZoryaServer.builder()", () => {
       .mcp(expected.mcp)
       .mcpEndpoints(expected.mcpEndpoints)
       .namespaces(expected.namespaces)
+      .bootstrap(expected.bootstrap)
       .blobs(expected.blobs)
       .workflowBuilder(expected.workflowBuilder)
       .webhooks(expected.webhooks)

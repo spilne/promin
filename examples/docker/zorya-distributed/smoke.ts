@@ -21,13 +21,16 @@ const apiKey = required("ZORYA_API_KEY");
 const workflowRuns = Number(process.env.SMOKE_WORKFLOW_RUNS ?? 64);
 const agentInvocations = Number(process.env.SMOKE_AGENT_INVOCATIONS ?? 40);
 const agents = ["research-agent", "support-agent"] as const;
+const poolWorkerIds = new Set(["worker-one", "worker-two", "worker-three", "worker-four"]);
 let workerBaseline = new Map<string, number>();
 
 await waitFor("coordinator readiness", async () => (await fetch(`${baseUrl}/api/ready`)).ok);
 await waitFor("four online workers", async () => {
   const body = await api<{ workers: WorkerDto[] }>("/api/workers");
-  const online = body.workers.filter((worker) => worker.status === "online");
-  if (online.length !== 4) return false;
+  const online = body.workers.filter(
+    (worker) => worker.status === "online" && poolWorkerIds.has(worker.workerId),
+  );
+  if (online.length !== poolWorkerIds.size) return false;
   workerBaseline = new Map(
     online.map((worker) => [worker.workerId, worker.completedCount ?? 0] as const),
   );
@@ -142,9 +145,11 @@ const workflowElapsedMs = performance.now() - workflowStarted;
 
 await waitFor("work distributed to all workers", async () => {
   const body = await api<{ workers: WorkerDto[] }>("/api/workers");
-  const online = body.workers.filter((worker) => worker.status === "online");
+  const online = body.workers.filter(
+    (worker) => worker.status === "online" && poolWorkerIds.has(worker.workerId),
+  );
   return (
-    online.length === 4 &&
+    online.length === poolWorkerIds.size &&
     online.every(
       (worker) =>
         (worker.completedCount ?? 0) > (workerBaseline.get(worker.workerId) ?? Number.MAX_VALUE),

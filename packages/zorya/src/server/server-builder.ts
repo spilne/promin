@@ -5,6 +5,7 @@
 
 import type { SecretsStorage } from "@promin/agent";
 import type { BlobStore, NamespaceRegistry, WallClock } from "@promin/workflow";
+import type { ZoryaBootstrapConfig } from "./bootstrap.ts";
 import type { MetricsProvider } from "./routes/metrics.ts";
 import type { WorkersProvider } from "./routes/workers.ts";
 import { ZoryaServer } from "./server.ts";
@@ -271,6 +272,11 @@ export class ZoryaServerBuilder {
   /** Namespace registry: `/api/namespaces`, and only registered, active namespaces take new work. */
   namespaces(namespaces: NamespaceRegistry): this {
     return this.set({ namespaces });
+  }
+
+  /** Provision missing tenant and namespace records at startup. */
+  bootstrap(bootstrap: ZoryaBootstrapConfig): this {
+    return this.set({ bootstrap });
   }
 
   /** Blob store for chat attachments: `/api/blobs`. Pass the same one to `resolveLocalAgent({ blobs })`. */

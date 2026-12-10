@@ -212,6 +212,39 @@ const server = ZoryaServer.builder()
   .build();
 ```
 
+#### Bootstrap tenants and namespaces
+
+Use `.bootstrap()` with a namespace registry to seed an installation:
+
+```ts
+const server = ZoryaServer.builder()
+  .workflows(workflows)
+  .namespaces(stack.namespaceRegistry)
+  .bootstrap({
+    namespaces: [{ id: "default" }],
+    tenants: [
+      { id: "acme", displayName: "Acme", namespaces: [{ id: "production" }] },
+      { id: "globex", displayName: "Globex", namespaces: [{ id: "production" }] },
+    ],
+  })
+  .apiKeys([process.env.ZORYA_API_KEY!])
+  .build();
+```
+
+The registry stores the tenant roots `tenant:acme` and `tenant:globex`.
+Both child namespaces display as `production`, with distinct IDs
+`tenant:acme:production` and `tenant:globex:production`. Use the qualified ID
+in Zorya API calls. Tenant and child IDs use namespace ID characters with the
+colon reserved as a separator. Tenant records use the namespace registry and
+carry a `tenantId` metadata field.
+
+Bootstrap creates missing records before Zorya starts serving work. On a
+retry or restart, existing records keep their labels, metadata, and archived
+status. Keep the same IDs across replicas. A host can also call
+`provisionZoryaBootstrap(registry, config)` when creating a workspace.
+Tenant membership and access to each namespace are enforced separately
+through authorization.
+
 ### Clustering
 
 Several Zorya instances can share one set of stores. Pass the same
