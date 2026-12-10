@@ -62,6 +62,7 @@ export function containerStep(config: ContainerStepConfig): StepHandler {
           input: inputJson,
           stepName: ctx.stepName,
           workflowId: ctx.workflowId,
+          signal: ctx.signal,
         });
 
         if (result.exitCode !== 0) {

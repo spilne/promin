@@ -39,7 +39,6 @@ export class AuthPlanes {
   readonly operator: Auth;
   /** Worker plane: `/ws/worker`, `/rpc/*`, advertisements, worker protocol. */
   readonly worker: Auth;
-  private readonly operatorSecurity: boolean;
   private readonly workerCredentials: ReadonlyArray<
     WorkerCredentialScope & { readonly key: string }
   >;
@@ -60,7 +59,6 @@ export class AuthPlanes {
         ...this.workerCredentials.map((entry) => entry.key),
       ],
     });
-    this.operatorSecurity = params.operatorSecurity === true;
   }
 
   /**

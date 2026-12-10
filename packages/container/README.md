@@ -10,6 +10,11 @@ Three runtimes, same interface:
 | `DockerRuntime`       | Staging, single machine | Docker Engine       |
 | `K8sRuntime`          | Production, multi-node  | Kubernetes cluster  |
 
+`LocalProcessRuntime` and `DockerRuntime` are convenience boundaries for
+trusted hosts. `SandboxRunner` refuses them by default. Production untrusted
+execution requires `K8sRuntime`, a gVisor/Kata `RuntimeClass`, and a dedicated
+sandbox node pool.
+
 ## Quick Start
 
 ```typescript
@@ -217,3 +222,17 @@ void gpuWorker.start();
 
 await runner.run({ workflow: processVideo, workflowId: "video-1", input: { videoId: "abc" } });
 ```
+
+## Untrusted sandboxes
+
+Sandbox jobs require CPU, memory, ephemeral-storage, and wall-clock limits.
+They run non-root with a read-only filesystem, no service-account token, no
+host namespaces, and all capabilities dropped. Each session gets a
+default-deny `NetworkPolicy`; an optional `sessionEndpoint` selector opens one
+TCP destination. Cancellation deletes the Job with zero grace, terminating the
+pod's complete process tree.
+
+`SandboxRunner` adds digest-pinned images, one-time session IDs, per-namespace
+quotas, TTLs, session credential injection, and credential-free lifecycle
+audit. `createSandboxRunnerFetchHandler` is the narrow authenticated boundary
+used by the separately deployed runner service.

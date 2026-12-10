@@ -12,11 +12,14 @@ RUN mkdir -p /out && bun build --target=bun --conditions=@promin/source \
     packages/zorya-host/src/main.ts --outfile=/out/zorya-host.js
 RUN bun build --target=bun --conditions=@promin/source \
     packages/zorya-host/src/migrate.ts --outfile=/out/zorya-migrate.js
+RUN bun build --target=bun --conditions=@promin/source \
+    packages/zorya-host/src/sandbox-main.ts --outfile=/out/zorya-sandbox-runner.js
 
 FROM ${BUN_IMAGE} AS runtime
 WORKDIR /app
 COPY --from=build /out/zorya-host.js /app/zorya-host.js
 COPY --from=build /out/zorya-migrate.js /app/zorya-migrate.js
+COPY --from=build /out/zorya-sandbox-runner.js /app/zorya-sandbox-runner.js
 COPY --from=build /src/packages/zorya/dist/public /app/public
 COPY --from=build /src/packages/postgres/drizzle /app/migrations/workflow
 COPY --from=build /src/packages/zorya/security-drizzle /app/migrations/security

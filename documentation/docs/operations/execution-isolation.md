@@ -73,3 +73,24 @@ absence; cancellation of forked children; TTL cleanup; artifact prefix
 isolation; credential expiry and replay denial. The enterprise threat-model
 review owns any exception. No feature may silently fall back from `sandbox` to
 `customer-host`.
+
+## Reference implementation
+
+`@promin/container` provides the shared `SandboxRunner`. It accepts only a
+runtime declaring the sandbox boundary, digest-pinned images, bounded TTLs,
+and complete resource limits. Session IDs are single-use, concurrency is
+limited per namespace, and lifecycle audit excludes issued credentials.
+
+`K8sRuntime` creates one Job, ConfigMap, and default-deny NetworkPolicy per
+session. The pod uses gVisor or Kata, disables DNS and service links, mounts no
+service-account token, and exposes no host namespace. The only optional egress
+rule selects the session callback pod and TCP port. Storage RPC, Postgres,
+cloud metadata, the control plane, and other sandboxes remain unreachable.
+
+The Helm chart deploys the runner with its own service account and a
+namespaced Role limited to Jobs, ConfigMaps, pod logs, and NetworkPolicies.
+The Zorya service account receives no Kubernetes API permissions. Enable
+`sandboxRunner`, provision its namespace and RuntimeClass, label isolated nodes
+with `promin.dev/sandbox-node=true`, and provide a random runner shared key.
+Configure the sandbox node pool's kubelet `podPidsLimit` too; Kubernetes has no
+portable per-pod PID limit field.

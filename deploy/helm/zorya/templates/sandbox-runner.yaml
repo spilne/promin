@@ -1,0 +1,95 @@
+{{- if .Values.sandboxRunner.enabled }}
+{{- if .Values.sandboxRunner.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.sandboxRunner.namespace }}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-runner
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-runner
+  namespace: {{ .Values.sandboxRunner.namespace }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps", "pods", "pods/log"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-runner
+  namespace: {{ .Values.sandboxRunner.namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "zorya.fullname" . }}-sandbox-runner
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "zorya.fullname" . }}-sandbox-runner
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-runner
+spec:
+  replicas: {{ .Values.sandboxRunner.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "zorya.name" . }}
+      app.kubernetes.io/component: sandbox-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "zorya.name" . }}
+        app.kubernetes.io/component: sandbox-runner
+    spec:
+      serviceAccountName: {{ include "zorya.fullname" . }}-sandbox-runner
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: runner
+          image: {{ include "zorya.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["bun", "/app/zorya-sandbox-runner.js"]
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          env:
+            - { name: PORT, value: "4200" }
+            - { name: SANDBOX_NAMESPACE, value: {{ .Values.sandboxRunner.namespace | quote }} }
+            - { name: SANDBOX_RUNTIME_CLASS, value: {{ .Values.sandboxRunner.runtimeClassName | quote }} }
+            - { name: SANDBOX_MAX_CONCURRENT_PER_NAMESPACE, value: {{ .Values.sandboxRunner.maxConcurrentPerNamespace | quote }} }
+            - { name: SANDBOX_MAX_TTL_MS, value: {{ .Values.sandboxRunner.maxTtlMs | quote }} }
+            - name: SANDBOX_RUNNER_SHARED_KEY
+              valueFrom:
+                secretKeyRef: { name: {{ include "zorya.secretName" . }}, key: SANDBOX_RUNNER_SHARED_KEY }
+          ports: [{ name: http, containerPort: 4200 }]
+          livenessProbe: { httpGet: { path: /health, port: http } }
+          readinessProbe: { httpGet: { path: /health, port: http } }
+          resources:
+            {{- toYaml .Values.sandboxRunner.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zorya.fullname" . }}-sandbox-runner
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "zorya.name" . }}
+    app.kubernetes.io/component: sandbox-runner
+  ports: [{ name: http, port: 4200, targetPort: http }]
+{{- end }}

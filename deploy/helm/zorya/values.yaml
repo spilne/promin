@@ -82,11 +82,28 @@ secrets:
   sessionSecret: ""
   auditHmacKey: ""
   workerCredentialsJson: ""
+  sandboxRunnerSharedKey: ""
 
 migrations:
   enabled: true
   backoffLimit: 3
   activeDeadlineSeconds: 900
+
+sandboxRunner:
+  enabled: false
+  namespace: promin-sandboxes
+  createNamespace: false
+  runtimeClassName: gvisor
+  replicas: 2
+  maxConcurrentPerNamespace: 4
+  maxTtlMs: 900000
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
 
 nodeSelector: {}
 tolerations: []

@@ -9,6 +9,9 @@
   "exclude": ["src/**/*.test.ts"],
   "references": [
     {
+      "path": "../container/tsconfig.lib.json"
+    },
+    {
       "path": "../zorya/tsconfig.lib.json"
     },
     {

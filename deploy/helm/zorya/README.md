@@ -31,3 +31,11 @@ Prometheus scrapes `/metrics`; OTLP traces and metrics use the standard
 `OTEL_EXPORTER_OTLP_*` settings. Logs are JSON and carry request, trace and
 span IDs. Optional channels such as Slack belong in a small custom host that
 imports this package and adds the channel through `ZoryaServer.builder()`.
+
+## Sandbox runner
+
+Set `sandboxRunner.enabled=true` only after provisioning the sandbox namespace,
+a gVisor/Kata RuntimeClass, and isolated nodes labelled
+`promin.dev/sandbox-node=true`. Add `SANDBOX_RUNNER_SHARED_KEY` to the existing
+Secret. The runner gets a narrow Role in the sandbox namespace; the main Zorya
+service account intentionally has no Job or pod permissions.

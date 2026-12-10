@@ -114,6 +114,7 @@ describe("ZoryaServer.builder()", () => {
       readinessTimeoutMs: 500,
       shutdownTimeoutMs: 1_000,
       startRetry: { initialDelayMs: 10, maxDelayMs: 100 },
+      requestAdmission: () => undefined,
     };
 
     const config = ZoryaServer.builder()
@@ -156,6 +157,7 @@ describe("ZoryaServer.builder()", () => {
       .readinessTimeoutMs(expected.readinessTimeoutMs)
       .shutdownTimeoutMs(expected.shutdownTimeoutMs)
       .startRetry(expected.startRetry)
+      .requestAdmission(expected.requestAdmission)
       .buildConfig();
 
     expect(config).toEqual(expected);
