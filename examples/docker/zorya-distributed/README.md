@@ -80,8 +80,10 @@ docker compose logs -f invoice-worker
 
 Once the worker logs `registered review_invoice@1`, use Ctrl+C to exit the
 log viewer. The coordinator seeds the `invoice-demo` tenant and its
-`production` namespace before it becomes ready. An ERP integration or
-internal tool can then start a run:
+`production` namespace before it becomes ready. The example explicitly
+selects `tenant:invoice-demo:production` in each trigger. If you omit
+`namespace`, Zorya uses the global namespace. An ERP integration or internal
+tool can then start a run:
 
 ```bash
 curl -fsS -X POST http://localhost:4100/api/workflows/review_invoice/runs \

@@ -238,6 +238,12 @@ in Zorya API calls. Tenant and child IDs use namespace ID characters with the
 colon reserved as a separator. Tenant records use the namespace registry and
 carry a `tenantId` metadata field.
 
+Zorya has no per-tenant default namespace. When a workflow trigger omits
+`namespace`, Zorya uses the global namespace. The top-level `default`
+namespace in the example is an ordinary namespace with that ID. To offer a
+tenant default, the host should store the choice for each tenant and pass
+its qualified namespace ID in every workflow trigger.
+
 Bootstrap creates missing records before Zorya starts serving work. On a
 retry or restart, existing records keep their labels, metadata, and archived
 status. Keep the same IDs across replicas. A host can also call
