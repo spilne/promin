@@ -33,7 +33,9 @@ import {
   QueuedWorkflows,
   RunCancelledError,
   UnknownWorkflowVersionError,
+  UnservedStartError,
   ZoryaClusterConfigError,
+  type QueuedWorkflowsErrorEvent,
 } from "../index.ts";
 
 async function flush(): Promise<void> {
@@ -58,7 +60,7 @@ async function driveUntil(params: {
 
 const steps = [{ name: "s", kind: "single", dependsOn: [] as string[] }];
 
-function setup(params: { maintenance?: boolean } = {}) {
+function setup(params: { maintenance?: boolean; errors?: QueuedWorkflowsErrorEvent[] } = {}) {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
   const storage = new InMemoryWorkflowStorage({ clock });
   const workflowStarts = new InMemoryWorkflowStartQueue({ clock });
@@ -73,6 +75,7 @@ function setup(params: { maintenance?: boolean } = {}) {
     acceptAny: true,
     wakeups: { sleepScanIntervalMs: 100, signalScanIntervalMs: 100 },
     maintenance: params.maintenance === false ? false : { intervalMs: 500, orphanGraceMs: 1_000 },
+    ...(params.errors !== undefined && { onError: (e) => params.errors!.push(e) }),
   });
   // A worker-side runner on the same storage, to put runs in real states.
   const runner = createWorkflowRunner({ storage, clock });
@@ -263,6 +266,63 @@ describe("QueuedWorkflows orphan recovery", () => {
     await driveUntil({ clock, done: async () => (await workflowStarts.list()).length === 1 });
     expect(queued.lastMaintenance?.requeued).toBe(1);
     await queued.stop();
+  });
+});
+
+describe("QueuedWorkflows unserved starts", () => {
+  it("reports a start no live worker serves once it has waited unservedAfterMs, once", async () => {
+    const errors: QueuedWorkflowsErrorEvent[] = [];
+    const { clock, workflowStarts, advertisements, workerRegistry, queued } = setup({
+      maintenance: false,
+      errors,
+    });
+    await workerRegistry.register({ workerId: "w-3", capabilities: [], concurrency: 1 });
+    await advertisements.upsert({
+      workerId: "w-3",
+      workflows: [{ name: "napper", version: "3", steps }],
+    });
+    // Served: its version, and a versionless start. Unserved: version 2.
+    await workflowStarts.enqueue({ workflowId: "v3", workflowName: "napper", version: "3" });
+    await workflowStarts.enqueue({ workflowId: "any", workflowName: "napper" });
+    await workflowStarts.enqueue({ workflowId: "v2", workflowName: "napper", version: "2" });
+
+    expect((await queued.maintain()).unserved).toBe(0);
+    expect(await queued.startWait("v2")).toMatchObject({ workflowName: "napper", version: "2" });
+    expect(await queued.startWait("v3")).toBeUndefined();
+    expect(await queued.startWait("any")).toBeUndefined();
+
+    clock.advance(10 * 60 * 1000);
+    await workerRegistry.register({ workerId: "w-3", capabilities: [], concurrency: 1 });
+    await advertisements.upsert({
+      workerId: "w-3",
+      workflows: [{ name: "napper", version: "3", steps }],
+    });
+    expect((await queued.maintain()).unserved).toBe(1);
+    expect((await queued.maintain()).unserved).toBe(1);
+    const reported = errors.filter((e) => e.error instanceof UnservedStartError);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]?.workflowId).toBe("v2");
+    expect((reported[0]?.error as UnservedStartError).version).toBe("2");
+
+    // A worker serving version 2 shows up: nothing is unserved any more.
+    await workerRegistry.register({ workerId: "w-2", capabilities: [], concurrency: 1 });
+    await advertisements.upsert({
+      workerId: "w-2",
+      workflows: [{ name: "napper", version: "2", steps }],
+    });
+    expect((await queued.maintain()).unserved).toBe(0);
+    expect(await queued.startWait("v2")).toBeUndefined();
+  });
+
+  it("a claimed start is never unserved", async () => {
+    const { workflowStarts, queued } = setup({ maintenance: false });
+    await workflowStarts.enqueue({ workflowId: "x", workflowName: "gone", version: "1" });
+    await workflowStarts.claim({
+      workflowSpecs: [{ name: "gone", versions: ["1"] }],
+      workerId: "w",
+      limit: 1,
+    });
+    expect(await queued.startWait("x")).toBeUndefined();
   });
 });
 
@@ -527,6 +587,7 @@ describe("clustered configuration", () => {
       expiredWorkers: 0,
       childWakes: 0,
       unstartable: 0,
+      unserved: 0,
       skipped: "not_leader",
     });
     expect((await a.maintain()).skipped).toBeUndefined();

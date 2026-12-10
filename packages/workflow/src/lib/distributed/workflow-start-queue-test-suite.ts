@@ -86,6 +86,23 @@ export function workflowStartQueueTestSuite(
       expect(await q.releaseClaimsOf({ workerId: "nobody" })).toEqual([]);
     });
 
+    it("find returns a run's start, or undefined", async () => {
+      const q = await make();
+      expect(await q.find({ workflowId: "a" })).toBeUndefined();
+      await q.enqueue({ workflowId: "a", workflowName: "wf", version: "3" });
+      const pending = await q.find({ workflowId: "a" });
+      expect(pending).toMatchObject({ workflowId: "a", workflowName: "wf", version: "3" });
+      expect(pending?.claimToken).toBeUndefined();
+      const [claimed] = await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
+        workerId: "w",
+        limit: 1,
+      });
+      expect((await q.find({ workflowId: "a" }))?.claimToken).toBe(claimed!.claimToken);
+      await q.complete({ id: claimed!.id, claimToken: claimed!.claimToken! });
+      expect(await q.find({ workflowId: "a" })).toBeUndefined();
+    });
+
     it("starts empty", async () => {
       const q = await make();
       expect(await q.list()).toEqual([]);

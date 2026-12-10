@@ -103,6 +103,7 @@ export function mountRuns(params: MountRunsParams): void {
     ...(advertisements !== undefined && { advertisements }),
     ...(params.namespaces !== undefined && { namespaces: params.namespaces }),
     authorizeRunContinuation: (request) => workflows.checkStoredRunSecurity(request),
+    startWait: (workflowId) => workflows.startWait(workflowId),
   };
   const runActions = new RunsService({
     storage,

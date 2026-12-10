@@ -22,7 +22,7 @@ import {
   isTerminalWorkflowStatus,
   wakeParentOfEndedRun,
 } from "@promin/workflow";
-import { findDefinition } from "./workflows/zorya-workflows.ts";
+import { findDefinition, type RunStartWait } from "./workflows/zorya-workflows.ts";
 import { runToDto, runToSummaryDto } from "../serialize.ts";
 import type { RunDto, RunListQuery, RunListResponse, StepDto } from "../api-types.ts";
 import type { WorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
@@ -42,6 +42,8 @@ export interface RunsServiceDeps {
   advertisements?: WorkflowAdvertisementRegistry;
   /** Time source for the run's `waitingOnSummary`. Default: the current time. */
   clock?: WallClock;
+  /** Why a run's queued start isn't picked up (`ZoryaWorkflows.startWait`). */
+  startWait?: (workflowId: string) => Promise<RunStartWait | undefined>;
 }
 
 /**
@@ -91,6 +93,23 @@ export class RunsService {
     const state = await this.deps.storage.loadWorkflow(id);
     if (!state) return null;
     const dto = runToDto(state, this.deps.clock?.now());
+    const startWait = isTerminalWorkflowStatus(state.status)
+      ? undefined
+      : await this.deps.startWait?.(id);
+    if (startWait !== undefined) {
+      dto.waitingOn = [
+        {
+          kind: "worker",
+          stepName: "",
+          since: startWait.since.toISOString(),
+          ...(startWait.version !== undefined && { version: startWait.version }),
+        },
+        ...dto.waitingOn,
+      ];
+      dto.waitingOnSummary =
+        `no live worker serves ${startWait.workflowName}` +
+        (startWait.version !== undefined ? ` version ${startWait.version}` : "");
+    }
     const stepDefs = await this.resolveStepDefs(state.workflowName);
     if (stepDefs.length > 0) {
       dto.steps = mergePlannedSteps(dto, stepDefs);

@@ -26,4 +26,12 @@ describe("waitChip", () => {
       tone: "neutral",
     });
   });
+
+  it("warns that no worker serves a run's version", () => {
+    expect(waitChip(wait({ kind: "worker", stepName: "", version: "1" }))).toEqual({
+      label: "no worker for version 1",
+      tone: "warning",
+    });
+    expect(waitChip(wait({ kind: "worker", stepName: "" })).label).toBe("no worker");
+  });
 });

@@ -251,6 +251,8 @@ export interface WorkflowStartQueue {
     readonly workerId: string;
     readonly reason?: string;
   }): Promise<WorkflowStartRecord[]>;
+  /** The start queued for a run, if any (pending, claimed or parked). */
+  find(params: { readonly workflowId: string }): Promise<WorkflowStartRecord | undefined>;
   /** Parked starts, oldest first (at most `limit`, default `DEFAULT_START_LIST_LIMIT`). */
   listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]>;
   /** Remove a parked start (its run was failed). False when it is not parked. */
@@ -438,6 +440,11 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
       ...(delayMs > 0 && { availableAt: this.clock.currentTimeMs() + delayMs }),
     });
     return true;
+  }
+
+  async find(params: { readonly workflowId: string }): Promise<WorkflowStartRecord | undefined> {
+    const id = this.byWorkflowId.get(params.workflowId);
+    return id === undefined ? undefined : this.records.get(id);
   }
 
   async listParked(params: WorkflowStartListParams = {}): Promise<WorkflowStartRecord[]> {

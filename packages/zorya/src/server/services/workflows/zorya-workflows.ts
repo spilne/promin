@@ -187,6 +187,15 @@ export interface ZoryaWorkflowsBaseConfig {
   cluster?: ZoryaCluster;
 }
 
+/** A run's queued start that no live worker can serve (see `ZoryaWorkflows.startWait`). */
+export interface RunStartWait {
+  /** When the start was queued. */
+  readonly since: Date;
+  readonly workflowName: string;
+  /** The version the start needs; absent for a versionless start. */
+  readonly version?: string;
+}
+
 export abstract class ZoryaWorkflows {
   /** Storage backing all run CRUD/query routes. */
   abstract readonly storage: WorkflowStorage;
@@ -357,6 +366,24 @@ export abstract class ZoryaWorkflows {
     throw new Error(
       `resume(${params.workflowId}) — no layer in the chain implements resume for this workflow`,
     );
+  }
+
+  /**
+   * Why a run's queued start isn't being picked up, when a layer of the
+   * chain knows (worker-driven runs: no live worker serves its version).
+   * Run detail shows it among the run's waits.
+   */
+  async startWait(workflowId: string): Promise<RunStartWait | undefined> {
+    for (const layer of this.chain()) {
+      const wait = await layer.layerStartWait(workflowId);
+      if (wait !== undefined) return wait;
+    }
+    return undefined;
+  }
+
+  /** Subclass: this layer's `startWait` for a run. Default: none. */
+  protected async layerStartWait(_workflowId: string): Promise<RunStartWait | undefined> {
+    return undefined;
   }
 
   /**

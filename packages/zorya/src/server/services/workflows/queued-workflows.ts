@@ -60,7 +60,7 @@ import {
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
 import type { QueuedStartNotice } from "../worker-wakeups.ts";
-import { RunCancelledError, UnknownWorkflowVersionError } from "./errors.ts";
+import { RunCancelledError, UnknownWorkflowVersionError, UnservedStartError } from "./errors.ts";
 import { assertSharedStores, leaderElectionFor, type ZoryaCluster } from "./cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, redeliverChildEndedSignals } from "./run-maintenance.ts";
 import {
@@ -70,6 +70,7 @@ import {
   findDefinition,
   resetStepsUnderLock,
   stepsFrom,
+  type RunStartWait,
   type TriggerOptions,
   type TriggerResult,
 } from "./zorya-workflows.ts";
@@ -130,10 +131,20 @@ export interface QueuedWorkflowsConfig {
    * Orphan recovery and housekeeping. `intervalMs` (default 5000) is the
    * sweep cadence; `orphanGraceMs` (default 10 000) leaves runs that
    * changed more recently alone; `workerTimeoutMs` (default 30 000)
-   * declares a worker dead (its advertisements are dropped).
+   * declares a worker dead (its advertisements are dropped);
+   * `unservedAfterMs` (default 10 min) is how long a queued start may go
+   * with no live worker serving its workflow and version before it is
+   * reported (`onError`, `QueuedMaintenanceReport.unserved`).
    * `false` disables it.
    */
-  maintenance?: false | { intervalMs?: number; orphanGraceMs?: number; workerTimeoutMs?: number };
+  maintenance?:
+    | false
+    | {
+        intervalMs?: number;
+        orphanGraceMs?: number;
+        workerTimeoutMs?: number;
+        unservedAfterMs?: number;
+      };
   /** Background failures. Default: `console.error`. */
   onError?: (event: QueuedWorkflowsErrorEvent) => void;
 }
@@ -155,6 +166,12 @@ export interface QueuedMaintenanceReport {
    */
   readonly unstartable: number;
   /**
+   * Queued starts no live worker has served for `unservedAfterMs`: no
+   * advertisement (or local definition) has their workflow and version.
+   * Each is reported once through `onError`.
+   */
+  readonly unserved: number;
+  /**
    * Set when the sweep did not run: another instance holds the
    * maintenance leadership (or this one is stopping). The counts are 0.
    */
@@ -166,6 +183,10 @@ const DEFAULT_MAINTENANCE_MS = 5_000;
 const DEFAULT_ORPHAN_GRACE_MS = 10_000;
 const DEFAULT_WORKER_TIMEOUT_MS = 30_000;
 const WORKER_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Default `maintenance.unservedAfterMs`. */
+const DEFAULT_UNSERVED_AFTER_MS = 10 * 60 * 1000;
+/** Queued starts one sweep checks for a serving worker. */
+const UNSERVED_SCAN_LIMIT = 1_000;
 /** Parked starts one sweep turns into failed runs. */
 const PARKED_BATCH = 100;
 /** How often the sweep looks for parked parents whose child-ended wake-up was lost. */
@@ -184,6 +205,9 @@ export class QueuedWorkflows extends ZoryaWorkflows {
   private readonly maintenance?: LeaderLoop;
   private readonly orphanGraceMs: number;
   private readonly workerTimeoutMs: number;
+  private readonly unservedAfterMs: number;
+  /** Start id → when the sweep (this instance's clock) first found it unserved. */
+  private readonly unservedSince = new Map<string, { since: number; reported: boolean }>();
   /** The last maintenance sweep's outcome (tests, diagnostics). */
   lastMaintenance?: QueuedMaintenanceReport;
   private lastChildWakeCheck = Number.NEGATIVE_INFINITY;
@@ -258,6 +282,7 @@ export class QueuedWorkflows extends ZoryaWorkflows {
     const maintenance = config.maintenance === false ? undefined : (config.maintenance ?? {});
     this.orphanGraceMs = maintenance?.orphanGraceMs ?? DEFAULT_ORPHAN_GRACE_MS;
     this.workerTimeoutMs = maintenance?.workerTimeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+    this.unservedAfterMs = maintenance?.unservedAfterMs ?? DEFAULT_UNSERVED_AFTER_MS;
     if (maintenance) {
       const intervalMs = maintenance.intervalMs ?? DEFAULT_MAINTENANCE_MS;
       this.maintenance = new LeaderLoop({
@@ -394,6 +419,7 @@ export class QueuedWorkflows extends ZoryaWorkflows {
         expiredWorkers: 0,
         childWakes: 0,
         unstartable: 0,
+        unserved: 0,
         skipped: "not_leader",
       };
     }
@@ -450,7 +476,87 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       if (stopped() || !(await keepGoing())) break;
       if (await this.failUnstartable(start)) unstartable++;
     }
-    return { orphans, requeued, expiredWorkers: dead.length + expired, childWakes, unstartable };
+    const unserved = await this.trackUnserved();
+    return {
+      orphans,
+      requeued,
+      expiredWorkers: dead.length + expired,
+      childWakes,
+      unstartable,
+      unserved,
+    };
+  }
+
+  /**
+   * Find the queued starts no live worker serves, and report each once it
+   * has gone unserved for `unservedAfterMs` (timed on this instance's
+   * clock from when a sweep first saw it). Returns how many are past it.
+   */
+  private async trackUnserved(): Promise<number> {
+    const now = this.clock.currentTimeMs();
+    const servable = await this.servable();
+    const seen = new Set<string>();
+    let unserved = 0;
+    for (const start of await this.workflowStarts.list({ limit: UNSERVED_SCAN_LIMIT })) {
+      if (start.claimToken !== undefined || start.parked || servable(start)) continue;
+      seen.add(start.id);
+      const entry = this.unservedSince.get(start.id) ?? { since: now, reported: false };
+      this.unservedSince.set(start.id, entry);
+      if (now - entry.since < this.unservedAfterMs) continue;
+      unserved++;
+      if (!entry.reported) {
+        entry.reported = true;
+        this.report({
+          source: "maintenance",
+          workflowId: start.workflowId,
+          error: new UnservedStartError({
+            workflowName: start.workflowName,
+            ...(start.version !== undefined && { version: start.version }),
+            forMs: now - entry.since,
+          }),
+        });
+      }
+    }
+    for (const id of this.unservedSince.keys()) if (!seen.has(id)) this.unservedSince.delete(id);
+    return unserved;
+  }
+
+  /**
+   * Whether a live worker (an advertisement) or a local definition serves
+   * a start: the names match and the start is versionless, the definition
+   * is, or the versions match. Advertisements list every hosted version,
+   * drained previous versions included.
+   */
+  private async servable(): Promise<
+    (start: { readonly workflowName: string; readonly version?: string }) => boolean
+  > {
+    const served = (await this.advertisements.distinct()).map((a) => ({
+      name: a.name,
+      version: a.version,
+    }));
+    if (this.definitions) {
+      for (const def of Object.values(this.definitions)) {
+        served.push({ name: def.name, version: def.version });
+      }
+    }
+    return (start) =>
+      served.some(
+        (s) =>
+          s.name === start.workflowName &&
+          (start.version === undefined || s.version === undefined || s.version === start.version),
+      );
+  }
+
+  /** A run whose queued start no live worker serves right now. */
+  protected override async layerStartWait(workflowId: string): Promise<RunStartWait | undefined> {
+    const start = await this.workflowStarts.find({ workflowId });
+    if (!start || start.claimToken !== undefined || start.parked) return undefined;
+    if ((await this.servable())(start)) return undefined;
+    return {
+      since: new Date(start.enqueuedAt),
+      workflowName: start.workflowName,
+      ...(start.version !== undefined && { version: start.version }),
+    };
   }
 
   /**

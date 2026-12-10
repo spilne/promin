@@ -196,7 +196,9 @@ export interface RunWaitDto {
     | "child"
     | "step-queue"
     | "activity"
-    | "retry-backoff";
+    | "retry-backoff"
+    | "worker";
+  /** The step the wait belongs to; empty for a run-level wait (`worker`). */
   stepName: string;
   /** ISO timestamp. */
   since: string;
@@ -217,6 +219,8 @@ export interface RunWaitDto {
   holder?: string;
   /** The attempt a step is running (`activity`) or that just failed (`retry-backoff`). */
   attempt?: number;
+  /** `worker` waits: the run's queued start needs a worker serving this version. */
+  version?: string;
 }
 
 export interface RunDto {

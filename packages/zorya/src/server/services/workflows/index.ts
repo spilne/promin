@@ -1,6 +1,7 @@
 export {
   ZoryaWorkflows,
   findDefinition,
+  type RunStartWait,
   type TriggerOptions,
   type TriggerResult,
 } from "./zorya-workflows.ts";
@@ -35,5 +36,6 @@ export {
   UnknownWorkflowError,
   UnknownWorkflowVersionError,
   RunCancelledError,
+  UnservedStartError,
   WorkflowIdConflictError,
 } from "./errors.ts";

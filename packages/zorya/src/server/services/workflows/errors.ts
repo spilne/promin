@@ -28,6 +28,27 @@ export class UnknownWorkflowVersionError extends Error {
 }
 
 /**
+ * A queued start no live worker has served for a while: no worker
+ * advertises its workflow at its version (the last one left, or it was
+ * never deployed). Reported by the maintenance sweep; the start stays
+ * queued and runs once a serving worker appears.
+ */
+export class UnservedStartError extends Error {
+  override readonly name = "UnservedStartError";
+  readonly workflowName: string;
+  readonly version?: string;
+  constructor(params: { workflowName: string; version?: string; forMs: number }) {
+    super(
+      `No live worker serves workflow "${params.workflowName}"` +
+        (params.version !== undefined ? ` version "${params.version}"` : "") +
+        `; its start has waited ${Math.round(params.forMs / 1000)}s`,
+    );
+    this.workflowName = params.workflowName;
+    if (params.version !== undefined) this.version = params.version;
+  }
+}
+
+/**
  * Resume refused: the run was cancelled. A cancelled run stays cancelled;
  * start a fresh run (`rerun`) to run it again.
  */

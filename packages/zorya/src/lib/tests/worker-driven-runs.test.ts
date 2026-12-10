@@ -19,6 +19,7 @@ import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
 import { ZoryaClient, ZoryaWorker, type ZoryaWorkerErrorEvent } from "@promin/zorya-client";
 import { ZoryaServer } from "../../server/server.ts";
 import type { Logger } from "../../server/server-config.ts";
+import type { RunDto } from "../../server/api-types.ts";
 import {
   QueuedWorkflows,
   RUN_UNSTARTABLE_ERROR_TAG,
@@ -436,6 +437,39 @@ describe("worker-driven runs", () => {
     expect(dep.clock.currentTimeMs() - Date.parse("2026-01-01T00:00:00Z")).toBeGreaterThan(
       4 * 60_000,
     );
+  });
+
+  it("run detail says when no live worker serves a queued run's version, until one does", async () => {
+    const dep = deploy();
+    const greet = (version: string) =>
+      workflow<string>({ name: "greet", version })
+        .step("say", () => succeed(`v${version}`))
+        .build();
+    const v2 = dep.worker({ workflows: asDefs(greet("2")), workerId: "v2" });
+    await driveUntil({ clock: dep.clock, done: async () => true, maxSteps: 5 });
+    await v2.ready();
+    // A version-1 run queued after the last version-1 worker left.
+    await dep.storage.createWorkflow({
+      workflowId: "old",
+      workflowName: "greet",
+      input: "x",
+      version: "1",
+    });
+    await dep.workflowStarts.enqueue({ workflowId: "old", workflowName: "greet", version: "1" });
+    await elapse({ clock: dep.clock, ms: 1_000 });
+
+    const res = await dep.server.handle(new Request("http://zorya.test/api/runs/old"));
+    const run = (await res.json()) as RunDto;
+    expect(run.status).toBe("pending");
+    expect(run.waitingOn[0]).toMatchObject({ kind: "worker", version: "1" });
+    expect(run.waitingOnSummary).toBe("no live worker serves greet version 1");
+
+    dep.worker({ workflows: asDefs(greet("1")), workerId: "v1" });
+    await driveUntil({
+      clock: dep.clock,
+      done: async () => (await dep.storage.loadWorkflowStatus("old"))?.status === "completed",
+    });
+    expect((await dep.storage.loadWorkflow("old"))?.result).toBe("v1");
   });
 
   it("stop({ timeoutMs }) abandons runs in flight and releases them to another worker", async () => {

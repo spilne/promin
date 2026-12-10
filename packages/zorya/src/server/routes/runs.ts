@@ -46,7 +46,11 @@ import { parseBody, parseParams, parseQuery } from "../request-validation.ts";
 import { requireActiveNamespace } from "../namespace-guard.ts";
 import { agentApprovalRefusal } from "./signals.ts";
 import type { WorkflowAdvertisementRegistry } from "@promin/workflow/distributed";
-import { RunsService, type RunActionResult } from "../services/runs-service.ts";
+import {
+  RunsService,
+  type RunActionResult,
+  type RunsServiceDeps,
+} from "../services/runs-service.ts";
 import { UnknownWorkflowError, WorkflowIdConflictError } from "../services/workflows/errors.ts";
 import { requestRunSecurityContext } from "../security/index.ts";
 import type { RunExecutionSource } from "../security/run-execution-security.ts";
@@ -94,6 +98,8 @@ export interface RunRoutesDeps {
   namespaces?: NamespaceRegistry;
   /** Time source for a run's `waitingOnSummary`. */
   clock?: WallClock;
+  /** Why a run's queued start isn't picked up (`ZoryaWorkflows.startWait`). */
+  startWait?: RunsServiceDeps["startWait"];
   /** Freshly reauthorize the stored starter before signal/token mutation. */
   authorizeRunContinuation?: RunContinuationAuthorizer;
 }
@@ -109,6 +115,7 @@ function makeService(deps: RunRoutesDeps): RunsService {
     workflows: deps.workflows,
     advertisements: deps.advertisements,
     clock: deps.clock,
+    ...(deps.startWait !== undefined && { startWait: deps.startWait }),
   });
 }
 

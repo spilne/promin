@@ -383,6 +383,13 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     });
   }
 
+  async find(params: { readonly workflowId: string }): Promise<WorkflowStartRecord | undefined> {
+    const row = this.db
+      .query<Row>(`SELECT * FROM ${this._t} WHERE workflow_id = ?`)
+      .get(params.workflowId);
+    return row ? rowToRecord(row) : undefined;
+  }
+
   async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
     const rows = this.db
       .query<Row>(

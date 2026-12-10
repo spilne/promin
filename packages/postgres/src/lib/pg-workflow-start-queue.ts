@@ -294,6 +294,15 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
     return rows.map(rowToRecord);
   }
 
+  async find(params: { readonly workflowId: string }): Promise<WorkflowStartRecord | undefined> {
+    const [row] = await this.db
+      .select()
+      .from(workflowStarts)
+      .where(eq(workflowStarts.workflowId, params.workflowId))
+      .limit(1);
+    return row ? rowToRecord(row) : undefined;
+  }
+
   async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
     const rows = await this.db
       .select()
