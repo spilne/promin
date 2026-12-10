@@ -1207,6 +1207,15 @@ export class PostgresWorkflowStorage
     });
   }
 
+  /** The database server's clock: what every process judges durable timers on. */
+  async serverTimeMs(): Promise<number> {
+    const rows = await execRaw(
+      this.db,
+      sql`SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::float8 AS now_ms`,
+    );
+    return Number((rows[0] as { now_ms: number | string }).now_ms);
+  }
+
   async tripwireWorkflow({ workflowId, reason, guard }: TripwireWorkflowParams): Promise<void> {
     await this.finishWorkflow({
       workflowId,

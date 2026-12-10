@@ -50,6 +50,7 @@ const ALWAYS_SAFE_STORAGE_METHODS: ReadonlySet<StorageMethod> = new Set<StorageM
   "findSignalTokenById",
   "listSignalTokensForWorkflow",
   "readStreamChunks",
+  "serverTimeMs",
   // Upserts and conditional transitions: a repeat changes nothing more.
   "createWorkflow",
   "saveStepResult",

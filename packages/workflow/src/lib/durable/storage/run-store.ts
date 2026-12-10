@@ -312,6 +312,18 @@ export interface WorkflowRunStore {
   tripwireWorkflow?(params: TripwireWorkflowParams): Promise<void>;
 
   /**
+   * The storage's current time (ms since the epoch): the clock durable timers
+   * are judged on — sleep wake times, signal deadlines, run deadlines — so
+   * every process agrees regardless of its own clock. A shared database
+   * answers with its server time (`clock_timestamp()` in Postgres, `TIME` in
+   * Redis); a single-host store with its injected `WallClock`.
+   *
+   * Optional (capability `serverTime`). Without it, each process uses its
+   * own clock for those timers.
+   */
+  serverTimeMs?(): Promise<number>;
+
+  /**
    * Cancel a pending, running or suspended workflow: status becomes
    * `failed` with error `"Cancelled"` and `errorTag`
    * `"WorkflowCancelledError"` (`CANCELLED_ERROR` / `CANCELLED_ERROR_TAG`).

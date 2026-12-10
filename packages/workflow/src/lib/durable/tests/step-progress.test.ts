@@ -27,8 +27,9 @@ function gate() {
 const settle = () => new Promise<void>((r) => setTimeout(r, 0));
 
 function setup() {
-  const storage = new InMemoryWorkflowStorage();
+  // The fake clock is the store's clock too: durable timers follow storage time.
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+  const storage = new InMemoryWorkflowStorage({ clock });
   const runner = createWorkflowRunner({ storage, clock, executorId: "exec-1" });
   return { storage, clock, runner };
 }
@@ -115,8 +116,9 @@ describe("waitingOn: activity and retry-backoff", () => {
   });
 
   it("an executor reports the same through the request's progress callback", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     const hold = gate();
     let calls = 0;
     const wf = workflow<unknown>({ name: "executed" })

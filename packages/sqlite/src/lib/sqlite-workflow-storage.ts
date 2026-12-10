@@ -507,6 +507,11 @@ export class SqliteWorkflowStorage
   // WorkflowStorage — CRUD
   // ---------------------------------------------------------------------------
 
+  /** One host: the injected clock is the store's clock. */
+  async serverTimeMs(): Promise<number> {
+    return this.clock.currentTimeMs();
+  }
+
   async loadWorkflowStatus(workflowId: string): Promise<WorkflowStatusSnapshot | null> {
     return this._loadStatus(workflowId);
   }

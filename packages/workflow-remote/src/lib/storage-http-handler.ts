@@ -41,6 +41,7 @@ export const RUNNER_STORAGE_METHODS: ReadonlySet<StorageMethod> = new Set<Storag
   "completeWorkflow",
   "failWorkflow",
   "tripwireWorkflow",
+  "serverTimeMs",
   "suspendWorkflow",
   "deliverSignal",
   "loadSignals",
@@ -115,6 +116,7 @@ export function createWorkflowStorageHandler(
     completeWorkflow: (p) => storage.completeWorkflow(p),
     failWorkflow: (p) => storage.failWorkflow(p),
     tripwireWorkflow: (p) => requireCapability(storage, "tripwire").tripwireWorkflow(p),
+    serverTimeMs: () => requireCapability(storage, "serverTime").serverTimeMs(),
     suspendWorkflow: (p) => storage.suspendWorkflow(p),
     deliverSignal: (p) => storage.deliverSignal(p),
     loadSignals: (p) => storage.loadSignals(p.workflowId),
@@ -264,6 +266,7 @@ const MISSING_CAPABILITY: Record<StorageCapability, string> = {
   compensationLedger:
     "storage does not implement CompensationLedgerStore — durable compensation is unsupported on this backend",
   tripwire: "storage does not implement tripwireWorkflow",
+  serverTime: "storage does not implement serverTimeMs",
   resetSteps: "storage does not implement resetSteps",
   runEvents: "storage does not implement subscribeToWorkflow",
   stepStartedEvents: "storage does not implement notifyStepStarted",

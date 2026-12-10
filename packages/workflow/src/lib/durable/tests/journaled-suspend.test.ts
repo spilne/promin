@@ -295,7 +295,9 @@ describe("ctx.signal — durable mid-step signal wait", () => {
 
 describe("DefaultSleepScanner integration with journaled sleeps", () => {
   it("scanner finds suspended journaled-sleep workflow and re-runs; ctx.sleep auto-completes", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
+    const clock = FakeWallClock.create(T0);
+    const storage = new InMemoryWorkflowStorage({ clock });
     let postSleepCalls = 0;
 
     const buildWorkflow = () =>
@@ -312,7 +314,6 @@ describe("DefaultSleepScanner integration with journaled sleeps", () => {
         .build();
 
     const wf = buildWorkflow();
-    const clock = FakeWallClock.create(T0);
     const runner = createWorkflowRunner({ storage, clock });
 
     // Kick off — suspends at sleep. ctx.sleep also calls suspendWorkflow,
@@ -359,7 +360,9 @@ describe("DefaultSleepScanner integration with journaled sleeps", () => {
 
 describe("end-to-end workflow with suspend/resume", () => {
   it("activity → sleep → activity → signal → activity — the full approval flow", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
+    const clock = FakeWallClock.create(T0);
+    const storage = new InMemoryWorkflowStorage({ clock });
     const activityCalls: Record<string, number> = { create: 0, check: 0, finalize: 0 };
 
     const wfBuilder = workflow<{ draftId: string }>({ name: "approval-flow" })
@@ -382,7 +385,6 @@ describe("end-to-end workflow with suspend/resume", () => {
       })
       .build();
 
-    const clock = FakeWallClock.create(T0);
     const runner = createWorkflowRunner({ storage, clock });
 
     // Kick off — suspends at sleep. `run()` rejects with the plain

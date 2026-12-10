@@ -16,6 +16,7 @@ import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
 import type { LeaderElection } from "./leader-election.ts";
 import { ResumeScanner, scannerTargetOf, type ScannerTarget } from "./resume-scanner.ts";
 import { hasCapability } from "../durable/storage/capabilities.ts";
+import { storageNow } from "../durable/storage-clock.ts";
 
 /**
  * Sleep scanner config: the common knobs plus what to do with a due run —
@@ -97,7 +98,8 @@ export class DefaultSleepScanner implements SleepScanner {
       resumeConcurrency: config.resumeConcurrency,
       maxRunsPerSweep: config.maxRunsPerSweep,
       find: async ({ afterWorkflowId }) => {
-        const now = clock.now();
+        // Due by the storage's clock: the one the wake times were set on.
+        const now = await storageNow({ storage, clock });
         if (hasCapability(storage, "dueTimers")) {
           const rows = await storage.listDueTimers({
             now,

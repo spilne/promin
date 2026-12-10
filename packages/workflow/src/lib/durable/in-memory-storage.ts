@@ -488,6 +488,11 @@ export class InMemoryWorkflowStorage
     this.emit({ workflowId, event: { type: "workflow-failed", error, at: now }, terminal: true });
   }
 
+  /** One host: the injected clock is the store's clock. */
+  async serverTimeMs(): Promise<number> {
+    return this.clock.currentTimeMs();
+  }
+
   async tripwireWorkflow({ workflowId, reason, guard }: TripwireWorkflowParams): Promise<void> {
     this.checkFence({ workflowId, guard });
     const wf = this.workflows.get(workflowId);

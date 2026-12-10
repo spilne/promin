@@ -163,6 +163,22 @@ export function storageTestSuite(
 
   describe("WorkflowStorage conformance", () => {
     // -------------------------------------------------------------------
+    // serverTimeMs — the clock durable timers are judged on
+    // -------------------------------------------------------------------
+
+    describe("serverTimeMs", () => {
+      it("answers a finite epoch time that does not go backwards", async () => {
+        const s = await getStorage();
+        if (!hasCapability(s, "serverTime")) return;
+        const first = await s.serverTimeMs();
+        const second = await s.serverTimeMs();
+        expect(Number.isFinite(first)).toBe(true);
+        expect(first).toBeGreaterThan(Date.parse("2000-01-01T00:00:00Z"));
+        expect(second).toBeGreaterThanOrEqual(first);
+      });
+    });
+
+    // -------------------------------------------------------------------
     // createWorkflow + loadWorkflow
     // -------------------------------------------------------------------
 

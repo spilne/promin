@@ -185,10 +185,11 @@ postgresDescribe("PostgresWorkflowStorage round trips", { migrate }, (pg) => {
     const n = await count(() =>
       createWorkflowRunner({ storage }).run({ workflow: wf, workflowId: "rt-chain", input: 0 }),
     );
-    // 20 checkpoints, plus: the lock and the load (2), the create (a
-    // three-statement transaction), the read-back of the created run, the
-    // completion, the cancel check after it, and the release.
-    expect(n).toBeLessThanOrEqual(20 + 9);
+    // 20 checkpoints, plus: the lock and the load (2), the database clock
+    // read that aligns durable timers, the create (a three-statement
+    // transaction), the read-back of the created run, the completion, the
+    // cancel check after it, and the release.
+    expect(n).toBeLessThanOrEqual(20 + 10);
   });
 
   describe("loadWorkflow", () => {

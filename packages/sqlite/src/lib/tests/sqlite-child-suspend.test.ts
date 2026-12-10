@@ -21,8 +21,9 @@ async function waitFor(predicate: () => boolean | Promise<boolean>): Promise<voi
 
 describe("SqliteWorkflowStorage — ctx.child with a suspending child", () => {
   it("resumes the parent with the child's result after the child wakes", async () => {
-    const storage = SqliteWorkflowStorage.make({ db: new Database(":memory:") });
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = SqliteWorkflowStorage.make({ db: new Database(":memory:"), clock });
     let childRuns = 0;
 
     const napper = workflow<{ v: number }>({ name: "napper" })

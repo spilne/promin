@@ -1544,6 +1544,12 @@ export class RedisWorkflowStorage
     }
   }
 
+  /** The Redis server's clock (`TIME`): what every process judges durable timers on. */
+  async serverTimeMs(): Promise<number> {
+    const [seconds, micros] = await this.redis.time();
+    return Number(seconds) * 1_000 + Math.floor(Number(micros) / 1_000);
+  }
+
   async tripwireWorkflow({ workflowId, reason, guard }: TripwireWorkflowParams): Promise<void> {
     await this.finishWorkflow({
       workflowId,

@@ -583,11 +583,12 @@ postgresDescribe("journaled step with Postgres storage", { migrate }, (pg) => {
   it("ctx.sleep durable suspend/resume end-to-end with Postgres", async () => {
     const storage = await PostgresWorkflowStorage.create({ db: pg.db });
     let postSleepCalls = 0;
+    const sleepMs = 2_000;
 
     const buildWorkflow = () =>
       workflow<{ id: string }>({ name: "pg-sleep" })
         .journaled("wait-then-do", function* (ctx) {
-          yield* ctx.sleep(50);
+          yield* ctx.sleep(sleepMs);
           yield* ctx.activity("post-sleep", async () => {
             postSleepCalls++;
             return "done";
@@ -595,18 +596,21 @@ postgresDescribe("journaled step with Postgres storage", { migrate }, (pg) => {
           return { ok: true };
         })
         .build();
-    // The runner's clock decides the wake time and when the sleep is due;
-    // it starts at the real time so app-stamped rows look ordinary.
-    const clock = FakeWallClock.create(Date.now());
+    // The wake time and when the sleep is due follow the database's clock,
+    // whatever the runner's own clock says: give the runner one that is
+    // a day behind to show it.
+    const clock = FakeWallClock.create(Date.now() - 86_400_000);
     const runner = createWorkflowRunner({ storage, clock });
 
     // Kick off — suspends at sleep.
+    const before = await storage.serverTimeMs();
     await expect(
       runner.run({ workflow: buildWorkflow(), workflowId: "pg-sleep-1", input: { id: "a" } }),
     ).rejects.toThrow(/sleeping until/);
+    const after = await storage.serverTimeMs();
     expect(postSleepCalls).toBe(0);
 
-    // Journal has a pending sleep entry.
+    // Journal has a pending sleep entry, stamped on database time.
     const pending = await storage.loadJournal({
       workflowId: "pg-sleep-1",
       stepName: "wait-then-do",
@@ -614,19 +618,19 @@ postgresDescribe("journaled step with Postgres storage", { migrate }, (pg) => {
     expect(pending).toHaveLength(1);
     expect(pending[0]!.stepType).toBe("sleep");
     expect(pending[0]!.phase).toBe("pending");
-    expect(pending[0]!.wakeAt!.getTime()).toBe(clock.currentTimeMs() + 50);
+    const wakeAt = pending[0]!.wakeAt!.getTime();
+    expect(wakeAt).toBeGreaterThanOrEqual(before + sleepMs - 5);
+    expect(wakeAt).toBeLessThanOrEqual(after + sleepMs + 5);
 
     // A re-run before the wake time stays suspended.
-    clock.advance(49);
     await expect(
       runner.run({ workflow: buildWorkflow(), workflowId: "pg-sleep-1", input: { id: "a" } }),
     ).rejects.toThrow(/sleeping until/);
     expect(postSleepCalls).toBe(0);
 
-    // Simulate the scanner firing at the wake time: re-run the workflow.
-    // ctx.sleep replay sees the pending entry and now >= wakeAt,
-    // auto-completes, and the step continues.
-    clock.advance(1);
+    // Once the database's clock passes the wake time (the scanner would
+    // fire now), a re-run completes the sleep and the step continues.
+    while ((await storage.serverTimeMs()) < wakeAt) await new Promise((r) => setTimeout(r, 50));
     const result = await runner.run({
       workflow: buildWorkflow(),
       workflowId: "pg-sleep-1",

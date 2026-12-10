@@ -12,8 +12,9 @@ import { deriveWaitingOn } from "../workflow-waits.ts";
 import type { WorkflowState } from "../workflow-state.ts";
 
 function setup() {
-  const storage = new InMemoryWorkflowStorage();
+  // The fake clock is the store's clock too: durable timers follow storage time.
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+  const storage = new InMemoryWorkflowStorage({ clock });
   const runner = createWorkflowRunner({ storage, clock });
   return { storage, clock, runner };
 }

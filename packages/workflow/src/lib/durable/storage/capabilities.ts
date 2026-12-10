@@ -31,6 +31,8 @@ export interface StorageCapabilityMap {
   compensationLedger: CompensationLedgerStore;
   /** `tripwireWorkflow`: the `.tripwire()` builder primitive. */
   tripwire: Required<Pick<WorkflowRunStore, "tripwireWorkflow">>;
+  /** `serverTimeMs`: the storage's clock, which durable timers are judged on. */
+  serverTime: Required<Pick<WorkflowRunStore, "serverTimeMs">>;
   /** `resetSteps`: `WorkflowRunner.resume(workflowId, fromStep)`. */
   resetSteps: Required<Pick<WorkflowRunStore, "resetSteps">>;
   /** `subscribeToWorkflow`: live per-run event streams. */
@@ -79,6 +81,7 @@ const CAPABILITY_METHODS: { readonly [K in StorageCapability]: readonly string[]
   stepProgress: ["saveStepProgress"],
   compensationLedger: ["beginCompensation", "saveStepCompensation"],
   tripwire: ["tripwireWorkflow"],
+  serverTime: ["serverTimeMs"],
   resetSteps: ["resetSteps"],
   runEvents: ["subscribeToWorkflow"],
   stepStartedEvents: ["notifyStepStarted"],

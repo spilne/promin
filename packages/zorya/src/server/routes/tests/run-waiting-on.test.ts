@@ -18,8 +18,9 @@ class Flaky extends TaggedError("Flaky")<{ readonly message: string }>() {}
 
 describe("GET /api/runs/:id waitingOn", () => {
   it("lists the signal wait with name, timeout and summary, and is empty once cancelled", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     const runner = createWorkflowRunner({ storage, clock });
     const wf = workflow<unknown>({ name: "approval-flow" })
       .journaled("approve", function* (ctx) {
@@ -61,8 +62,9 @@ describe("GET /api/runs/:id waitingOn", () => {
   });
 
   it("lists a running step as activity and a failed one as retry-backoff", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     const runner = createWorkflowRunner({ storage, clock, executorId: "exec-7" });
     let release!: () => void;
     const held = new Promise<void>((r) => (release = r));

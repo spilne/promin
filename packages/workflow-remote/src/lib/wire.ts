@@ -30,6 +30,7 @@ export type StorageMethod =
   | "completeWorkflow"
   | "failWorkflow"
   | "tripwireWorkflow"
+  | "serverTimeMs"
   | "suspendWorkflow"
   | "deliverSignal"
   | "loadSignals"

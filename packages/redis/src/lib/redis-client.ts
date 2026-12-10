@@ -10,6 +10,9 @@
 import type { RedisClient } from "@spilne/perfect-redis";
 
 export interface RedisStoreClient extends RedisClient {
+  /** `TIME`: the server's clock, as [seconds, microseconds]. */
+  time(): Promise<[string, string] | string[]>;
+
   // -- Sorted Set --
   zadd(key: string, ...args: Array<string | number>): Promise<number | string | null>;
   zrem(key: string, ...members: string[]): Promise<number>;

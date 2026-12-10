@@ -57,8 +57,9 @@ describe("ctx.child — lazy definition", () => {
   });
 
   it("loads again to re-attach to a child still in flight, and resumes it", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     let loads = 0;
     let before = 0;
     const napper = workflow<{ v: number }>({ name: "lazy-napper" })
@@ -97,8 +98,9 @@ describe("ctx.child — lazy definition", () => {
   });
 
   it("cancels the child's run when its definition can no longer be loaded on re-attach", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     let loadable = true;
     const napper = workflow<{ v: number }>({ name: "gone-napper" })
       .journaled("nap", function* (ctx, input) {
@@ -141,8 +143,9 @@ describe("ctx.child — lazy definition", () => {
   });
 
   it("leaves the child alone on a transient load error and re-attaches on a later run", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     let failing = false;
     let before = 0;
     const napper = workflow<{ v: number }>({ name: "flaky-napper" })

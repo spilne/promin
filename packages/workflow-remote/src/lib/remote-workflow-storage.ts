@@ -233,6 +233,11 @@ export class RemoteWorkflowStorage
     return this.call("failWorkflow", params);
   }
 
+  /** The server-side storage's clock (see `WorkflowRunStore.serverTimeMs`). */
+  serverTimeMs(): Promise<number> {
+    return this.call("serverTimeMs", {});
+  }
+
   tripwireWorkflow(params: TripwireWorkflowParams): Promise<void> {
     return this.call("tripwireWorkflow", params);
   }

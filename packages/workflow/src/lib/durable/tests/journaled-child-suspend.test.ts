@@ -17,8 +17,9 @@ import { childEndedSignalName } from "../child-wake.ts";
 
 describe("ctx.child — child suspends", () => {
   it("keeps the child entry pending, suspends the parent until the child wakes, then resumes", async () => {
-    const storage = new InMemoryWorkflowStorage();
+    // The fake clock is the store's clock too: durable timers follow storage time.
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
+    const storage = new InMemoryWorkflowStorage({ clock });
     let childNaps = 0;
     let after = 0;
 

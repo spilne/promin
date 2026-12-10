@@ -14,6 +14,7 @@ import { LosslessJsonCodec } from "@spilne/perfect-core/connect";
 import { runHookResult } from "../../shared/eff.ts";
 import { nextRetryDelayMs, type WorkflowRetryPolicy } from "../../shared/retry-policy.ts";
 import { SystemWallClock, type WallClock } from "../../shared/wall-clock.ts";
+import { storageAlignedClock } from "../storage-clock.ts";
 import {
   TripwireStorageMissingError,
   RunSecurityContextConflictError,
@@ -284,8 +285,19 @@ export async function runWorkflowOrchestration(
           namespace: runParams.namespace ?? lock.state?.namespace,
         });
         const queries = openQueryScope(workflowId);
+        // Durable timers (sleeps, signal deadlines, run deadlines) are set and
+        // judged on the storage's clock, which every process agrees on.
+        const runClock = await storageAlignedClock({ storage: ctx.storage, clock });
+        const runCtx = runClock === clock ? ctx : { ...ctx, clock: runClock };
         try {
-          const result = await runChain({ ctx, params: runParams, lock, clock, loaded, queries });
+          const result = await runChain({
+            ctx: runCtx,
+            params: runParams,
+            lock,
+            clock: runClock,
+            loaded,
+            queries,
+          });
           queries.close();
           stopTracingLock();
           return result;
