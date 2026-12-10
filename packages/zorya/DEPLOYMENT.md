@@ -112,11 +112,13 @@ import { createWorkflowRunner } from "@promin/workflow";
 import {
   PgLeaderLeaseStore,
   PgSchedulerStorage,
+  PgWakeups,
   PgWorkflowAdvertisementRegistry,
   PgWorkflowStartQueue,
   PostgresWorkerRegistry,
   PostgresWorkflowStorage,
   PostgresWorkflowVersionRegistry,
+  postgresJsListen,
 } from "@promin/postgres";
 import { createPostgresDb } from "@spilne/perfect-postgres";
 import { LocalWorkflows, QueuedWorkflows, ZoryaScheduler, ZoryaServer } from "@promin/zorya";
@@ -124,7 +126,12 @@ import { LocalWorkflows, QueuedWorkflows, ZoryaScheduler, ZoryaServer } from "@p
 const db = createPostgresDb(process.env.DATABASE_URL!);
 // Unique per instance: a pod name, a hostname, or a random id.
 const instanceId = process.env.INSTANCE_ID ?? crypto.randomUUID();
-const cluster = { instanceId, leases: new PgLeaderLeaseStore({ db }) };
+// One LISTEN connection per instance carries wake-ups between instances.
+const wakeups = new PgWakeups({
+  db,
+  connect: postgresJsListen({ url: process.env.DATABASE_URL! }),
+});
+const cluster = { instanceId, leases: new PgLeaderLeaseStore({ db }), wakeups };
 
 const storage = await PostgresWorkflowStorage.create({ db, instanceId });
 const versionRegistry = new PostgresWorkflowVersionRegistry(db);
@@ -276,24 +283,25 @@ That catches a store you forgot to share. It cannot see inside your
   agent streaming), or accept that these two features answer only for
   workers on the same instance. Everything else is unaffected.
 
-- **Worker wake-ups are per instance; polling covers the rest.** When an
+- **Worker wake-ups cross instances through `cluster.wakeups`.** When an
   instance queues a start (a trigger, a schedule tick, a sleep or signal
   wake-up, a recovery sweep, a resume), it sends "work available" over
-  `/ws/worker` only to the workers connected to _that_ instance. A worker
-  connected elsewhere finds the start at its next fallback poll (default
-  5 s ±20%), so in a cluster start latency is a few milliseconds for
-  workers on the enqueuing instance and up to one poll interval for the
-  others. To tighten it, lower `pollWorkflowStarts.intervalMs` on the
-  workers (each poll is one short claim transaction: a lookup of the
-  call's claim id, then a `SKIP LOCKED` select of claimable starts; stale
-  claims are swept at most every few seconds per instance, not per poll),
-  or route triggers and workers to
-  the same instance. There is no shared notification bus between
-  instances yet (a Postgres `LISTEN/NOTIFY` or Redis pub/sub fan-out would
-  close this gap). The follow-up wake-up of an unclaimed start only knows
-  about claims made on its own instance, so in a cluster it may wake that
-  instance's workers once more for a start claimed elsewhere (a wasted
-  claim, never a lost start). A worker whose `/ws/worker` upgrade fails
+  `/ws/worker` to the workers connected to _that_ instance that have room.
+  With `cluster.wakeups` (a `PgWakeups`, as above), a start none of them
+  can take right away (none connected, all busy, none hosting the
+  workflow) is announced to the other instances at once, and a start still
+  unclaimed at its follow-up (250 ms) is announced then; each other
+  instance wakes its own workers with room, without following up again.
+  Without `cluster.wakeups`, a worker connected elsewhere finds the start
+  at its next fallback poll (default 5 s ±20%). Either way the poll stays
+  the fallback for a lost message; to tighten it, lower
+  `pollWorkflowStarts.intervalMs` on the workers (each poll is one short
+  claim transaction: a lookup of the call's claim id, then a
+  `SKIP LOCKED` select of claimable starts; stale claims are swept at most
+  every few seconds per instance, not per poll). The follow-up wake-up of
+  an unclaimed start only knows about claims made on its own instance, so
+  in a cluster it may wake workers once more for a start claimed elsewhere
+  (a wasted claim, never a lost start). A worker whose `/ws/worker` upgrade fails
   (a proxy without WebSocket support, a key mismatch) reports it once and
   polls every second until the socket opens. `remoteWorkers.wakeups: false`
   turns the messages off; workers then still poll at the 5 s

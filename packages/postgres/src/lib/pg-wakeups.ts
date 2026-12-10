@@ -95,7 +95,7 @@ export interface PgWakeupsConfig {
   onError?: (error: unknown) => void;
 }
 
-const TOPICS: readonly WakeTopic[] = ["steps", "results", "signals"];
+const TOPICS: readonly WakeTopic[] = ["steps", "results", "signals", "starts"];
 /** NOTIFY payloads are limited to 8000 bytes; a longer key is dropped, the topic still goes out. */
 const MAX_KEY_BYTES = 4000;
 

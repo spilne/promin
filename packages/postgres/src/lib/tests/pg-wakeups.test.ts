@@ -107,6 +107,20 @@ describe("PgWakeups", () => {
     await listener.close();
   });
 
+  it("carries the starts topic between instances, with its key", async () => {
+    const listener = wakeups();
+    const sender = wakeups();
+    const keys: Array<string | undefined> = [];
+    listener.onWake({ topic: "starts", handler: (k) => keys.push(k) });
+    await eventually(async () => (await listeningConnections()).length === 1);
+    const key = JSON.stringify({ i: "A", g: [["quick", "", 2]] });
+    await sender.notify({ topic: "starts", key });
+    await eventually(() => keys.length === 1);
+    expect(keys).toEqual([key]);
+    await listener.close();
+    await eventually(async () => (await listenerConnections()).length === 0);
+  });
+
   it("reconnects with backoff after the connection is killed, and wakes subscribers once", async () => {
     const errors: unknown[] = [];
     const w = wakeups({ onError: (e) => errors.push(e) });

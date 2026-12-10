@@ -11,7 +11,7 @@ import {
   type AdvertisedWorkflow,
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
-import { WorkerWakeups, type WakeupSockets } from "../worker-wakeups.ts";
+import { WorkerWakeups, type RemoteStartGroup, type WakeupSockets } from "../worker-wakeups.ts";
 import type { WorkerConnectionEvent, WorkerWsOutbound } from "../worker-ws-server.ts";
 
 class SocketsDouble implements WakeupSockets {
@@ -93,11 +93,15 @@ function countingRegistry(clock: FakeWallClock) {
   return { registry: counting, state };
 }
 
-function setup(params: { coalesceMs?: number; followUpMs?: number; cacheMs?: number } = {}) {
+function setup(
+  params: { coalesceMs?: number; followUpMs?: number; cacheMs?: number; remote?: boolean } = {},
+) {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
   const sockets = new SocketsDouble();
   const { registry, state } = countingRegistry(clock);
   const errors: unknown[] = [];
+  /** Groups published to other instances, one array per publish. */
+  const published: RemoteStartGroup[][] = [];
   const wakeups = new WorkerWakeups({
     sockets,
     advertisements: registry,
@@ -106,6 +110,7 @@ function setup(params: { coalesceMs?: number; followUpMs?: number; cacheMs?: num
     followUpMs: params.followUpMs ?? 250,
     advertisementCacheMs: params.cacheMs ?? 0,
     onError: (e) => errors.push(e),
+    ...(params.remote && { remote: { publish: (groups) => published.push([...groups]) } }),
   });
   const connect = async (workerId: string, workflows: AdvertisedWorkflow[]) => {
     await registry.upsert({ workerId, workflows });
@@ -117,7 +122,17 @@ function setup(params: { coalesceMs?: number; followUpMs?: number; cacheMs?: num
     wakeups.notify(n);
     await wakeups.idle();
   };
-  return { clock, sockets, registry, reads: state, wakeups, errors, connect, notifyApart };
+  return {
+    clock,
+    sockets,
+    registry,
+    reads: state,
+    wakeups,
+    errors,
+    connect,
+    notifyApart,
+    published,
+  };
 }
 
 describe("WorkerWakeups — who is woken", () => {
@@ -431,5 +446,91 @@ describe("WorkerWakeups — coalescing and bounds", () => {
     wakeups.notify(start("x"));
     await wakeups.idle();
     expect(sockets.counts()).toEqual({ w: 1 });
+  });
+});
+
+describe("WorkerWakeups — other instances", () => {
+  /** Let the follow-up timer's async work finish. */
+  const drain = async (wakeups: WorkerWakeups) => {
+    await wakeups.idle();
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  it("publishes starts when no worker is connected here", async () => {
+    const { wakeups, published, clock } = setup({ remote: true });
+    wakeups.notify(start("x", "2"));
+    wakeups.notify(start("x", "2"));
+    await drain(wakeups);
+    // The first goes out at once, the second in the trailing coalesced send.
+    clock.advance(20);
+    await drain(wakeups);
+    expect(published.flat()).toEqual([
+      { workflowName: "x", version: "2", count: 1 },
+      { workflowName: "x", version: "2", count: 1 },
+    ]);
+    wakeups.stop();
+  });
+
+  it("publishes at once when every worker here is full or does not host the workflow", async () => {
+    const { sockets, connect, wakeups, published, clock } = setup({ remote: true });
+    await connect("full", [ad("x")]);
+    await connect("other", [ad("y")]);
+    sockets.slots.set("full", 0);
+    wakeups.notify(start("x"));
+    await drain(wakeups);
+    expect(published).toEqual([[{ workflowName: "x", count: 1 }]]);
+    expect(sockets.sent).toEqual([]);
+    // Already published: the follow-up does not publish it again.
+    clock.advance(250);
+    await drain(wakeups);
+    expect(published).toHaveLength(1);
+    wakeups.stop();
+  });
+
+  it("wakes a worker here with room, and publishes only what is still unclaimed at the follow-up", async () => {
+    const { connect, wakeups, published, clock, sockets } = setup({ remote: true });
+    await connect("w", [ad("x")]);
+    const claimedOne = start("x");
+    wakeups.notify(claimedOne);
+    wakeups.notify(start("x"));
+    await drain(wakeups);
+    clock.advance(20); // the trailing coalesced send
+    await drain(wakeups);
+    expect(sockets.counts()).toEqual({ w: 2 });
+    expect(published).toEqual([]);
+
+    wakeups.claimed([claimedOne]);
+    clock.advance(250);
+    await drain(wakeups);
+    expect(published).toEqual([[{ workflowName: "x", count: 1 }]]);
+    wakeups.stop();
+  });
+
+  it("starts another instance published wake workers here with room, with no follow-up or re-publish", async () => {
+    const { sockets, connect, wakeups, published, clock } = setup({ remote: true });
+    for (const id of ["full", "a", "b", "c"]) await connect(id, [ad("x")]);
+    await connect("other", [ad("y")]);
+    sockets.slots.set("full", 0);
+    wakeups.notifyRemote([{ workflowName: "x", count: 1 }]);
+    await drain(wakeups);
+    const woken = Object.keys(sockets.counts());
+    // One start, plus the margin, among those with room that host it.
+    expect(woken).toHaveLength(2);
+    for (const id of woken) expect(["a", "b", "c"]).toContain(id);
+    expect(clock.pendingCount()).toBe(0);
+    clock.advance(1_000);
+    await drain(wakeups);
+    expect(sockets.sent).toHaveLength(2);
+    expect(published).toEqual([]);
+    wakeups.stop();
+  });
+
+  it("without a remote channel, nothing is published and an empty instance does no work", async () => {
+    const { wakeups, reads, clock } = setup();
+    wakeups.notify(start("x"));
+    await drain(wakeups);
+    expect(reads.reads).toBe(0);
+    expect(clock.pendingCount()).toBe(0);
+    wakeups.stop();
   });
 });

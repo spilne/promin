@@ -42,6 +42,7 @@ import {
   InMemoryWorkflowStartQueue,
   SingleLeader,
   type LeaderElection,
+  type Wakeups,
 } from "@promin/workflow/distributed";
 import {
   InMemoryLeaderLeases,
@@ -59,6 +60,13 @@ export interface ZoryaCluster {
    * `RedisLeaderLeaseStore`, `SqliteLeaderLeaseStore` on one host).
    */
   readonly leases: LeaderLeaseStore;
+  /**
+   * The wake channel every instance shares (`PgWakeups`). With it, starts
+   * no worker attached to the enqueuing instance can take right away are
+   * announced to the others, whose workers claim them at once instead of
+   * at their next poll. Without it, those workers find them by polling.
+   */
+  readonly wakeups?: Wakeups;
 }
 
 /** Thrown when a clustered service is configured with a store other instances can't see. */

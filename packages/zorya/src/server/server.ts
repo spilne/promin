@@ -64,6 +64,7 @@ import type { ZoryaSkills } from "./services/skills/index.ts";
 import type { ZoryaWorkflowBuilder } from "./services/workflow-builder/index.ts";
 import type { AgentGatewayDeps } from "./routes/agents/index.ts";
 import { WorkerWakeups } from "./services/worker-wakeups.ts";
+import { ClusterStartWakeups } from "./services/cluster-start-wakeups.ts";
 import { WorkerWebSocketServer } from "./services/worker-ws-server.ts";
 import { RunRetention } from "./services/workflows/run-retention.ts";
 import {
@@ -215,6 +216,7 @@ export class ZoryaServer {
   private webhookRecovery?: WebhookDeliveryRecovery;
   private bunServer?: ListeningServer;
   private unsubscribeWakeups?: () => void;
+  private clusterStartWakeups?: ClusterStartWakeups;
 
   /** Start a fluent `ZoryaServer` configuration (see `ZoryaServerBuilder`). */
   static builder(): ZoryaServerBuilder {
@@ -368,10 +370,16 @@ export class ZoryaServer {
     this.agentStreamHub = new AgentStreamHub(this.workerWs);
     const wakeups = config.remoteWorkers?.wakeups;
     if (queued && config.remoteWorkers && wakeups !== false) {
+      // Starts this instance's workers can't take go to the other instances.
+      const channel = firstInChain((l) => l.cluster);
+      let clusterStarts: ClusterStartWakeups | undefined;
       const workerWakeups = new WorkerWakeups({
         sockets: this.workerWs,
         advertisements: queued.advertisements,
         clock,
+        ...(channel?.wakeups && {
+          remote: { publish: (groups) => clusterStarts?.publish(groups) },
+        }),
         ...(wakeups?.coalesceMs !== undefined && {
           coalesceMs: wakeups.coalesceMs,
         }),
@@ -382,6 +390,15 @@ export class ZoryaServer {
       });
       this.workerWakeups = workerWakeups;
       this.unsubscribeWakeups = queued.onStartQueued((notice) => workerWakeups.notify(notice));
+      if (channel?.wakeups) {
+        clusterStarts = new ClusterStartWakeups({
+          wakeups: channel.wakeups,
+          instanceId: channel.instanceId,
+          onStarts: (groups) => workerWakeups.notifyRemote(groups),
+          onError: (err) => this.logger.error("[zorya] cluster start wake-up failed", err),
+        });
+        this.clusterStartWakeups = clusterStarts;
+      }
     }
     const storage = this.workflows.storage;
     const cluster = firstInChain((l) => l.cluster);
@@ -812,6 +829,7 @@ export class ZoryaServer {
   start(): void {
     if (this.stopping) return;
     this.workerWs.start();
+    this.clusterStartWakeups?.start();
     this.agentStreamHub.start();
     this.remoteDeploymentSweeper?.start();
     this.webhookRecovery?.start();
@@ -872,6 +890,7 @@ export class ZoryaServer {
     this.liveStreams.closeAll();
     this.agentStreamHub.stop();
     this.unsubscribeWakeups?.();
+    this.clusterStartWakeups?.stop();
     this.workerWakeups?.stop();
     this.workerWs.stop();
     this.remoteDeploymentSweeper?.stop();

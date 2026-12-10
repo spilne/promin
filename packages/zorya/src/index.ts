@@ -98,7 +98,13 @@ export {
   type WakeupSockets,
   type QueuedStartNotice,
   type WorkerWakeupsConfig,
+  type RemoteStartGroup,
+  type RemoteStartWakeups,
 } from "./server/services/worker-wakeups.ts";
+export {
+  ClusterStartWakeups,
+  type ClusterStartWakeupsConfig,
+} from "./server/services/cluster-start-wakeups.ts";
 export {
   ZoryaScheduler,
   type ZoryaSchedulerConfig,

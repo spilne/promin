@@ -36,8 +36,14 @@
 //     `advertisementCacheMs`, into a compact worker → (name, versions) index
 //   - a claiming worker that connects (identifies) is woken at once: a start queued
 //     while its socket was not yet registered was told to nobody
-//   - best effort: a socket on another Zorya instance or a failed
-//     advertisement read only delays the claim to the worker's poll
+//   - other instances (`remote`, a cluster's wake channel): starts no
+//     worker on this instance has room for are published at once, and
+//     starts still unclaimed at their follow-up are published then, so a
+//     worker attached to another instance claims them before its poll.
+//     Starts another instance published (`notifyRemote`) wake this
+//     instance's workers with room, without a follow-up or a re-publish
+//   - best effort: a lost message or a failed advertisement read only
+//     delays the claim to the worker's poll
 //   - every timer runs on the injected `WallClock`
 // ---------------------------------------------------------------------------
 
@@ -55,6 +61,20 @@ export interface QueuedStartNotice {
   readonly workflowName: string;
   /** The run's version; absent (or "") for a run without one: any worker of the name. */
   readonly version?: string;
+}
+
+/** Starts of one workflow (name, version), as other instances hear of them. */
+export interface RemoteStartGroup {
+  readonly workflowName: string;
+  /** Absent (or "") for runs without a version. */
+  readonly version?: string;
+  readonly count: number;
+}
+
+/** A channel to the cluster's other instances (see `ClusterStartWakeups`). */
+export interface RemoteStartWakeups {
+  /** Tell the other instances these starts need a worker. Best effort. */
+  publish(groups: readonly RemoteStartGroup[]): void;
 }
 
 /** The parts of `WorkerWebSocketServer` the wake-ups use. */
@@ -88,6 +108,8 @@ export interface WorkerWakeupsConfig {
   readonly advertisementCacheMs?: number;
   /** Background failures (an advertisement read). Default: `console.error`. */
   readonly onError?: (error: unknown) => void;
+  /** Other instances: where starts this one cannot serve are published. Default: none. */
+  readonly remote?: RemoteStartWakeups;
 }
 
 /** Default coalescing window of wake-up sends (ms). */
@@ -120,6 +142,8 @@ interface PendingGroup {
 interface TrackedStart {
   readonly notice: QueuedStartNotice;
   readonly dueAt: number;
+  /** Published to other instances already (no local worker had room). */
+  readonly published: boolean;
 }
 
 export class WorkerWakeups {
@@ -130,10 +154,13 @@ export class WorkerWakeups {
   private readonly followUpMs: number;
   private readonly cacheMs: number;
   private readonly onError: (error: unknown) => void;
+  private readonly remote?: RemoteStartWakeups;
   private readonly unsubscribe: () => void;
   /** Notices since the last send, by (name, version). */
   private pending = new Map<string, PendingGroup>();
   private pendingStarts = 0;
+  /** Starts other instances published since the last send, by (name, version). */
+  private remotePending = new Map<string, { notice: QueuedStartNotice; count: number }>();
   /** More notices than the cap arrived: wake every connected worker. */
   private overflow = false;
   private timer?: TimerHandle;
@@ -165,6 +192,7 @@ export class WorkerWakeups {
     this.cacheMs = Math.max(0, config.advertisementCacheMs ?? 1_000);
     this.onError =
       config.onError ?? ((error) => console.error("[zorya] worker wake-up failed:", error));
+    if (config.remote) this.remote = config.remote;
     // A worker that just identified missed whatever was told before it
     // was registered: wake it once.
     this.unsubscribe = this.sockets.onConnection(({ workerId, connected, claimsStarts }) => {
@@ -176,7 +204,9 @@ export class WorkerWakeups {
 
   /** A start became claimable: wake workers that can run it. */
   notify(notice: QueuedStartNotice): void {
-    if (this.stopped || this.sockets.claimingWorkers().length === 0) return;
+    if (this.stopped) return;
+    // With no worker here, only other instances can serve it.
+    if (!this.remote && this.sockets.claimingWorkers().length === 0) return;
     if (!this.overflow) {
       if (this.pendingStarts >= MAX_PENDING_STARTS) {
         this.overflow = true;
@@ -191,6 +221,30 @@ export class WorkerWakeups {
         }
         group.workflowIds.push(notice.workflowId);
         this.pendingStarts++;
+      }
+    }
+    this.schedule();
+  }
+
+  /**
+   * Another instance published starts it could not serve: wake this
+   * instance's workers with room for them. Not tracked and not published
+   * again — the publishing instance follows them up.
+   */
+  notifyRemote(groups: readonly RemoteStartGroup[]): void {
+    if (this.stopped || this.sockets.claimingWorkers().length === 0) return;
+    for (const group of groups) {
+      if (!(group.count > 0)) continue;
+      const notice: QueuedStartNotice = {
+        workflowId: "",
+        workflowName: group.workflowName,
+        ...(group.version && { version: group.version }),
+      };
+      const key = routeKey(notice);
+      const entry = this.remotePending.get(key);
+      if (entry) entry.count = Math.min(MAX_PENDING_STARTS, entry.count + group.count);
+      else if (this.remotePending.size < MAX_PENDING_STARTS) {
+        this.remotePending.set(key, { notice, count: Math.min(MAX_PENDING_STARTS, group.count) });
       }
     }
     this.schedule();
@@ -216,12 +270,14 @@ export class WorkerWakeups {
     this.followUpTimer = undefined;
     this.pending.clear();
     this.pendingStarts = 0;
+    this.remotePending.clear();
     this.overflow = false;
     this.tracked.clear();
   }
 
   private schedule(): void {
-    if (this.timer || this.flushing || (!this.overflow && this.pending.size === 0)) return;
+    if (this.timer || this.flushing) return;
+    if (!this.overflow && this.pending.size === 0 && this.remotePending.size === 0) return;
     const waitMs = this.lastSendAt + this.coalesceMs - this.clock.currentTimeMs();
     if (waitMs <= 0) {
       this.flush();
@@ -235,12 +291,14 @@ export class WorkerWakeups {
 
   private flush(): void {
     const groups = [...this.pending.values()];
+    const remoteGroups = [...this.remotePending.values()];
     const everyone = this.overflow;
     this.pending = new Map();
     this.pendingStarts = 0;
+    this.remotePending = new Map();
     this.overflow = false;
     this.lastSendAt = this.clock.currentTimeMs();
-    const run = this.send({ groups, everyone })
+    const run = this.send({ groups, remoteGroups, everyone })
       .catch((error: unknown) => this.report(error))
       .finally(() => {
         if (this.flushing === run) this.flushing = undefined;
@@ -251,10 +309,16 @@ export class WorkerWakeups {
 
   private async send(params: {
     groups: readonly PendingGroup[];
+    remoteGroups: ReadonlyArray<{ notice: QueuedStartNotice; count: number }>;
     everyone: boolean;
   }): Promise<void> {
     const connected = this.sockets.claimingWorkers();
-    if (connected.length === 0) return;
+    if (connected.length === 0) {
+      this.publish(
+        params.groups.map((g) => remoteGroupOf({ notice: g.notice, count: g.workflowIds.length })),
+      );
+      return;
+    }
     if (params.everyone) {
       for (const workerId of connected) if (this.slotsOf(workerId) > 0) this.wake(workerId);
       return;
@@ -262,13 +326,32 @@ export class WorkerWakeups {
     const byWorker = await this.coverageByWorker();
     if (this.stopped) return;
     const targets = new Set<string>();
+    const unserved: RemoteStartGroup[] = [];
     const now = this.clock.currentTimeMs();
+    for (const { notice, count } of params.remoteGroups) {
+      const matching = connected.filter(
+        (workerId) =>
+          covers({ coverage: byWorker.get(workerId), notice }) && this.slotsOf(workerId) > 0,
+      );
+      for (const workerId of this.rotate({
+        workers: matching,
+        slots: count,
+        margin: WAKE_MARGIN,
+      })) {
+        targets.add(workerId);
+      }
+    }
     for (const group of params.groups) {
       const covering = connected.filter((workerId) =>
         covers({ coverage: byWorker.get(workerId), notice: group.notice }),
       );
-      if (covering.length === 0) continue;
       const matching = covering.filter((workerId) => this.slotsOf(workerId) > 0);
+      // No worker here has room: another instance's may.
+      const published = matching.length === 0 && this.remote !== undefined;
+      if (published) {
+        unserved.push(remoteGroupOf({ notice: group.notice, count: group.workflowIds.length }));
+      }
+      if (covering.length === 0) continue;
       const trackable = this.tracked.size + group.workflowIds.length <= MAX_TRACKED_STARTS;
       if (!trackable) {
         for (const workerId of matching) targets.add(workerId);
@@ -285,11 +368,26 @@ export class WorkerWakeups {
       }
       for (const workflowId of group.workflowIds) {
         this.tracked.delete(workflowId); // re-insert: keeps the map in due order
-        this.tracked.set(workflowId, { notice: group.notice, dueAt: now + this.followUpMs });
+        this.tracked.set(workflowId, {
+          notice: group.notice,
+          dueAt: now + this.followUpMs,
+          published,
+        });
       }
     }
     for (const workerId of targets) this.wake(workerId);
     this.armFollowUp();
+    this.publish(unserved);
+  }
+
+  /** Hand starts to the other instances, when there is a channel to them. */
+  private publish(groups: readonly RemoteStartGroup[]): void {
+    if (!this.remote || groups.length === 0) return;
+    try {
+      this.remote.publish(groups);
+    } catch (error) {
+      this.report(error);
+    }
   }
 
   /**
@@ -345,15 +443,25 @@ export class WorkerWakeups {
    */
   private async followUp(): Promise<void> {
     const now = this.clock.currentTimeMs();
-    const due = new Map<string, { notice: QueuedStartNotice; count: number }>();
+    const due = new Map<
+      string,
+      { notice: QueuedStartNotice; count: number; unpublished: number }
+    >();
     for (const [workflowId, start] of this.tracked) {
       if (start.dueAt > now) break;
       this.tracked.delete(workflowId);
-      const key = `${start.notice.workflowName}@${start.notice.version ?? ""}`;
-      const group = due.get(key);
-      if (group) group.count++;
-      else due.set(key, { notice: start.notice, count: 1 });
+      const key = routeKey(start.notice);
+      const group = due.get(key) ?? { notice: start.notice, count: 0, unpublished: 0 };
+      group.count++;
+      if (!start.published) group.unpublished++;
+      due.set(key, group);
     }
+    // Still unclaimed here: let the other instances' workers try too.
+    this.publish(
+      [...due.values()]
+        .filter((g) => g.unpublished > 0)
+        .map((g) => remoteGroupOf({ notice: g.notice, count: g.unpublished })),
+    );
     try {
       if (due.size > 0) {
         const connected = this.sockets.claimingWorkers();
@@ -451,6 +559,14 @@ export class WorkerWakeups {
 
 function routeKey(notice: QueuedStartNotice): string {
   return `${notice.workflowName}\u0000${notice.version ?? ""}`;
+}
+
+function remoteGroupOf(params: { notice: QueuedStartNotice; count: number }): RemoteStartGroup {
+  return {
+    workflowName: params.notice.workflowName,
+    ...(params.notice.version && { version: params.notice.version }),
+    count: params.count,
+  };
 }
 
 function routeOf(notice: QueuedStartNotice): QueuedStartNotice {

@@ -62,13 +62,14 @@ export interface RemoteWorkersConfig {
   workerRegistry?: WorkerRegistry;
   /**
    * "Work available" messages over `/ws/worker`: when the queued layer
-   * makes a start claimable, about as many connected workers as there are
-   * starts (round-robin among those that advertise the workflow and
-   * version) are told to claim now instead of at their next poll. Notices
-   * within `coalesceMs` (default 20) of a send are merged into one; a start
-   * still unclaimed `followUpMs` (default 250) after its wake-up wakes
-   * every matching worker. Only workers connected to this instance are
-   * told; in a cluster the others find the start at their next poll.
+   * makes a start claimable, connected workers with room for it
+   * (round-robin among those that advertise the workflow and version) are
+   * told to claim now instead of at their next poll. Notices within
+   * `coalesceMs` (default 20) of a send are merged into one; a start still
+   * unclaimed `followUpMs` (default 250) after its wake-up wakes a few more
+   * matching workers. In a cluster with `cluster.wakeups`, starts this
+   * instance's workers can't take are announced to the other instances;
+   * without it, workers connected elsewhere find them at their next poll.
    * `false` turns it off. Default: on.
    */
   wakeups?: false | { coalesceMs?: number; followUpMs?: number };

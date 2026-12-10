@@ -232,6 +232,13 @@ runtime's state store. The error names each field at fault. The
 scheduler elects its own leader through its storage, so give each instance
 a distinct `ZoryaScheduler.instanceId`.
 
+Add `wakeups` (a `PgWakeups`, LISTEN/NOTIFY) to `cluster` so a start
+queued on one instance reaches workers attached to another before their
+next poll: starts no worker on the enqueuing instance has room for are
+announced on it at once, and starts still unclaimed at their follow-up are
+announced then; the other instances wake their workers that have room.
+Without it, those workers find such starts at their poll.
+
 In a cluster the agent, skill and fragment folder scans run on every
 instance once at start and then on one leader at a time, and interrupted
 agent turns are recovered by one leader (see

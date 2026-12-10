@@ -19,8 +19,10 @@
  * - `"results"`: a step task settled; the key is its task id. Coordinators
  *   waiting for that task wake.
  * - `"signals"`: a signal was delivered. Signal scanners wake.
+ * - `"starts"`: workflow starts need a worker another server instance may
+ *   have; the key describes them. Zorya instances wake their workers.
  */
-export type WakeTopic = "steps" | "results" | "signals";
+export type WakeTopic = "steps" | "results" | "signals" | "starts";
 
 /** Called on a wake. `key` is the topic's subject when the sender gave one; absent after a reconnect (anything may have been missed). */
 export type WakeHandler = (key?: string) => void;
