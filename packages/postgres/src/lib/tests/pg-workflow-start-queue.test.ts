@@ -29,6 +29,38 @@ postgresDescribe("PgWorkflowStartQueue conformance", (pg) => {
   workflowStartQueueTestSuite(factory, { serverClock: true });
 
   describe("PgWorkflowStartQueue — Pg-specific", () => {
+    it("an enqueue that changes nothing does not rewrite the row (xmin unchanged)", async () => {
+      const q = new PgWorkflowStartQueue({ db: pg.db });
+      const xmin = async (workflowId: string) => {
+        const [row] = (await pg.db.execute(
+          sql`SELECT xmin::text AS xmin FROM wf_workflow_starts WHERE workflow_id = ${workflowId}`,
+        )) as unknown as Array<{ xmin: string }>;
+        return row?.xmin;
+      };
+      const first = await q.enqueue({ workflowId: "quiet", workflowName: "wf" });
+      const before = await xmin("quiet");
+      for (const keepAvailableAt of [false, true, false]) {
+        const again = await q.enqueue({ workflowId: "quiet", workflowName: "wf", keepAvailableAt });
+        expect(again).toEqual({ id: first.id, created: false, claimable: false });
+      }
+      expect(await xmin("quiet")).toBe(before);
+
+      // A claimed start is still marked requeued (a write), once.
+      const [claim] = await q.claim({
+        workflowSpecs: [{ name: "wf", versions: [] }],
+        workerId: "w",
+        limit: 1,
+      });
+      const claimedXmin = await xmin("quiet");
+      await q.enqueue({ workflowId: "quiet", workflowName: "wf" });
+      const marked = await xmin("quiet");
+      expect(marked).not.toBe(claimedXmin);
+      await q.enqueue({ workflowId: "quiet", workflowName: "wf" });
+      expect(await xmin("quiet")).toBe(marked);
+      expect(await q.complete({ id: claim!.id, claimToken: claim!.claimToken! })).toBe(true);
+      expect((await q.find({ workflowId: "quiet" }))?.claimToken).toBeUndefined();
+    });
+
     it("100 concurrent claims race for 100 starts → exactly 100 claims, no double-claims (SKIP LOCKED)", async () => {
       const q = new PgWorkflowStartQueue({ db: pg.db });
       await q.ensureTable();

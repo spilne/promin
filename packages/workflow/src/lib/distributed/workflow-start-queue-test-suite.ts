@@ -103,6 +103,21 @@ export function workflowStartQueueTestSuite(
       expect(await q.find({ workflowId: "a" })).toBeUndefined();
     });
 
+    it("missingStarts names the runs with no start record, in order", async () => {
+      const q = await make();
+      expect(await q.missingStarts({ workflowIds: [] })).toEqual([]);
+      await q.enqueue({ workflowId: "queued", workflowName: "wf" });
+      await q.enqueue({ workflowId: "claimed", workflowName: "wf" });
+      await q.claim({
+        workflowSpecs: [{ name: "wf", versions: ANY_VERSION }],
+        workerId: "w",
+        limit: 1,
+      });
+      expect(
+        await q.missingStarts({ workflowIds: ["lost-b", "queued", "claimed", "lost-a", "it's"] }),
+      ).toEqual(["lost-b", "lost-a", "it's"]);
+    });
+
     it("starts empty", async () => {
       const q = await make();
       expect(await q.list()).toEqual([]);

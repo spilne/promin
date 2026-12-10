@@ -578,6 +578,8 @@ export {
   SystemWallClock,
   FakeWallClock,
 } from "./lib/shared/wall-clock.ts";
+// The storage's clock (`serverTime`), for comparing against times it stamps.
+export { storageNow } from "./lib/durable/storage-clock.ts";
 
 // Plain-data contracts shared by the engine and its storage/transport
 // packages: persisted retry shape, typed-error constraint, step cache and

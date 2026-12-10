@@ -253,6 +253,11 @@ export interface WorkflowStartQueue {
   }): Promise<WorkflowStartRecord[]>;
   /** The start queued for a run, if any (pending, claimed or parked). */
   find(params: { readonly workflowId: string }): Promise<WorkflowStartRecord | undefined>;
+  /**
+   * Of `workflowIds`, the runs with no start record at all: the ones a
+   * recovery sweep must queue again. One read for the whole batch.
+   */
+  missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]>;
   /** Parked starts, oldest first (at most `limit`, default `DEFAULT_START_LIST_LIMIT`). */
   listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]>;
   /** Remove a parked start (its run was failed). False when it is not parked. */
@@ -445,6 +450,10 @@ export class InMemoryWorkflowStartQueue implements WorkflowStartQueue {
   async find(params: { readonly workflowId: string }): Promise<WorkflowStartRecord | undefined> {
     const id = this.byWorkflowId.get(params.workflowId);
     return id === undefined ? undefined : this.records.get(id);
+  }
+
+  async missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]> {
+    return params.workflowIds.filter((id) => !this.byWorkflowId.has(id));
   }
 
   async listParked(params: WorkflowStartListParams = {}): Promise<WorkflowStartRecord[]> {

@@ -428,31 +428,11 @@ export class QueuedWorkflows extends ZoryaWorkflows {
 
   /** One maintenance sweep, under a leadership already held. */
   private async sweep(): Promise<QueuedMaintenanceReport> {
-    let requeued = 0;
     const stopped = () => this.maintenance?.stopping ?? false;
     const keepGoing = async () => (this.maintenance ? this.maintenance.stillLeading() : true);
-    const orphans = await forEachOrphanedRun({
-      storage: this.storage,
-      clock: this.clock,
-      graceMs: this.orphanGraceMs,
-      stopped,
-      keepGoing,
-      visit: async (run) => {
-        if (!(await this.owns(run.workflowName))) return;
-        // A start already queued (backing off, or parked) is left as it is.
-        if (await this.enqueue({ run, source: "recovery", keepAvailableAt: true })) requeued++;
-      },
-    });
 
-    // Lost child-ended wake-ups, every `CHILD_WAKE_CHECK_MS` (a wake-up is
-    // rarely lost, and each candidate costs a child load).
-    let childWakes = 0;
-    const now = this.clock.currentTimeMs();
-    if (now - this.lastChildWakeCheck >= CHILD_WAKE_CHECK_MS) {
-      this.lastChildWakeCheck = now;
-      childWakes = await redeliverChildEndedSignals({ storage: this.storage, stopped, keepGoing });
-    }
-
+    // Workers first: a dead worker's starts are freed however long the
+    // backlog scan below takes.
     const dead = await this.workerRegistry.detectDead(this.workerTimeoutMs);
     for (const worker of dead) {
       await this.advertisements.remove(worker.workerId);
@@ -477,6 +457,50 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       if (await this.failUnstartable(start)) unstartable++;
     }
     const unserved = await this.trackUnserved();
+
+    // Orphans: only a run with no start record lost its enqueue. One that
+    // waits in the queue (pending, backing off, parked) is left alone, so
+    // a backlog costs one start-queue read per page, not a write per run.
+    let requeued = 0;
+    const owned = new Map<string, boolean>();
+    const owns = async (name: string): Promise<boolean> => {
+      let answer = owned.get(name);
+      if (answer === undefined) {
+        answer = await this.owns(name);
+        owned.set(name, answer);
+      }
+      return answer;
+    };
+    const orphans = await forEachOrphanedRun({
+      storage: this.storage,
+      clock: this.clock,
+      graceMs: this.orphanGraceMs,
+      withInput: false,
+      stopped,
+      keepGoing,
+      filterPage: async (page) => {
+        const missing = new Set(
+          await this.workflowStarts.missingStarts({
+            workflowIds: page.map((run) => run.workflowId),
+          }),
+        );
+        return page.filter((run) => missing.has(run.workflowId));
+      },
+      visit: async (run) => {
+        if (!(await owns(run.workflowName))) return;
+        if (await this.enqueue({ run, source: "recovery", keepAvailableAt: true })) requeued++;
+      },
+    });
+
+    // Lost child-ended wake-ups, every `CHILD_WAKE_CHECK_MS` (a wake-up is
+    // rarely lost, and each candidate costs a child load).
+    let childWakes = 0;
+    const now = this.clock.currentTimeMs();
+    if (now - this.lastChildWakeCheck >= CHILD_WAKE_CHECK_MS) {
+      this.lastChildWakeCheck = now;
+      childWakes = await redeliverChildEndedSignals({ storage: this.storage, stopped, keepGoing });
+    }
+
     return {
       orphans,
       requeued,

@@ -5065,6 +5065,18 @@ export function storageTestSuite(
             expect(rows[0]!.input).toEqual({ a: 1 });
             expect(rows[0]!.metadata).toEqual({ team: "x" });
             expect(rows[1]!.status).toBe("running");
+
+            // Without input: the same rows; a backend may skip reading it.
+            const lean = await s.listOrphanedRuns({
+              now: later(),
+              updatedBefore: later(),
+              limit: 10,
+              withInput: false,
+            });
+            expect(lean.map((r) => r.workflowId)).toEqual(["orph-pending", "orph-running"]);
+            expect(lean[0]!.version).toBe("v2");
+            expect(lean[0]!.metadata).toEqual({ team: "x" });
+            if (lean[0]!.input !== undefined) expect(lean[0]!.input).toEqual({ a: 1 });
           });
 
           it("excludes runs holding a live lock and includes runs whose lock expired", async () => {

@@ -44,6 +44,7 @@ export interface OrphanedRun {
   readonly workflowName: string;
   readonly version?: string;
   readonly status: "pending" | "running" | "compensating" | "failed";
+  /** Undefined when listed with `withInput: false` (by a backend that skips it). */
   readonly input: unknown;
   readonly metadata?: Record<string, unknown>;
 }
@@ -97,6 +98,11 @@ export interface ListOrphanedRunsParams {
   readonly limit: number;
   /** Keyset cursor: the last row's `workflowId` of the previous page. */
   readonly afterWorkflowId?: string;
+  /**
+   * false: a backend may leave `input` undefined instead of reading it (a
+   * caller that only re-queues runs by id never needs it). Default true.
+   */
+  readonly withInput?: boolean;
 }
 
 /**

@@ -195,6 +195,32 @@ describe("QueuedWorkflows orphan recovery", () => {
     expect((await queued.maintain()).requeued).toBe(0);
   });
 
+  it("leaves a backlog of queued runs alone: one start-queue read per page, no writes", async () => {
+    const { clock, storage, workflowStarts, queued } = setup({ maintenance: false });
+    const calls = { enqueue: 0, missingStarts: 0 };
+    const enqueue = workflowStarts.enqueue.bind(workflowStarts);
+    const missingStarts = workflowStarts.missingStarts.bind(workflowStarts);
+    workflowStarts.enqueue = (p) => (calls.enqueue++, enqueue(p));
+    workflowStarts.missingStarts = (p) => (calls.missingStarts++, missingStarts(p));
+    for (let i = 0; i < 450; i++) {
+      const workflowId = `q-${String(i).padStart(3, "0")}`;
+      await storage.createWorkflow({ workflowId, workflowName: "wf", input: null });
+      await enqueue({ workflowId, workflowName: "wf" });
+    }
+    // One run whose start was lost.
+    await storage.createWorkflow({ workflowId: "lost", workflowName: "wf", input: null });
+    clock.advance(11_000); // past the default 10 s grace
+
+    const first = await queued.maintain();
+    expect(first).toMatchObject({ orphans: 451, requeued: 1 });
+    expect(calls).toEqual({ enqueue: 1, missingStarts: 3 });
+    expect(await workflowStarts.find({ workflowId: "lost" })).toBeDefined();
+
+    const second = await queued.maintain();
+    expect(second).toMatchObject({ orphans: 451, requeued: 0 });
+    expect(calls.enqueue).toBe(1);
+  });
+
   it("never touches a run another worker drives (live lock), however old", async () => {
     const { clock, storage, workflowStarts, queued } = setup({ maintenance: false });
     await storage.createWorkflow({ workflowId: "live", workflowName: "napper", input: "x" });

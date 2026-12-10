@@ -390,6 +390,23 @@ export class SqliteWorkflowStartQueue implements WorkflowStartQueue {
     return row ? rowToRecord(row) : undefined;
   }
 
+  async missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]> {
+    if (params.workflowIds.length === 0) return [];
+    const present = new Set<string>();
+    // Bounded batches: SQLite caps the bound parameters of one statement.
+    for (let i = 0; i < params.workflowIds.length; i += 500) {
+      const batch = params.workflowIds.slice(i, i + 500);
+      const rows = this.db
+        .query<{ workflow_id: string }>(
+          `SELECT workflow_id FROM ${this._t}
+            WHERE workflow_id IN (${batch.map(() => "?").join(", ")})`,
+        )
+        .all(...batch);
+      for (const row of rows) present.add(row.workflow_id);
+    }
+    return params.workflowIds.filter((id) => !present.has(id));
+  }
+
   async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {
     const rows = this.db
       .query<Row>(

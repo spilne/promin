@@ -100,6 +100,9 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
                  ELSE wf_workflow_starts.available_at END`;
     // `keepAvailableAt` (a wake-up, the recovery sweep) leaves a parked start parked.
     const unpark = params.keepAvailableAt ? sql`false` : sql`wf_workflow_starts.status = 'parked'`;
+    const liftsDelay = params.keepAvailableAt
+      ? sql`false`
+      : sql`(wf_workflow_starts.status = 'pending' AND wf_workflow_starts.available_at IS NOT NULL)`;
     // `prev` reads the record as it was before this statement, so the
     // answer can say whether this enqueue made the start claimable.
     const [row] = (await this.db.execute(sql`
@@ -119,6 +122,10 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
         claim_count = CASE WHEN ${unpark} THEN 0 ELSE wf_workflow_starts.claim_count END,
         last_error = CASE WHEN ${unpark} THEN NULL ELSE wf_workflow_starts.last_error END,
         status = CASE WHEN ${unpark} THEN 'pending' ELSE wf_workflow_starts.status END
+      -- Only a row this changes is written: a start already queued as asked
+      -- (the common case for wake-ups and retries) leaves no dead tuple.
+      WHERE (wf_workflow_starts.status = 'claimed' AND NOT wf_workflow_starts.requeued)
+         OR ${unpark} OR ${liftsDelay}
       RETURNING id,
         (wf_workflow_starts.status = 'pending' AND (wf_workflow_starts.available_at IS NULL
           OR wf_workflow_starts.available_at <= NOW())) AS claimable_now,
@@ -128,10 +135,19 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       claimable_now: boolean;
       was_claimable: boolean | null;
     }>;
-    const stored = row?.id ?? id;
-    const created = stored === id;
-    const claimable = row?.claimable_now === true && (created || row.was_claimable === false);
-    return { id: stored, created, claimable };
+    if (row === undefined) {
+      // The record exists and this enqueue changed nothing (not written).
+      const [existing] = await this.db
+        .select({ id: workflowStarts.id })
+        .from(workflowStarts)
+        .where(eq(workflowStarts.workflowId, params.workflowId));
+      if (existing) return { id: existing.id, created: false, claimable: false };
+      // Deleted meanwhile (its claim completed): queue it afresh.
+      return this.enqueue(params);
+    }
+    const created = row.id === id;
+    const claimable = row.claimable_now === true && (created || row.was_claimable === false);
+    return { id: row.id, created, claimable };
   }
 
   async claim(params: WorkflowStartClaimParams): Promise<WorkflowStartRecord[]> {
@@ -301,6 +317,16 @@ export class PgWorkflowStartQueue implements WorkflowStartQueue {
       .where(eq(workflowStarts.workflowId, params.workflowId))
       .limit(1);
     return row ? rowToRecord(row) : undefined;
+  }
+
+  async missingStarts(params: { readonly workflowIds: readonly string[] }): Promise<string[]> {
+    if (params.workflowIds.length === 0) return [];
+    const rows = (await this.db.execute(sql`
+      SELECT id FROM unnest(${sql.raw(textArrayLiteral(params.workflowIds))}) AS ids(id)
+       WHERE NOT EXISTS (SELECT 1 FROM wf_workflow_starts s WHERE s.workflow_id = ids.id)
+    `)) as unknown as Array<{ id: string }>;
+    const missing = new Set(rows.map((r) => r.id));
+    return params.workflowIds.filter((id) => missing.has(id));
   }
 
   async listParked(params?: WorkflowStartListParams): Promise<WorkflowStartRecord[]> {

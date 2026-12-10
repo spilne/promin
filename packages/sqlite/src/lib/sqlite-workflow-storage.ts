@@ -13,6 +13,7 @@ import {
   type StreamChunk,
   type WorkflowWakeup,
   type OrphanedRun,
+  type ListOrphanedRunsParams,
 } from "@promin/workflow";
 import {
   CANCELLED_ERROR,
@@ -1980,12 +1981,8 @@ export class SqliteWorkflowStorage
     return groupChildEndedWaits(rows);
   }
 
-  async listOrphanedRuns(params: {
-    now: Date;
-    updatedBefore: Date;
-    limit: number;
-    afterWorkflowId?: string;
-  }): Promise<OrphanedRun[]> {
+  async listOrphanedRuns(params: ListOrphanedRunsParams): Promise<OrphanedRun[]> {
+    const input = params.withInput === false ? "NULL AS input" : "w.input";
     const after = params.afterWorkflowId !== undefined ? "AND w.workflow_id > ?" : "";
     const args: unknown[] = [params.updatedBefore.getTime()];
     if (params.afterWorkflowId !== undefined) args.push(params.afterWorkflowId);
@@ -1996,10 +1993,10 @@ export class SqliteWorkflowStorage
         workflow_name: string;
         version: string | null;
         status: string;
-        input: string;
+        input: string | null;
         metadata: string | null;
       }>(
-        `SELECT w.workflow_id, w.workflow_name, w.version, w.status, w.input, w.metadata
+        `SELECT w.workflow_id, w.workflow_name, w.version, w.status, ${input}, w.metadata
          FROM ${this._t} w
          WHERE (w.status IN ('pending', 'running', 'compensating')
                 OR (w.status = 'failed' AND w.compensation_origin = 'cancel'))
@@ -2017,7 +2014,7 @@ export class SqliteWorkflowStorage
       workflowName: r.workflow_name,
       ...(r.version != null ? { version: r.version } : {}),
       status: r.status as OrphanedRun["status"],
-      input: JSON.parse(r.input),
+      input: r.input === null ? undefined : JSON.parse(r.input),
       ...(r.metadata != null ? { metadata: JSON.parse(r.metadata) } : {}),
     }));
   }

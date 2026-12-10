@@ -36,6 +36,7 @@ import type {
   StreamChunk,
   WorkflowWakeup,
   OrphanedRun,
+  ListOrphanedRunsParams,
   AppendEntryParams,
   AppendPendingEntryParams,
   AppendStreamChunkParams,
@@ -1985,12 +1986,8 @@ export class PostgresWorkflowStorage
   }
 
   /** Lock state comes from `wf_workflow_locks`. */
-  async listOrphanedRuns(params: {
-    now: Date;
-    updatedBefore: Date;
-    limit: number;
-    afterWorkflowId?: string;
-  }): Promise<OrphanedRun[]> {
+  async listOrphanedRuns(params: ListOrphanedRunsParams): Promise<OrphanedRun[]> {
+    const input = params.withInput === false ? sql`NULL` : sql`w.input::text`;
     const after =
       params.afterWorkflowId !== undefined
         ? sql` AND w.workflow_id > ${params.afterWorkflowId}`
@@ -1999,7 +1996,7 @@ export class PostgresWorkflowStorage
       this.db,
       sql`
       SELECT w.workflow_id, w.workflow_name, w.version, w.status_id,
-        w.input::text AS input_json, w.metadata::text AS metadata_json
+        ${input} AS input_json, w.metadata::text AS metadata_json
       FROM wf_workflows w
       WHERE (w.status_id IN (${WorkflowStatusIds.id.pending}, ${WorkflowStatusIds.id.running}, ${WorkflowStatusIds.id.compensating})
           OR (w.status_id = ${WorkflowStatusIds.id.failed} AND w.compensation_origin = 'cancel'))
@@ -2021,7 +2018,7 @@ export class PostgresWorkflowStorage
         workflowName: r.workflow_name,
         ...(r.version != null ? { version: r.version } : {}),
         status: WorkflowStatusIds.toName(Number(r.status_id)) as OrphanedRun["status"],
-        input: parseJsonText(r.input_json),
+        input: r.input_json == null ? undefined : parseJsonText(r.input_json),
         ...(metadata != null ? { metadata } : {}),
       };
     });

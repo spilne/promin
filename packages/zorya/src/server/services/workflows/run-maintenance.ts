@@ -11,6 +11,7 @@
 import {
   hasCapability,
   isTerminalWorkflowStatus,
+  storageNow,
   wakeParentOfEndedRun,
   type WallClock,
   type WorkflowStorage,
@@ -33,9 +34,12 @@ const ORPHAN_STATUSES = ["pending", "running", "compensating"] as const;
 /**
  * Visit every orphaned run, one at a time, page by page (keyset on
  * `workflowId` where the storage has `listOrphanedRuns`). Resolves with how
- * many runs were visited. Without `listOrphanedRuns` the storage cannot
+ * many orphans were found. Without `listOrphanedRuns` the storage cannot
  * tell a live lock apart, so runs are picked by age alone; whatever the
  * visitor does must then still be arbitrated by the run lock.
+ *
+ * The grace window is measured on the storage's clock when it has one
+ * (`serverTime`), the clock its rows' `updatedAt` are compared on.
  */
 export async function forEachOrphanedRun(params: {
   readonly storage: WorkflowStorage;
@@ -43,6 +47,13 @@ export async function forEachOrphanedRun(params: {
   /** Leave runs changed within this window alone (a trigger still enqueueing, a driver starting). */
   readonly graceMs: number;
   readonly visit: (run: OrphanRef) => Promise<void>;
+  /**
+   * Narrow each page to the runs worth visiting, in one call for the page
+   * (e.g. only the runs with no queued start). Default: every run.
+   */
+  readonly filterPage?: (page: readonly OrphanRef[]) => Promise<readonly OrphanRef[]>;
+  /** false: the visitor never reads `input`, so the listing may skip it. Default true. */
+  readonly withInput?: boolean;
   /** Stop early (e.g. on shutdown). */
   readonly stopped?: () => boolean;
   /**
@@ -53,9 +64,10 @@ export async function forEachOrphanedRun(params: {
   readonly keepGoing?: () => Promise<boolean>;
 }): Promise<number> {
   const { storage, clock, graceMs, visit } = params;
-  const now = clock.now();
+  const now = await storageNow({ storage, clock });
   const updatedBefore = new Date(now.getTime() - graceMs);
-  let visited = 0;
+  const filter = params.filterPage ?? (async (page: readonly OrphanRef[]) => page);
+  let found = 0;
   if (storage.listOrphanedRuns) {
     let afterWorkflowId: string | undefined;
     while (!params.stopped?.()) {
@@ -65,20 +77,21 @@ export async function forEachOrphanedRun(params: {
         updatedBefore,
         limit: ORPHAN_PAGE_SIZE,
         ...(afterWorkflowId !== undefined && { afterWorkflowId }),
+        ...(params.withInput === false && { withInput: false }),
       });
-      for (const run of page) {
+      found += page.length;
+      for (const run of page.length > 0 ? await filter(page) : []) {
         if (params.stopped?.()) break;
         await visit(run);
-        visited++;
       }
       if (page.length < ORPHAN_PAGE_SIZE) break;
       afterWorkflowId = page[page.length - 1]!.workflowId;
     }
-    return visited;
+    return found;
   }
   for (const status of ORPHAN_STATUSES) {
     // Snapshot every page first: visiting may change statuses and shift offsets.
-    const found: OrphanRef[] = [];
+    const candidates: OrphanRef[] = [];
     for (let offset = 0; ; offset += ORPHAN_PAGE_SIZE) {
       const page = await storage.listWorkflows({
         status,
@@ -88,20 +101,21 @@ export async function forEachOrphanedRun(params: {
         orderDir: "asc",
       });
       for (const wf of page) {
-        if (wf.updatedAt.getTime() < updatedBefore.getTime()) found.push(wf);
+        if (wf.updatedAt.getTime() < updatedBefore.getTime()) candidates.push(wf);
       }
       if (page.length < ORPHAN_PAGE_SIZE) break;
     }
-    for (const [i, run] of found.entries()) {
-      if (params.stopped?.()) return visited;
-      if (i % ORPHAN_PAGE_SIZE === 0 && params.keepGoing && !(await params.keepGoing())) {
-        return visited;
+    found += candidates.length;
+    for (let i = 0; i < candidates.length; i += ORPHAN_PAGE_SIZE) {
+      if (params.stopped?.()) return found;
+      if (params.keepGoing && !(await params.keepGoing())) return found;
+      for (const run of await filter(candidates.slice(i, i + ORPHAN_PAGE_SIZE))) {
+        if (params.stopped?.()) return found;
+        await visit(run);
       }
-      await visit(run);
-      visited++;
     }
   }
-  return visited;
+  return found;
 }
 
 /**
