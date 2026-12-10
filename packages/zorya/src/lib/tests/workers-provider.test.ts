@@ -7,7 +7,8 @@
 import { describe, it, expect } from "bun:test";
 import { FakeWallClock } from "@promin/workflow";
 import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
-import { RegistryBackedWorkersProvider } from "../../server/routes/workers.ts";
+import { RegistryBackedWorkersProvider, listWorkers } from "../../server/routes/workers.ts";
+import type { WorkersResponse } from "../../server/api-types.ts";
 
 describe("RegistryBackedWorkersProvider", () => {
   it("maps a fresh active worker to status=online", async () => {
@@ -54,5 +55,28 @@ describe("RegistryBackedWorkersProvider", () => {
     // A heartbeat on the same clock brings it back.
     await reg.heartbeat("w-1");
     expect((await provider.listWorkers())[0]?.status).toBe("online");
+  });
+});
+
+describe("GET /api/workers paging", () => {
+  it("pages workers in id order, with nextCursor until the last page", async () => {
+    const reg = new InMemoryWorkerRegistry();
+    for (const id of ["w-3", "w-1", "w-2"]) {
+      await reg.register({ workerId: id, capabilities: [], concurrency: 1 });
+    }
+    const route = listWorkers(new RegistryBackedWorkersProvider(reg));
+    const page = async (query: string) =>
+      (await (
+        await route(new Request(`http://zorya.test/api/workers${query}`))
+      ).json()) as WorkersResponse;
+
+    const first = await page("?limit=2");
+    expect(first.workers.map((w) => w.workerId)).toEqual(["w-1", "w-2"]);
+    expect(first.nextCursor).toBe("w-2");
+    const last = await page(`?limit=2&cursor=${first.nextCursor}`);
+    expect(last.workers.map((w) => w.workerId)).toEqual(["w-3"]);
+    expect(last.nextCursor).toBeUndefined();
+    // Default page: every worker, no cursor.
+    expect((await page("")).workers).toHaveLength(3);
   });
 });

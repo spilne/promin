@@ -4,7 +4,12 @@
 // `createWorkerApiHandler` configured with a real WorkerRegistry.
 // ---------------------------------------------------------------------------
 
-import type { WorkerInfo, WorkerRegistry, WorkerStatus } from "@promin/workflow/distributed";
+import type {
+  WorkerInfo,
+  WorkerListParams,
+  WorkerRegisterParams,
+  WorkerRegistry,
+} from "@promin/workflow/distributed";
 import type { FetchLike } from "./remote-workflow-storage.ts";
 import { WORKER_WIRE_CODEC, type WorkerMethod, type WorkerRpcResponse } from "./worker-wire.ts";
 
@@ -43,12 +48,7 @@ export class RemoteWorkerRegistry implements WorkerRegistry {
     return WORKER_WIRE_CODEC.decode(envelope.result) as T;
   }
 
-  register(params: {
-    workerId: string;
-    capabilities: readonly string[];
-    concurrency: number;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
+  register(params: WorkerRegisterParams): Promise<void> {
     return this.call("registerWorker", params);
   }
 
@@ -64,8 +64,12 @@ export class RemoteWorkerRegistry implements WorkerRegistry {
     return this.call("deregisterWorker", { workerId });
   }
 
-  list(params?: { status?: WorkerStatus }): Promise<WorkerInfo[]> {
-    return this.call<WorkerInfo[]>("listWorkers", { status: params?.status });
+  list(params: WorkerListParams = {}): Promise<WorkerInfo[]> {
+    return this.call<WorkerInfo[]>("listWorkers", {
+      ...(params.status !== undefined && { status: params.status }),
+      ...(params.limit !== undefined && { limit: params.limit }),
+      ...(params.afterWorkerId !== undefined && { afterWorkerId: params.afterWorkerId }),
+    });
   }
 
   detectDead(timeoutMs: number): Promise<WorkerInfo[]> {

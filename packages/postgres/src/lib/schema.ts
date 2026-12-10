@@ -605,10 +605,17 @@ export const workerRegistry = pgTable(
     // Set by deregister() on a graceful stop; the row is kept for the
     // retention window, then reaped by gc(). NULL for non-retired rows.
     retiredAt: timestamp("retired_at", { withTimezone: true }),
+    // The registration's incarnation (one per worker process start): a
+    // late register of a retired incarnation is ignored.
+    incarnation: text("incarnation"),
   },
   (t) => [
     // Hot path: detectDead scans stale heartbeats among non-dead rows.
     index("wf_worker_registry_heartbeat_idx").on(t.lastHeartbeatAt),
+    // gc's reap of retired rows.
+    index("wf_worker_registry_retired_idx")
+      .on(t.retiredAt)
+      .where(sql`${t.status} = 'retired'`),
     // Capability-aware lookups ('which workers can do summarize?').
     index("wf_worker_registry_caps_idx").using("gin", t.capabilities),
     // Status-filtered list() queries.

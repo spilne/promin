@@ -11,20 +11,32 @@ import type { WallClock } from "@promin/workflow";
 import type { WorkerInfo, WorkerRegistry } from "@promin/workflow/distributed";
 import { SystemWallClock } from "@promin/workflow";
 import { json } from "../router.ts";
-import type { WorkerDto, WorkersResponse } from "../api-types.ts";
+import { parseQuery } from "../request-validation.ts";
+import { WorkersQuerySchema, type WorkerDto, type WorkersResponse } from "../api-types.ts";
 
 export interface WorkersProvider {
-  listWorkers(): Promise<WorkerDto[]>;
+  /** Workers in id order: at most `limit`, after `afterWorkerId`. */
+  listWorkers(params?: { limit?: number; afterWorkerId?: string }): Promise<WorkerDto[]>;
 }
 
 export const emptyWorkersProvider: WorkersProvider = {
   listWorkers: async () => [],
 };
 
+/** `GET /api/workers?limit=&cursor=`: a page of workers, with `nextCursor` when more follow. */
 export function listWorkers(provider: WorkersProvider) {
-  return async (): Promise<Response> => {
-    const workers = await provider.listWorkers();
-    const response: WorkersResponse = { workers };
+  return async (req: Request): Promise<Response> => {
+    const { limit, cursor } = parseQuery({ req, schema: WorkersQuerySchema });
+    // One extra row says whether another page follows.
+    const page = await provider.listWorkers({
+      limit: limit + 1,
+      ...(cursor !== undefined && { afterWorkerId: cursor }),
+    });
+    const workers = page.slice(0, limit);
+    const response: WorkersResponse = {
+      workers,
+      ...(page.length > limit && { nextCursor: workers[workers.length - 1]!.workerId }),
+    };
     return json(200, response);
   };
 }
@@ -59,8 +71,8 @@ export class RegistryBackedWorkersProvider implements WorkersProvider {
     this.clock = options.clock ?? SystemWallClock;
   }
 
-  async listWorkers(): Promise<WorkerDto[]> {
-    const entries = await this.registry.list();
+  async listWorkers(params: { limit?: number; afterWorkerId?: string } = {}): Promise<WorkerDto[]> {
+    const entries = await this.registry.list(params);
     const now = this.clock.currentTimeMs();
     return entries.map((e) => this.toDto(e, now));
   }

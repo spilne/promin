@@ -423,7 +423,19 @@ export interface WorkerDto {
 
 export interface WorkersResponse {
   workers: WorkerDto[];
+  /** Present when more workers follow: pass it back as `?cursor=` for the next page. */
+  nextCursor?: string;
 }
+
+/** Default page size of `GET /api/workers`. */
+export const DEFAULT_WORKERS_PAGE = 500;
+
+/** Query of `GET /api/workers`: a page of workers in id order. */
+export const WorkersQuerySchema = z.object({
+  limit: limitQuery({ fallback: DEFAULT_WORKERS_PAGE, max: DEFAULT_WORKERS_PAGE }),
+  /** The `nextCursor` of the previous page (a worker id). */
+  cursor: z.string().min(1).max(512).optional(),
+});
 
 /** Body of `POST /api/workflows/:name/runs`. Optional: no body starts a run with no input. */
 export const TriggerRunRequestSchema = z

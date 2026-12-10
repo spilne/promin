@@ -35,17 +35,43 @@ export interface WorkerInfo {
    * `retired`; absent for active / draining / dead rows.
    */
   readonly retiredAt?: Date;
+  /** The registration's incarnation, when the worker sent one (see `register`). */
+  readonly incarnation?: string;
   readonly metadata?: Record<string, unknown>;
 }
 
+/** Params of `WorkerRegistry.register`. */
+export interface WorkerRegisterParams {
+  workerId: string;
+  capabilities: readonly string[];
+  concurrency: number;
+  metadata?: Record<string, unknown>;
+  /**
+   * Identifies one run of the worker process (a fresh id per `start`). A
+   * register carrying the incarnation of a worker that `deregister`
+   * retired changes nothing: a retry that lands after the worker stopped
+   * cannot mark it active again. A new incarnation under the same
+   * `workerId` (a restart) registers anew. Absent: always registers.
+   */
+  incarnation?: string;
+}
+
+/** Params of `WorkerRegistry.list`. */
+export interface WorkerListParams {
+  /** Only workers in this status. */
+  status?: WorkerStatus;
+  /** Most workers returned. Default: all. */
+  limit?: number;
+  /** Resume after this worker id (the last one of the previous page). */
+  afterWorkerId?: string;
+}
+
 export interface WorkerRegistry {
-  /** Register a worker as active. */
-  register(params: {
-    workerId: string;
-    capabilities: readonly string[];
-    concurrency: number;
-    metadata?: Record<string, unknown>;
-  }): Promise<void>;
+  /**
+   * Register a worker as active (replacing any prior row of the id),
+   * unless its `incarnation` was retired (see `WorkerRegisterParams`).
+   */
+  register(params: WorkerRegisterParams): Promise<void>;
 
   /**
    * Bump the heartbeat of an active or draining worker. Resolves false,
@@ -65,8 +91,11 @@ export interface WorkerRegistry {
    */
   deregister(workerId: string): Promise<void>;
 
-  /** List all workers, optionally filtered to a single status. */
-  list(params?: { status?: WorkerStatus }): Promise<WorkerInfo[]>;
+  /**
+   * Workers ordered by `workerId`, optionally filtered to one status and
+   * paged with `limit` / `afterWorkerId`.
+   */
+  list(params?: WorkerListParams): Promise<WorkerInfo[]>;
 
   /**
    * Detect workers whose heartbeat is older than `timeoutMs`, flip them
@@ -102,12 +131,9 @@ export class InMemoryWorkerRegistry implements WorkerRegistry {
     this.clock = config.clock ?? SystemWallClock;
   }
 
-  async register(params: {
-    workerId: string;
-    capabilities: readonly string[];
-    concurrency: number;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
+  async register(params: WorkerRegisterParams): Promise<void> {
+    const prior = this.workers.get(params.workerId);
+    if (isRetiredIncarnation({ prior, incarnation: params.incarnation })) return;
     const now = this.clock.now();
     this.workers.set(params.workerId, {
       workerId: params.workerId,
@@ -116,6 +142,7 @@ export class InMemoryWorkerRegistry implements WorkerRegistry {
       status: "active",
       lastHeartbeat: now,
       startedAt: now,
+      ...(params.incarnation !== undefined && { incarnation: params.incarnation }),
       metadata: params.metadata,
     });
   }
@@ -142,14 +169,19 @@ export class InMemoryWorkerRegistry implements WorkerRegistry {
     }
   }
 
-  async list(params?: { status?: WorkerStatus }): Promise<WorkerInfo[]> {
+  async list(params: WorkerListParams = {}): Promise<WorkerInfo[]> {
     const now = this.clock.currentTimeMs();
-    const all = [...this.workers.values()].map((w) => ({
+    const after = params.afterWorkerId;
+    const matching = [...this.workers.values()]
+      .filter((w) => params.status === undefined || w.status === params.status)
+      .filter((w) => after === undefined || w.workerId > after)
+      .sort((a, b) => (a.workerId < b.workerId ? -1 : a.workerId > b.workerId ? 1 : 0));
+    const page =
+      params.limit === undefined ? matching : matching.slice(0, Math.max(0, params.limit));
+    return page.map((w) => ({
       ...w,
       heartbeatAgeMs: Math.max(0, now - w.lastHeartbeat.getTime()),
     }));
-    if (params?.status) return all.filter((w) => w.status === params.status);
-    return all;
   }
 
   async detectDead(timeoutMs: number): Promise<WorkerInfo[]> {
@@ -183,4 +215,15 @@ export class InMemoryWorkerRegistry implements WorkerRegistry {
     }
     return reaped;
   }
+}
+
+/** True when `incarnation` is the one `prior` was retired under: a late register to ignore. */
+export function isRetiredIncarnation(params: {
+  readonly prior: Pick<WorkerInfo, "status" | "incarnation"> | undefined;
+  readonly incarnation: string | undefined;
+}): boolean {
+  const { prior, incarnation } = params;
+  return (
+    incarnation !== undefined && prior?.status === "retired" && prior.incarnation === incarnation
+  );
 }

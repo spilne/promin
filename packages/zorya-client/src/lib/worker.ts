@@ -350,6 +350,11 @@ export class ZoryaWorker {
   private slotWaiters: Array<{ grant: () => void; refuse: (error: Error) => void }> = [];
   private started = false;
   private stopping = false;
+  /**
+   * This start's registration id: a register retried after `stop` retired
+   * the worker carries it and is ignored. Fresh on every `start`.
+   */
+  private incarnation: string = crypto.randomUUID();
   private advertised = false;
   /** The presence refresh in flight, if any (see `stop`). */
   private presenceRefresh: Promise<void> | undefined;
@@ -513,6 +518,7 @@ export class ZoryaWorker {
     if (this.started) return;
     this.started = true;
     this.stopping = false;
+    this.incarnation = crypto.randomUUID();
     this.controlFailureReported = false;
     this.control?.start();
     void this.presence.start();
@@ -806,6 +812,7 @@ export class ZoryaWorker {
       capabilities: this.config.capabilities ?? [],
       concurrency: this.concurrency,
       metadata: this.buildMetadata(),
+      incarnation: this.incarnation,
     });
     if (this.stopping) return;
     await this.client.advertise({

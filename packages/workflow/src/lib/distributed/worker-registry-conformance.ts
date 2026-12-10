@@ -91,6 +91,52 @@ export function workerRegistryConformance(params: {
     });
   });
 
+  describe("register incarnations", () => {
+    it("a late register of the retired incarnation leaves the worker retired", async () => {
+      const { registry } = await fresh();
+      const base = { workerId: "w-1", capabilities: [], concurrency: 1 };
+      await registry.register({ ...base, incarnation: "run-1" });
+      await registry.deregister("w-1");
+      // A retry of the register that was in flight when the worker stopped.
+      await registry.register({ ...base, incarnation: "run-1" });
+      const [row] = await registry.list();
+      expect(row?.status).toBe("retired");
+      expect(row?.retiredAt).toBeInstanceOf(Date);
+      expect(await registry.heartbeat("w-1")).toBe(false);
+    });
+
+    it("a new incarnation (a restart under the same id) registers anew", async () => {
+      const { registry } = await fresh();
+      const base = { workerId: "w-1", capabilities: [], concurrency: 1 };
+      await registry.register({ ...base, incarnation: "run-1" });
+      await registry.deregister("w-1");
+      await registry.register({ ...base, incarnation: "run-2" });
+      const [row] = await registry.list();
+      expect(row?.status).toBe("active");
+      expect(row?.incarnation).toBe("run-2");
+      expect(row?.retiredAt).toBeUndefined();
+    });
+
+    it("the same incarnation revives a worker declared dead (not retired)", async () => {
+      const { registry, elapse } = await fresh();
+      const base = { workerId: "w-1", capabilities: [], concurrency: 1 };
+      await registry.register({ ...base, incarnation: "run-1" });
+      await elapse(120);
+      await registry.detectDead(50);
+      await registry.register({ ...base, incarnation: "run-1" });
+      expect((await registry.list())[0]?.status).toBe("active");
+    });
+
+    it("a register without an incarnation always registers", async () => {
+      const { registry } = await fresh();
+      const base = { workerId: "w-1", capabilities: [], concurrency: 1 };
+      await registry.register(base);
+      await registry.deregister("w-1");
+      await registry.register(base);
+      expect((await registry.list())[0]?.status).toBe("active");
+    });
+  });
+
   describe("heartbeat", () => {
     it("advances the lastHeartbeat timestamp", async () => {
       const { registry, elapse } = await fresh();
@@ -200,6 +246,20 @@ export function workerRegistryConformance(params: {
       expect(draining.map((w) => w.workerId).sort()).toEqual(["w-2"]);
     });
 
+    it("pages in workerId order with limit and afterWorkerId", async () => {
+      const { registry } = await fresh();
+      for (const id of ["w-c", "w-a", "w-d", "w-b"]) {
+        await registry.register({ workerId: id, capabilities: [], concurrency: 1 });
+      }
+      await registry.drain("w-c");
+      const first = await registry.list({ limit: 2 });
+      expect(first.map((w) => w.workerId)).toEqual(["w-a", "w-b"]);
+      const second = await registry.list({ limit: 2, afterWorkerId: "w-b" });
+      expect(second.map((w) => w.workerId)).toEqual(["w-c", "w-d"]);
+      const activeAfter = await registry.list({ status: "active", afterWorkerId: "w-a" });
+      expect(activeAfter.map((w) => w.workerId)).toEqual(["w-b", "w-d"]);
+    });
+
     it("returns all workers regardless of status when no filter", async () => {
       const { registry } = await fresh();
       await registry.register({ workerId: "w-1", capabilities: [], concurrency: 1 });
@@ -303,6 +363,17 @@ export function workerRegistryConformance(params: {
       const reaped = await registry.gc({ retainMs: 50 });
       expect(reaped).toBe(1);
       expect(await registry.list()).toHaveLength(0);
+    });
+
+    it("keeps a recently retired worker even when its heartbeat is old", async () => {
+      const { registry, elapse } = await fresh();
+      await registry.register({ workerId: "w-1", capabilities: [], concurrency: 1 });
+      await elapse(120);
+      await registry.deregister("w-1");
+
+      const reaped = await registry.gc({ retainMs: 50 });
+      expect(reaped).toBe(0);
+      expect(await registry.list({ status: "retired" })).toHaveLength(1);
     });
 
     it("keeps a worker with a fresh heartbeat", async () => {

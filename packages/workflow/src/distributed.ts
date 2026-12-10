@@ -62,6 +62,9 @@ export {
   type WorkerInfo,
   type WorkerStatus,
   type WorkerRegistry,
+  type WorkerRegisterParams,
+  type WorkerListParams,
+  isRetiredIncarnation,
   InMemoryWorkerRegistry,
   type InMemoryWorkerRegistryConfig,
 } from "./lib/distributed/worker-registry.ts";

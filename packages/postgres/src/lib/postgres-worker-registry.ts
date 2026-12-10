@@ -10,8 +10,14 @@
 // deregister, same atomic transition-to-dead in detectDead.
 // ---------------------------------------------------------------------------
 
-import { and, eq, getTableColumns, inArray, sql } from "drizzle-orm";
-import type { WorkerRegistry, WorkerInfo, WorkerStatus } from "@promin/workflow/distributed";
+import { and, asc, eq, getTableColumns, gt, inArray, sql, type SQL } from "drizzle-orm";
+import type {
+  WorkerInfo,
+  WorkerListParams,
+  WorkerRegisterParams,
+  WorkerRegistry,
+  WorkerStatus,
+} from "@promin/workflow/distributed";
 import { workerRegistry } from "./schema.ts";
 import type { PostgresStorageConfig } from "./config.ts";
 import { resolveConfig } from "./config.ts";
@@ -38,12 +44,8 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
     return this.config.db;
   }
 
-  async register(params: {
-    workerId: string;
-    capabilities: readonly string[];
-    concurrency: number;
-    metadata?: Record<string, unknown>;
-  }): Promise<void> {
+  async register(params: WorkerRegisterParams): Promise<void> {
+    const incarnation = params.incarnation ?? null;
     // Matches InMemory semantics: re-registering the same workerId
     // replaces the prior row. That's the right thing for a worker that
     // restarts with the same id — it re-declares caps / concurrency
@@ -56,6 +58,7 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
         capabilities: [...params.capabilities],
         concurrency: params.concurrency,
         metadata: params.metadata ?? null,
+        incarnation,
       })
       .onConflictDoUpdate({
         target: workerRegistry.workerId,
@@ -69,7 +72,11 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
           // lifecycle, so startedAt is refreshed alongside heartbeat.
           startedAt: sql`NOW()`,
           lastHeartbeatAt: sql`NOW()`,
+          retiredAt: null,
+          incarnation,
         },
+        // A late register of the incarnation that was retired changes nothing.
+        setWhere: sql`NOT (${workerRegistry.status} = 'retired' AND ${workerRegistry.incarnation} IS NOT NULL AND ${workerRegistry.incarnation} = EXCLUDED.incarnation)`,
       });
   }
 
@@ -108,7 +115,7 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
       .where(eq(workerRegistry.workerId, workerId));
   }
 
-  async list(params?: { status?: WorkerStatus }): Promise<WorkerInfo[]> {
+  async list(params: WorkerListParams = {}): Promise<WorkerInfo[]> {
     // The heartbeat's age on the database clock, the one that stamped it.
     const columns = {
       ...getTableColumns(workerRegistry),
@@ -116,12 +123,20 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
         string | number
       >`GREATEST(0, EXTRACT(EPOCH FROM NOW() - ${workerRegistry.lastHeartbeatAt}) * 1000)`,
     };
-    const rows = params?.status
-      ? await this.db
-          .select(columns)
-          .from(workerRegistry)
-          .where(eq(workerRegistry.status, params.status))
-      : await this.db.select(columns).from(workerRegistry);
+    const filters: SQL[] = [];
+    if (params.status !== undefined) filters.push(eq(workerRegistry.status, params.status));
+    if (params.afterWorkerId !== undefined) {
+      filters.push(gt(workerRegistry.workerId, params.afterWorkerId));
+    }
+    const query = this.db
+      .select(columns)
+      .from(workerRegistry)
+      .where(filters.length > 0 ? and(...filters) : undefined)
+      .orderBy(asc(workerRegistry.workerId));
+    const rows =
+      params.limit === undefined
+        ? await query
+        : await query.limit(Math.max(0, Math.floor(params.limit)));
     return rows.map(({ heartbeatAgeMs, ...row }) => ({
       ...rowToWorkerInfo(row),
       heartbeatAgeMs: Math.round(Number(heartbeatAgeMs)),
@@ -145,14 +160,20 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
 
   async gc(params: { retainMs: number }): Promise<number> {
     // Reap on the most-recent activity: retired_at when the worker
-    // retired, otherwise its last heartbeat. One DELETE ... RETURNING.
-    const rows = await this.db
+    // retired, otherwise its last heartbeat. Two deletes, each served by an
+    // index (the retired partial index, the heartbeat index).
+    const cutoff = sql`NOW() - ${params.retainMs} * INTERVAL '1 millisecond'`;
+    const retired = await this.db
+      .delete(workerRegistry)
+      .where(sql`${workerRegistry.status} = 'retired' AND ${workerRegistry.retiredAt} < ${cutoff}`)
+      .returning({ workerId: workerRegistry.workerId });
+    const stale = await this.db
       .delete(workerRegistry)
       .where(
-        sql`COALESCE(${workerRegistry.retiredAt}, ${workerRegistry.lastHeartbeatAt}) < NOW() - ${params.retainMs} * INTERVAL '1 millisecond'`,
+        sql`${workerRegistry.status} <> 'retired' AND ${workerRegistry.lastHeartbeatAt} < ${cutoff}`,
       )
       .returning({ workerId: workerRegistry.workerId });
-    return rows.length;
+    return retired.length + stale.length;
   }
 }
 
@@ -165,6 +186,7 @@ function rowToWorkerInfo(row: typeof workerRegistry.$inferSelect): WorkerInfo {
     lastHeartbeat: row.lastHeartbeatAt,
     startedAt: row.startedAt,
     ...(row.retiredAt ? { retiredAt: row.retiredAt } : {}),
+    ...(row.incarnation ? { incarnation: row.incarnation } : {}),
     metadata: (row.metadata as Record<string, unknown> | null) ?? undefined,
   };
 }

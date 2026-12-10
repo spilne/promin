@@ -258,12 +258,16 @@ export class DefaultWorker implements WorkflowWorker {
     // Register with worker registry
     if (this.workerRegistry) {
       const registry = this.workerRegistry;
+      // One incarnation per start: a re-register in flight when `stop`
+      // retires the worker lands with it and is ignored.
+      const incarnation = crypto.randomUUID();
       const register = () =>
         registry.register({
           workerId: this.workerId,
           capabilities: this.capabilities,
           concurrency: this.concurrency,
           metadata: this.workerMetadata,
+          incarnation,
         });
       await register();
       // A worker the registry declared dead (or forgot) registers again,

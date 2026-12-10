@@ -24,10 +24,12 @@ function setup() {
   const storage = new InMemoryWorkflowStorage({ clock });
   const registry = new InMemoryWorkerRegistry({ clock });
   const sent: string[] = [];
+  const incarnations: Array<string | undefined> = [];
   let answer = { registered: true, advertised: true };
   const recording = Object.create(registry) as InMemoryWorkerRegistry;
   recording.register = async (params) => {
     sent.push("register");
+    incarnations.push(params.incarnation);
     return registry.register(params);
   };
   const client = {
@@ -65,6 +67,8 @@ function setup() {
     worker,
     sent,
     tick,
+    registry,
+    incarnations,
     answer: (next: { registered: boolean; advertised: boolean }) => {
       answer = next;
     },
@@ -96,6 +100,31 @@ describe("ZoryaWorker presence", () => {
     answer({ registered: true, advertised: true });
     await tick(1);
     expect(sent.slice(9)).toEqual(["touch"]);
+    await worker.stop({ timeoutMs: 0 });
+  });
+
+  it("registers under a fresh incarnation per start; a stale one cannot revive it after stop", async () => {
+    const { worker, registry, incarnations } = setup();
+    worker.start();
+    await worker.ready();
+    await worker.stop();
+    const [first] = incarnations;
+    expect((await registry.list())[0]?.status).toBe("retired");
+    expect(first).toEqual(expect.any(String));
+    // A register of the stopped incarnation, retried late: still retired.
+    await registry.register({
+      workerId: "w-presence",
+      capabilities: [],
+      concurrency: 1,
+      incarnation: first!,
+    });
+    expect((await registry.list())[0]?.status).toBe("retired");
+
+    worker.start();
+    await worker.ready();
+    expect(incarnations).toHaveLength(2);
+    expect(incarnations[1]).not.toBe(first);
+    expect((await registry.list())[0]?.status).toBe("active");
     await worker.stop({ timeoutMs: 0 });
   });
 });

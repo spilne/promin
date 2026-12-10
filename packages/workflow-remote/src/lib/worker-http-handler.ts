@@ -105,12 +105,20 @@ export function createWorkerApiHandler(config: {
           capabilities: p.capabilities ?? [],
           concurrency: p.concurrency ?? 1,
           metadata: p.metadata,
+          ...(typeof p.incarnation === "string" && { incarnation: p.incarnation }),
         }),
       ),
     heartbeatWorker: (p) => requireRegistry((r) => r.heartbeat(p.workerId)),
     drainWorker: (p) => requireRegistry((r) => r.drain(p.workerId)),
     deregisterWorker: (p) => requireRegistry((r) => r.deregister(p.workerId)),
-    listWorkers: (p) => requireRegistry((r) => r.list({ status: p?.status })),
+    listWorkers: (p) =>
+      requireRegistry((r) =>
+        r.list({
+          ...(p?.status !== undefined && { status: p.status }),
+          ...(p?.limit !== undefined && { limit: p.limit }),
+          ...(p?.afterWorkerId !== undefined && { afterWorkerId: p.afterWorkerId }),
+        }),
+      ),
     detectDeadWorkers: (p) => requireRegistry((r) => r.detectDead(p?.timeoutMs ?? 30_000)),
     gcWorkers: (p) => requireRegistry((r) => r.gc({ retainMs: p.retainMs })),
   };
