@@ -27,6 +27,9 @@ export interface FilesystemToolsConfig {
 
 // ---- shared path guard ----
 
+/** How often `safePath` looks again at an entry that appeared mid-resolve. */
+const MAX_APPEARED_RETRIES = 3;
+
 /**
  * Resolve `userPath` against `rootDir` and return its real location, or
  * throw when that location is outside the root.
@@ -43,17 +46,22 @@ export async function safePath(params: { rootDir: string; userPath: string }): P
   const missing: string[] = [];
   let existing = resolve(root, params.userPath);
   let real: string;
+  // Times an entry missing for realpath was found by lstat right after: a
+  // concurrent writer created it (or a link's target) in between.
+  let appeared = 0;
   for (;;) {
     try {
       real = await realpath(existing);
       break;
     } catch (err) {
       if (!isMissing(err)) throw err;
-      const present = await lstat(existing).then(
-        () => true,
-        () => false,
-      );
-      if (present) throw new Error(`Path "${params.userPath}" goes through a dangling symlink.`);
+      const entry = await lstat(existing).catch(() => undefined);
+      if (entry) {
+        // Created since realpath looked, or a link whose target is
+        // missing: look again, and call it dangling if it still is.
+        if (appeared++ < MAX_APPEARED_RETRIES) continue;
+        throw new Error(`Path "${params.userPath}" goes through a dangling symlink.`);
+      }
       const parent = dirname(existing);
       if (parent === existing) throw err;
       missing.unshift(basename(existing));
