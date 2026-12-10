@@ -152,7 +152,11 @@ describe("promin dev on a scaffolded project", () => {
       return row?.metadata.description === "Edited while running." ? row : undefined;
     });
     expect(edited.version).not.toBe("v1");
-    expect(output).toContain("changed: src/agents/assistant.ts");
+    // A host started by an earlier restart can load the edit before the
+    // watcher, holding the change until that restart is done, logs it.
+    await eventually("the change logged", async () =>
+      output.includes("changed: src/agents/assistant.ts") ? true : undefined,
+    );
   }, 60_000);
 
   it("registers a new workflow file", async () => {
