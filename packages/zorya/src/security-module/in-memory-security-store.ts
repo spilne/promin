@@ -38,6 +38,7 @@ export class InMemorySecurityStore implements SecurityStore {
   private readonly usersById = new Map<string, SecurityUser>();
   private readonly userIdByEmail = new Map<string, string>();
   private readonly providerIdentities = new Map<string, ProviderIdentity>();
+  private readonly providerBindings = new Map<string, SubjectAccessBinding>();
   private readonly groups = new Map<string, AccessGroup>();
   private readonly memberships = new Map<string, GroupMembership>();
   private readonly bindings = new Map<string, SubjectAccessBinding>();
@@ -170,6 +171,93 @@ export class InMemorySecurityStore implements SecurityStore {
     return row && clone(row);
   }
 
+  async replaceProviderAccessBindings(params: {
+    readonly providerId: string;
+    readonly userId: string;
+    readonly bindings: ReadonlyArray<{ readonly namespaceId: string; readonly accessRole: string }>;
+  }): Promise<void> {
+    const providerId = requiredString(params.providerId, "provider id");
+    const userId = requiredString(params.userId, "user id");
+    this.assertPrincipalActive({ kind: "user", id: userId });
+    const bindings = normalizeInitialBindings(params.bindings);
+    const prefix = providerBindingPrefix(providerId, userId);
+    for (const key of this.providerBindings.keys()) {
+      if (key.startsWith(prefix)) this.providerBindings.delete(key);
+    }
+    for (const binding of bindings) {
+      const row = freeze<SubjectAccessBinding>({
+        subject: { kind: "user", id: userId },
+        ...binding,
+      });
+      this.providerBindings.set(providerBindingKey(providerId, row), row);
+    }
+  }
+
+  async listProviderAccessBindings(userId: string): Promise<ReadonlyArray<SubjectAccessBinding>> {
+    const id = requiredString(userId, "user id");
+    return [...this.providerBindings.values()]
+      .filter((binding) => binding.subject.kind === "user" && binding.subject.id === id)
+      .map(clone);
+  }
+
+  async bootstrapProviderAdmin(params: {
+    readonly userId: string;
+    readonly identity: Omit<ProviderIdentity, "userId">;
+    readonly email: string;
+    readonly audit: SecurityAuditRecord;
+    readonly outbox?: { readonly nextAttemptAt: number };
+  }): Promise<{ user: SecurityUser; identity: ProviderIdentity; created: boolean }> {
+    const userId = requiredString(params.userId, "user id");
+    const identity = normalizeProviderIdentity(params.identity);
+    const email = normalizeEmail(params.email);
+    const key = providerIdentityKey(identity);
+    const existingIdentity = this.providerIdentities.get(key);
+    if (existingIdentity && existingIdentity.userId !== userId) {
+      throw new Error("Provider identity belongs to another user");
+    }
+    const existingUser = this.usersById.get(userId);
+    if (existingUser?.status === "disabled") throw new Error("Bootstrap user is disabled");
+    if (existingUser && existingIdentity === undefined) {
+      const conflicting = [...this.providerIdentities.values()].find(
+        (candidate) => candidate.userId === userId && candidate.providerId === identity.providerId,
+      );
+      if (conflicting) throw new Error("User already has another identity for this provider");
+    }
+    const row = freeze<ProviderIdentity>({ ...identity, userId });
+    const user = freeze<SecurityUser>({ id: userId, email, status: "active" });
+    const audit = this.prepareAuditAppend({
+      record: params.audit,
+      ...(params.outbox !== undefined && { outbox: params.outbox }),
+    });
+    validateBootstrapAdminAudit(audit.row, row, email);
+    if (audit.result === "already-exists") {
+      const hasAdmin = this.bindings.has(
+        subjectBindingKey({
+          subject: { kind: "user", id: userId },
+          namespaceId: ORG_WIDE_NAMESPACE,
+          accessRole: "admin",
+        }),
+      );
+      if (!existingIdentity || !existingUser || !hasAdmin) {
+        throw new Error("Conflicting or incomplete admin bootstrap transaction");
+      }
+      return { user: clone(existingUser), identity: clone(existingIdentity), created: false };
+    }
+    this.usersById.set(userId, user);
+    if (existingUser && this.userIdByEmail.get(existingUser.email) === userId) {
+      this.userIdByEmail.delete(existingUser.email);
+    }
+    if (!this.userIdByEmail.has(email)) this.userIdByEmail.set(email, userId);
+    this.providerIdentities.set(key, row);
+    this.storeSubjectBinding({
+      subject: { kind: "user", id: userId },
+      namespaceId: ORG_WIDE_NAMESPACE,
+      accessRole: "admin",
+    });
+    this.commitAuditAppend(audit);
+    return { user: clone(user), identity: clone(row), created: existingUser === undefined };
+  }
+
   async putGroup(group: AccessGroup): Promise<void> {
     const row = normalizeGroup(group);
     this.groups.set(row.id, row);
@@ -243,7 +331,7 @@ export class InMemorySecurityStore implements SecurityStore {
       ...groups.map((group) => ({ kind: "group" as const, id: group.id })),
     ];
     const roles = new Set<string>();
-    for (const binding of this.bindings.values()) {
+    for (const binding of [...this.bindings.values(), ...this.providerBindings.values()]) {
       if (binding.namespaceId !== namespaceId && binding.namespaceId !== ORG_WIDE_NAMESPACE)
         continue;
       if (subjects.some((candidate) => sameAccessSubject(candidate, binding.subject))) {
@@ -393,6 +481,29 @@ export class InMemorySecurityStore implements SecurityStore {
       return undefined;
     }
     return clone(row);
+  }
+
+  async markSessionProviderValidated(params: {
+    readonly tokenHash: string;
+    readonly validatedAt: number;
+  }): Promise<void> {
+    const tokenHash = requiredString(
+      params.tokenHash,
+      "session token hash",
+      SECURITY_STORE_LIMITS.hash,
+    );
+    const existing = this.sessions.get(tokenHash);
+    if (!existing?.providerIdentity) return;
+    this.sessions.set(
+      tokenHash,
+      freeze({
+        ...existing,
+        providerIdentity: freeze({
+          ...existing.providerIdentity,
+          validatedAt: integerTime(params.validatedAt, "provider validation time"),
+        }),
+      }),
+    );
   }
 
   async revokeSession(params: {
@@ -693,6 +804,9 @@ export class InMemorySecurityStore implements SecurityStore {
     const grant = normalizeBreakGlassGrant(params.grant);
     const session = normalizeSession(params.session);
     this.assertPrincipalActive(grant.principal);
+    if (!this.principalHasOrgAdminAccess(grant.principal)) {
+      throw new Error("Break-glass principal must hold org-wide admin access");
+    }
     validateBreakGlassSession(grant, session);
     const audit = this.prepareAuditAppend({
       record: params.audit,
@@ -794,6 +908,26 @@ export class InMemorySecurityStore implements SecurityStore {
     if (!this.principalActive(subject)) {
       throw new Error(`Unknown or disabled ${subject.kind}: ${subject.id}`);
     }
+  }
+
+  private principalHasOrgAdminAccess(subject: SecurityPrincipalRef): boolean {
+    if (!this.principalActive(subject)) return false;
+    const groupIds = new Set(
+      [...this.memberships.values()]
+        .filter(
+          (membership) =>
+            samePrincipal(membership.subject, subject) &&
+            this.groups.get(membership.groupId)?.status === "active",
+        )
+        .map((membership) => membership.groupId),
+    );
+    return [...this.bindings.values(), ...this.providerBindings.values()].some(
+      (binding) =>
+        binding.namespaceId === ORG_WIDE_NAMESPACE &&
+        binding.accessRole === "admin" &&
+        (sameAccessSubject(binding.subject, subject) ||
+          (binding.subject.kind === "group" && groupIds.has(binding.subject.id))),
+    );
   }
 
   private invalidateSessionsForPrincipal(subject: SecurityPrincipalRef): void {
@@ -1192,6 +1326,7 @@ function normalizeSession(value: SecuritySession): SecuritySession {
   const csrfTokenHash = source.csrfTokenHash;
   const revokedAt = source.revokedAt;
   const authMethod = source.authMethod;
+  const providerIdentity = source.providerIdentity;
   if (authMethod !== "oidc" && authMethod !== "service-account" && authMethod !== "break-glass") {
     throw new TypeError("invalid session auth method");
   }
@@ -1207,9 +1342,37 @@ function normalizeSession(value: SecuritySession): SecuritySession {
       revokedAt: integerTime(revokedAt, "session revoked at"),
     }),
     authMethod,
+    ...(providerIdentity !== undefined && {
+      providerIdentity: normalizeSessionProviderIdentity(providerIdentity),
+    }),
   };
+  if (authMethod !== "oidc" && row.providerIdentity !== undefined) {
+    throw new TypeError("Only OIDC sessions may carry provider identity");
+  }
   if (row.expiresAt <= row.createdAt) throw new TypeError("session expiry must follow creation");
   return freeze(row);
+}
+
+function normalizeSessionProviderIdentity(
+  value: unknown,
+): NonNullable<SecuritySession["providerIdentity"]> {
+  if (!value || typeof value !== "object")
+    throw new TypeError("provider identity must be an object");
+  const source = value as Record<string, unknown>;
+  return freeze({
+    providerId: requiredString(source.providerId, "provider id"),
+    issuer: requiredString(source.issuer, "provider issuer", SECURITY_STORE_LIMITS.issuer),
+    subject: requiredString(source.subject, "provider subject"),
+    validatedAt: integerTime(source.validatedAt, "provider validation time"),
+  });
+}
+
+function providerBindingPrefix(providerId: string, userId: string): string {
+  return `${providerId}\u0000${userId}\u0000`;
+}
+
+function providerBindingKey(providerId: string, binding: SubjectAccessBinding): string {
+  return `${providerBindingPrefix(providerId, binding.subject.id)}${binding.namespaceId}\u0000${binding.accessRole}`;
 }
 
 function normalizeAuditRecord(value: SecurityAuditRecord): SecurityAuditRecord {
@@ -1486,6 +1649,47 @@ function validateBreakGlassAudit(
     (event === "break-glass.revoked" && audit.metadata.revokedBy !== audit.actor.id)
   ) {
     throw new TypeError("break-glass audit does not identify the grant and principal");
+  }
+}
+
+function validateBootstrapAdminAudit(
+  audit: SecurityAuditRecord,
+  identity: ProviderIdentity,
+  email: string,
+): void {
+  const metadata = audit.metadata;
+  if (
+    audit.event !== "identity.bootstrap-admin" ||
+    audit.namespaceId !== ORG_WIDE_NAMESPACE ||
+    audit.actor?.kind !== "operator" ||
+    audit.effective?.kind !== "user" ||
+    audit.effective.id !== identity.userId ||
+    audit.decision?.allowed !== true ||
+    metadata?.providerId !== identity.providerId ||
+    metadata.issuer !== identity.issuer ||
+    metadata.subject !== identity.subject ||
+    !bootstrapEmailMatches(metadata.email, email) ||
+    metadata.createdBy !== audit.actor.id ||
+    !isBootstrapReason(metadata.reason)
+  ) {
+    throw new TypeError("bootstrap-admin audit does not identify the provider user");
+  }
+}
+
+function bootstrapEmailMatches(value: unknown, email: string): boolean {
+  try {
+    return normalizeEmail(value) === email;
+  } catch {
+    return false;
+  }
+}
+
+function isBootstrapReason(value: unknown): boolean {
+  try {
+    requiredString(value, "bootstrap reason", SECURITY_STORE_LIMITS.reason);
+    return true;
+  } catch {
+    return false;
   }
 }
 

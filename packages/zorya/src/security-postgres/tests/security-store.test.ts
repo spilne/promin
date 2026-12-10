@@ -4,6 +4,7 @@ import { postgresDescribe } from "@promin/postgres/testing";
 import { type DrizzleDb, execRaw } from "@spilne/perfect-postgres";
 import { sql } from "drizzle-orm";
 import { securityStoreTestSuite } from "../../security-module/tests/security-store-test-suite.ts";
+import { BootstrapAdminManager } from "../../security-module/bootstrap-admin.ts";
 import { BreakGlassAccessManager } from "../../security-module/break-glass.ts";
 import { DurableSecurityAudit } from "../../security-module/security-audit.ts";
 import { issueServiceAccountCredential } from "../../security-module/service-account-credentials.ts";
@@ -190,6 +191,118 @@ postgresDescribe(
         await security.authenticate({ request: request(), plane: "operator" }),
       ).toBeUndefined();
       expect(await readerAudit.verify("org")).toMatchObject({ valid: true });
+    });
+
+    it("bootstraps the first provider admin atomically across store instances", async () => {
+      await reset();
+      const clock = FakeWallClock.create(1_000);
+      const writer = new PostgresSecurityStore({ db: pg.db, clock });
+      const writerAudit = new DurableSecurityAudit({
+        store: writer,
+        activeKeyId: "audit-key",
+        keys: { "audit-key": "a".repeat(32) },
+        clock,
+        idFactory: () => "bootstrap-audit",
+      });
+      const provisioned = await new BootstrapAdminManager(
+        writer,
+        writerAudit,
+        () => "postgres-first-admin",
+      ).provision({
+        providerId: "oidc",
+        issuer: "https://identity.test",
+        subject: "first-admin-subject",
+        email: "first-admin@example.com",
+        createdBy: "host-operator",
+        reason: "initial deployment",
+      });
+      expect(provisioned).toMatchObject({
+        created: true,
+        user: { id: "postgres-first-admin", status: "active" },
+      });
+
+      const reader = new PostgresSecurityStore({ db: pg.db, clock });
+      expect(
+        await reader.resolveAccess({
+          subject: { kind: "user", id: provisioned.user.id },
+          namespaceId: "org",
+        }),
+      ).toMatchObject({ accessRoles: ["admin"] });
+      expect(
+        await reader.getProviderIdentity({
+          providerId: "oidc",
+          issuer: "https://identity.test",
+          subject: "first-admin-subject",
+        }),
+      ).toMatchObject({ userId: provisioned.user.id });
+      const readerAudit = new DurableSecurityAudit({
+        store: reader,
+        activeKeyId: "audit-key",
+        keys: { "audit-key": "a".repeat(32) },
+        clock,
+      });
+      expect(await readerAudit.verify("org")).toMatchObject({
+        valid: true,
+        checkpoint: { sequence: 1 },
+      });
+      expect((await reader.listAuditRecords({ namespaceId: "org" })).items).toMatchObject([
+        {
+          event: "identity.bootstrap-admin",
+          actor: { kind: "operator", id: "host-operator" },
+          effective: { kind: "user", id: provisioned.user.id },
+        },
+      ]);
+    });
+
+    it("converges concurrent first-admin bootstrap attempts without duplicate state", async () => {
+      await reset();
+      const clock = FakeWallClock.create(1_000);
+      const stores = [
+        new PostgresSecurityStore({ db: pg.db, clock }),
+        new PostgresSecurityStore({ db: pg.db, clock }),
+      ] as const;
+      const managers = stores.map(
+        (store, index) =>
+          new BootstrapAdminManager(
+            store,
+            new DurableSecurityAudit({
+              store,
+              activeKeyId: "audit-key",
+              keys: { "audit-key": "a".repeat(32) },
+              clock,
+              idFactory: () => `bootstrap-race-audit-${index}`,
+            }),
+          ),
+      );
+      const request = {
+        providerId: "oidc",
+        issuer: "https://identity.test",
+        subject: "racing-first-admin",
+        email: "racing-first-admin@example.com",
+        userId: "racing-first-admin",
+        createdBy: "host-operator",
+        reason: "initial deployment",
+      } as const;
+      const results = await Promise.all(managers.map((manager) => manager.provision(request)));
+      expect(results.map((result) => result.created).sort()).toEqual([false, true]);
+      expect(new Set(results.map((result) => result.user.id))).toEqual(
+        new Set(["racing-first-admin"]),
+      );
+      expect(
+        await stores[0].listSubjectBindings({ kind: "user", id: "racing-first-admin" }),
+      ).toEqual([
+        {
+          subject: { kind: "user", id: "racing-first-admin" },
+          namespaceId: "org",
+          accessRole: "admin",
+        },
+      ]);
+      const audits = (await stores[1].listAuditRecords({ namespaceId: "org" })).items;
+      expect(audits).toHaveLength(2);
+      expect(new Set(audits.map((audit) => audit.id))).toEqual(
+        new Set(["bootstrap-race-audit-0", "bootstrap-race-audit-1"]),
+      );
+      expect(audits.every((audit) => audit.event === "identity.bootstrap-admin")).toBe(true);
     });
 
     it("authenticates and invalidates a CSRF-bound OIDC session across store instances", async () => {

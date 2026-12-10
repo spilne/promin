@@ -51,6 +51,9 @@ describe("PostgreSQL security package", () => {
     expect(packedFiles).toContain("package/security-drizzle/0000_security_baseline.sql");
     expect(packedFiles).toContain("package/security-drizzle/0001_security_schema_hardening.sql");
     expect(packedFiles).toContain("package/security-drizzle/0002_mcp_endpoint_permissions.sql");
+    expect(packedFiles).toContain(
+      "package/security-drizzle/0004_provider_access_and_session_refresh.sql",
+    );
     expect(packedFiles).toContain("package/security-drizzle/meta/_journal.json");
   });
 
@@ -64,6 +67,7 @@ describe("PostgreSQL security package", () => {
 
     expect(manifest.files).toContain("security-drizzle");
     expect(manifest.bin["zorya-break-glass"]).toBe("./dist/security-break-glass-cli.js");
+    expect(manifest.bin["zorya-security"]).toBe("./dist/security-break-glass-cli.js");
     expect(manifest.exports["./security/postgres"]).toEqual({
       types: "./dist/security-postgres.d.ts",
       "@promin/source": "./src/security-postgres.ts",

@@ -103,6 +103,19 @@ function environment(
   return { runtime: new CoreChannelRuntime(config), store, invocations, audits, clock };
 }
 
+it("removes every linked channel identity when a user is disabled", async () => {
+  const store = new InMemoryChannelStateStore();
+  store.linkIdentity({ channelId: "slack", externalUserId: "alice" }, user);
+  store.linkIdentity({ channelId: "teams", externalUserId: "alice" }, user);
+  store.unlinkAllForUser(user.id);
+  expect(
+    await store.resolveLinkedUser({ channelId: "slack", externalUserId: "alice" }),
+  ).toBeUndefined();
+  expect(
+    await store.resolveLinkedUser({ channelId: "teams", externalUserId: "alice" }),
+  ).toBeUndefined();
+});
+
 describe("CoreChannelRuntime", () => {
   it("admits a linked user with act-for context and event/run correlation", async () => {
     const env = environment();

@@ -25,12 +25,34 @@ export interface OidcLoginProviderConfig {
   readonly clientSecret: string;
   readonly fetch?: typeof fetch;
   readonly clock?: WallClock;
+  /** ID-token claim containing a string array of provider groups. */
+  readonly groupsClaim?: string;
+  /** Provider-specific membership check, such as Google Admin or an IdP directory API. */
+  readonly revalidateIdentity?: (identity: DashboardLoginIdentity) => Promise<boolean>;
+  /** Additional exact token issuer values accepted after discovery stays pinned to `issuer`. */
+  readonly acceptedTokenIssuers?: ReadonlyArray<string>;
+}
+
+export type GoogleLoginProviderConfig = Omit<OidcLoginProviderConfig, "issuer" | "groupsClaim">;
+
+/** Google OpenID Connect preset. Google does not emit Workspace groups in its ID token. */
+export function googleLoginProvider(config: GoogleLoginProviderConfig): DashboardLoginProvider {
+  return oidcLoginProvider({
+    ...config,
+    id: config.id ?? "google",
+    issuer: "https://accounts.google.com",
+    acceptedTokenIssuers: ["https://accounts.google.com", "accounts.google.com"],
+  });
 }
 
 /** Generic authorization-code OIDC provider with PKCE and verified ID tokens. */
 export function oidcLoginProvider(config: OidcLoginProviderConfig): DashboardLoginProvider {
   const id = config.id ?? "oidc";
   const issuer = config.issuer;
+  const acceptedTokenIssuers = [...new Set(config.acceptedTokenIssuers ?? [issuer])];
+  if (!acceptedTokenIssuers.includes(issuer) || acceptedTokenIssuers.some((value) => !value)) {
+    throw new TypeError("acceptedTokenIssuers must include the configured issuer");
+  }
   const fetcher = config.fetch ?? fetch;
   const clock = config.clock ?? SystemWallClock;
   let discoveryPromise: Promise<z.infer<typeof DiscoverySchema>> | undefined;
@@ -74,7 +96,7 @@ export function oidcLoginProvider(config: OidcLoginProviderConfig): DashboardLog
     }
   };
 
-  return {
+  const provider: DashboardLoginProvider = {
     id,
     authorizationUrl: async (params) => {
       const metadata = await discovery();
@@ -106,19 +128,45 @@ export function oidcLoginProvider(config: OidcLoginProviderConfig): DashboardLog
       if (!response.ok) throw new Error(`OIDC token exchange failed (${response.status})`);
       const tokenResponse = TokenResponseSchema.parse(await response.json());
       const verified = await jwtVerify(tokenResponse.id_token, await verifier(), {
-        issuer,
+        issuer: acceptedTokenIssuers,
         audience: config.clientId,
         requiredClaims: ["exp"],
       });
       const claims = IdentityClaimsSchema.parse(verified.payload);
+      const groups = readGroupsClaim(verified.payload, config.groupsClaim);
       return {
         issuer,
         subject: claims.sub,
         email: claims.email,
         emailVerified: claims.email_verified,
+        ...(groups !== undefined && { groups }),
       };
     },
   };
+  if (config.revalidateIdentity !== undefined) {
+    return { ...provider, revalidateIdentity: config.revalidateIdentity };
+  }
+  return provider;
+}
+
+function readGroupsClaim(
+  payload: Readonly<Record<string, unknown>>,
+  claim: string | undefined,
+): ReadonlyArray<string> | undefined {
+  if (claim === undefined) return undefined;
+  if (!claim || claim.length > 256) throw new TypeError("groupsClaim must be 1-256 characters");
+  const value = payload[claim];
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 10_000) {
+    throw new TypeError(`OIDC groups claim "${claim}" must be a string array`);
+  }
+  const groups = value.map((group) => {
+    if (typeof group !== "string" || group.length === 0 || group.length > 256) {
+      throw new TypeError(`OIDC groups claim "${claim}" must be a string array`);
+    }
+    return group;
+  });
+  return Object.freeze([...new Set(groups)]);
 }
 
 function refreshableRemoteJwks(params: {

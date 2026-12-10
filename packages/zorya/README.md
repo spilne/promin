@@ -301,11 +301,20 @@ const security = createZoryaSecurity({
       issuer: process.env.OIDC_ISSUER!,
       clientId: process.env.OIDC_CLIENT_ID!,
       clientSecret: process.env.OIDC_CLIENT_SECRET!,
+      groupsClaim: "groups",
+      revalidateIdentity: async (identity) => directoryClient.isActive(identity.subject),
     }),
   ],
   publicBaseUrl: "https://agents.example.com",
   allowedDomains: ["example.com"],
   adminEmails: ["platform-admin@example.com"],
+  providerGroupRoleMappings: {
+    oidc: {
+      engineering: [{ namespaceId: "org", accessRole: "agent-manager" }],
+    },
+  },
+  sessionRefreshIntervalMs: 5 * 60_000,
+  linkedIdentities: channelStateStore,
   auditSink: audit,
   secret: process.env.ZORYA_SESSION_SECRET!,
 });
@@ -318,10 +327,48 @@ const server = ZoryaServer.builder()
   .build();
 ```
 
+Use `googleLoginProvider(...)` for the Google OpenID Connect preset. Google does
+not include Workspace groups in its ID token, so assign its roles in Zorya (or
+provide a directory-backed `revalidateIdentity`). Generic providers can name a
+string-array `groupsClaim`; only groups explicitly present in
+`providerGroupRoleMappings` become provider-owned roles. Those roles are
+replaced at every login without touching roles assigned by an administrator.
+When `sessionRefreshIntervalMs` is configured, every provider must implement
+`revalidateIdentity`; provider rejection or an unavailable provider fails
+closed. Disabling a user invalidates its sessions and calls
+`linkedIdentities.unlinkAllForUser` before the administration request succeeds.
+`defaultAccessRole`, when set, can only be `member`; administrator access must
+come from an explicit email, provider-group mapping, manual assignment, or the
+host-local bootstrap below.
+
+On the first deployment, create the first provider-backed administrator from a
+trusted host before the identity provider is reachable. The command writes the
+user, provider identity, org-wide administrator role, and signed audit record in
+one PostgreSQL transaction. It makes no identity-provider network call; copy the
+provider subject from its trusted directory or administration console:
+
+```bash
+export ZORYA_SECURITY_DATABASE_URL='postgres://...'
+export ZORYA_AUDIT_KEY_ID='2026-11'
+export ZORYA_AUDIT_HMAC_KEY='at-least-32-bytes-of-secret-key-material'
+
+zorya-security bootstrap-admin \
+  --provider-id oidc \
+  --issuer 'https://identity.example.com' \
+  --subject 'immutable-provider-subject' \
+  --email platform-admin@example.com \
+  --created-by on-call@example.com \
+  --reason 'initial deployment'
+```
+
 For an identity-provider outage, the package also ships a host-local command.
 It requires an existing active principal with the org-wide `admin` access role;
-there is no HTTP mint endpoint. The plaintext credential and CSRF token are
-shown once, while PostgreSQL stores only their hashes:
+there is no HTTP mint endpoint. Install the PostgreSQL security peers alongside
+the package (`postgres`, `drizzle-orm`, and `@spilne/perfect-postgres`) before
+using the command. Choose one output mode: `bearer` prints only an Authorization
+header; `browser` prints only the session and CSRF `Set-Cookie` headers. Capture
+the single JSON response in an approved temporary secret channel. PostgreSQL
+stores only hashes:
 
 ```bash
 export ZORYA_SECURITY_DATABASE_URL='postgres://...'
@@ -330,6 +377,7 @@ export ZORYA_AUDIT_KEY_ID='2026-11'
 export ZORYA_AUDIT_HMAC_KEY='at-least-32-bytes-of-secret-key-material'
 
 zorya-break-glass issue \
+  --mode bearer \
   --principal-kind user \
   --principal-id emergency-admin \
   --reason 'identity provider outage INC-1234' \

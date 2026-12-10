@@ -9,7 +9,9 @@ export {
   type InMemorySecurityStoreConfig,
 } from "./security-module/in-memory-security-store.ts";
 export {
+  googleLoginProvider,
   oidcLoginProvider,
+  type GoogleLoginProviderConfig,
   type OidcLoginProviderConfig,
 } from "./security-module/oidc-login-provider.ts";
 export type {
@@ -67,6 +69,11 @@ export {
   type IssueBreakGlassAccessParams,
   type IssuedBreakGlassAccess,
 } from "./security-module/break-glass.ts";
+export {
+  BootstrapAdminManager,
+  type BootstrapProviderAdminParams,
+  type BootstrapProviderAdminResult,
+} from "./security-module/bootstrap-admin.ts";
 export {
   createZoryaSecurity,
   type ServiceAccountConfig,

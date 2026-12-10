@@ -193,6 +193,8 @@ export interface DashboardLoginIdentity {
   readonly subject: string;
   readonly email: string;
   readonly emailVerified: boolean;
+  /** Optional provider groups, mapped to durable access roles by the security module. */
+  readonly groups?: ReadonlyArray<string>;
 }
 
 /** Login provider contract lives in core; providers do not pull the optional module into root. */
@@ -208,6 +210,11 @@ export interface DashboardLoginProvider {
     readonly codeVerifier: string;
     readonly redirectUri: string;
   }): Promise<DashboardLoginIdentity>;
+  /**
+   * Revalidate that a previously authenticated provider identity is still active.
+   * Implementations should fail closed when the provider cannot establish status.
+   */
+  revalidateIdentity?(identity: DashboardLoginIdentity): Promise<boolean>;
 }
 
 /** The single security door used by a Zorya server. */

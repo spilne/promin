@@ -3,7 +3,7 @@ import { FakeWallClock } from "@promin/workflow";
 import { Router } from "../../server/router.ts";
 import type { ZoryaSecurity } from "../../server/security/index.ts";
 import { InMemorySecurityStore } from "../in-memory-security-store.ts";
-import { oidcLoginProvider } from "../oidc-login-provider.ts";
+import { googleLoginProvider, oidcLoginProvider } from "../oidc-login-provider.ts";
 import { hashSessionToken } from "../sessions.ts";
 import { createZoryaSecurity } from "../zorya-security.ts";
 import {
@@ -46,6 +46,21 @@ function environment(
     readonly publicBaseUrl?: string;
     readonly oidcIssuer?: FakeOidcIssuer;
     readonly fetch?: typeof fetch;
+    readonly acceptedTokenIssuers?: ReadonlyArray<string>;
+    readonly groupRoleMappings?: Readonly<
+      Record<
+        string,
+        Readonly<Record<string, ReadonlyArray<{ namespaceId: string; accessRole: string }>>>
+      >
+    >;
+    readonly revalidateIdentity?: (identity: {
+      readonly subject: string;
+      readonly email: string;
+      readonly emailVerified: boolean;
+    }) => Promise<boolean>;
+    readonly sessionRefreshIntervalMs?: number;
+    readonly linkedIdentities?: { unlinkAllForUser(userId: string): Promise<void> };
+    readonly defaultAccessRole?: string;
   } = {},
 ): Environment {
   const clock = FakeWallClock.create(1_000);
@@ -60,11 +75,21 @@ function environment(
         clientSecret: oidcIssuer.clientSecret,
         ...(params.fetch !== undefined && { fetch: params.fetch }),
         clock,
+        groupsClaim: "groups",
+        ...(params.acceptedTokenIssuers !== undefined && {
+          acceptedTokenIssuers: params.acceptedTokenIssuers,
+        }),
+        ...(params.revalidateIdentity !== undefined && {
+          revalidateIdentity: params.revalidateIdentity,
+        }),
       }),
     ],
     publicBaseUrl: params.publicBaseUrl ?? PUBLIC_BASE_URL,
     allowInsecureHttp: true,
     allowedDomains: ["example.com"],
+    ...(params.defaultAccessRole !== undefined && {
+      defaultAccessRole: params.defaultAccessRole,
+    }),
     auditSink: { recordAudit: async () => {} },
     ...(params.adminEmails !== undefined && {
       adminEmails: params.adminEmails,
@@ -74,6 +99,15 @@ function environment(
     }),
     secret: SECRET,
     sessionTtlMs: SESSION_TTL_MS,
+    ...(params.groupRoleMappings !== undefined && {
+      providerGroupRoleMappings: params.groupRoleMappings,
+    }),
+    ...(params.sessionRefreshIntervalMs !== undefined && {
+      sessionRefreshIntervalMs: params.sessionRefreshIntervalMs,
+    }),
+    ...(params.linkedIdentities !== undefined && {
+      linkedIdentities: params.linkedIdentities,
+    }),
     clock,
   });
   const router = new Router({ logger: { error() {} } });
@@ -98,6 +132,7 @@ async function login(params: {
   readonly subject?: string;
   readonly mode?: FakeTokenMode;
   readonly emailVerified?: boolean;
+  readonly groups?: ReadonlyArray<string>;
 }): Promise<{
   readonly response: Response;
   readonly sessionCookie?: string;
@@ -107,6 +142,7 @@ async function login(params: {
     email: params.email,
     ...(params.subject !== undefined && { subject: params.subject }),
     emailVerified: params.emailVerified,
+    ...(params.groups !== undefined && { groups: params.groups }),
   });
   params.env.oidcIssuer.signWith(params.mode ?? "valid");
   const start = await params.env.router.handle(
@@ -161,6 +197,14 @@ function jwksTrackingFetch(): {
 }
 
 describe("OIDC security module", () => {
+  it("provides a Google OIDC preset", () => {
+    const provider = googleLoginProvider({
+      clientId: "google-client",
+      clientSecret: "google-secret",
+    });
+    expect(provider.id).toBe("google");
+  });
+
   it("declares every login route as explicitly public", () => {
     expect(environment().router.uncoveredRoutes()).toEqual([]);
   });
@@ -221,6 +265,129 @@ describe("OIDC security module", () => {
     expect(secondPrincipal?.id).toBe(firstPrincipal?.id);
     expect(await env.store.listUsers()).toHaveLength(1);
   });
+
+  it("reconciles provider group roles at every login without removing manual roles", async () => {
+    const env = environment({
+      groupRoleMappings: {
+        oidc: {
+          engineering: [{ namespaceId: "team-a", accessRole: "agent-manager" }],
+          finance: [{ namespaceId: "team-a", accessRole: "auditor" }],
+        },
+      },
+    });
+    const first = await login({
+      env,
+      email: "groups@example.com",
+      groups: ["engineering"],
+    });
+    const firstPrincipal = await authenticate(
+      env,
+      new Request(`${PUBLIC_BASE_URL}/`, { headers: { cookie: first.sessionCookie! } }),
+    );
+    if (!firstPrincipal) throw new Error("missing principal");
+    await env.store.putSubjectBinding({
+      subject: { kind: "user", id: firstPrincipal.id },
+      namespaceId: "team-a",
+      accessRole: "member",
+    });
+    expect(new Set(firstPrincipal.accessRoles["team-a"])).toEqual(new Set(["agent-manager"]));
+
+    const second = await login({
+      env,
+      email: "groups@example.com",
+      groups: ["finance"],
+    });
+    const secondPrincipal = await authenticate(
+      env,
+      new Request(`${PUBLIC_BASE_URL}/`, { headers: { cookie: second.sessionCookie! } }),
+    );
+    expect(new Set(secondPrincipal?.accessRoles["team-a"])).toEqual(new Set(["auditor", "member"]));
+  });
+
+  it("does not inherit provider group mappings from object prototypes", async () => {
+    const env = environment({ groupRoleMappings: { oidc: {} } });
+    const result = await login({
+      env,
+      email: "prototype-group@example.com",
+      groups: ["constructor", "__proto__"],
+    });
+    expect(result.response.status).toBe(302);
+    const principal = await authenticate(
+      env,
+      new Request(`${PUBLIC_BASE_URL}/`, { headers: { cookie: result.sessionCookie! } }),
+    );
+    expect(principal?.accessRoles).toEqual({ org: ["member"] });
+  });
+
+  it("revalidates provider membership within the configured session refresh interval", async () => {
+    let active = true;
+    const env = environment({
+      sessionRefreshIntervalMs: 5_000,
+      revalidateIdentity: async () => active,
+    });
+    const result = await login({ env, email: "refresh@example.com", subject: "refresh-subject" });
+    const request = () =>
+      new Request(`${PUBLIC_BASE_URL}/`, { headers: { cookie: result.sessionCookie! } });
+    expect(await authenticate(env, request())).toBeDefined();
+    active = false;
+    env.clock.advance(4_999);
+    expect(await authenticate(env, request())).toBeDefined();
+    env.clock.advance(1);
+    expect(await authenticate(env, request())).toBeUndefined();
+    expect(await authenticate(env, request())).toBeUndefined();
+  });
+
+  for (const providerStatus of ["rejected", "unavailable"] as const) {
+    it(`ends OIDC GET and POST streams before provider refresh is ${providerStatus}`, async () => {
+      const env = environment({
+        sessionRefreshIntervalMs: 25,
+        revalidateIdentity: async () => {
+          if (providerStatus === "unavailable") throw new Error("provider unavailable");
+          return false;
+        },
+      });
+      const result = await login({ env, email: `stream-${providerStatus}@example.com` });
+      const requests = [
+        () =>
+          new Request(`${PUBLIC_BASE_URL}/api/runs/id/events`, {
+            headers: { cookie: result.sessionCookie! },
+          }),
+        () =>
+          new Request(`${PUBLIC_BASE_URL}/api/agents/id/turns`, {
+            method: "POST",
+            headers: {
+              cookie: `${result.sessionCookie!}; ${result.csrfCookie!}`,
+              origin: PUBLIC_BASE_URL,
+              "x-zorya-csrf": result.csrfCookie!.slice("zorya_csrf=".length),
+            },
+          }),
+      ];
+      const reads: Array<Promise<unknown>> = [];
+      for (const makeRequest of requests) {
+        const request = makeRequest();
+        expect(await authenticate(env, request)).toBeDefined();
+        const response = env.security.secureResponse?.({
+          request,
+          response: new Response(new ReadableStream<Uint8Array>({}), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        });
+        if (!response?.body) throw new Error("missing secured SSE body");
+        reads.push(response.body.getReader().read());
+      }
+      env.clock.advance(24);
+      for (const read of reads) {
+        expect(await Promise.race([read.then(() => "closed"), Promise.resolve("open")])).toBe(
+          "open",
+        );
+      }
+      env.clock.advance(1);
+      for (const read of reads) expect(await read).toEqual({ value: undefined, done: true });
+      for (const makeRequest of requests) {
+        expect(await authenticate(env, makeRequest())).toBeUndefined();
+      }
+    });
+  }
 
   it("keys users by provider issuer and subject while treating email as mutable", async () => {
     const env = environment();
@@ -310,6 +477,22 @@ describe("OIDC security module", () => {
       expect(await env.store.listUsers()).toHaveLength(1);
     } finally {
       await trailingSlashIssuer.stop();
+    }
+  });
+
+  it("keeps discovery pinned while accepting an explicitly documented alternate token issuer", async () => {
+    const alternate = "accounts.example.test";
+    const alternateIssuer = await startFakeOidcIssuer({ tokenIssuer: alternate });
+    try {
+      const env = environment({
+        oidcIssuer: alternateIssuer,
+        acceptedTokenIssuers: [alternateIssuer.issuer, alternate],
+      });
+      expect((await login({ env, email: "alternate-issuer@example.com" })).response.status).toBe(
+        302,
+      );
+    } finally {
+      await alternateIssuer.stop();
     }
   });
 
@@ -545,6 +728,31 @@ describe("OIDC security module", () => {
     expect(await errorCode(retry.response)).toBe("user_disabled");
   });
 
+  it("removes linked identities when an admin disables a user", async () => {
+    const removed: string[] = [];
+    const env = environment({
+      adminEmails: ["admin@example.com"],
+      linkedIdentities: {
+        unlinkAllForUser: async (userId) => {
+          removed.push(userId);
+        },
+      },
+    });
+    const loginResult = await login({ env, email: "admin@example.com" });
+    const principal = await authenticate(
+      env,
+      new Request(`${PUBLIC_BASE_URL}/`, { headers: { cookie: loginResult.sessionCookie! } }),
+    );
+    if (!principal) throw new Error("missing principal");
+    const response = await env.router.handle(
+      new Request(`${PUBLIC_BASE_URL}/api/access/users/${principal.id}/disable`, {
+        method: "POST",
+      }),
+    );
+    expect(response.status).toBe(204);
+    expect(removed).toEqual([principal.id]);
+  });
+
   it("logout ends the session", async () => {
     const env = environment();
     const result = await login({ env, email: "user@example.com" });
@@ -645,5 +853,7 @@ describe("OIDC security module", () => {
         secret: "too-short",
       }),
     ).toThrow(/secret/);
+    expect(() => environment({ defaultAccessRole: "admin" })).toThrow(/least-privilege/);
+    expect(() => environment({ defaultAccessRole: "" })).toThrow(/least-privilege/);
   });
 });

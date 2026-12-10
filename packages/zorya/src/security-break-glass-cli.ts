@@ -3,12 +3,6 @@
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
-import { BreakGlassAccessManager } from "./security-module/break-glass.ts";
-import { DurableSecurityAudit } from "./security-module/security-audit.ts";
-import { migrateSecurityStore } from "./security-postgres/migrate.ts";
-import { PostgresSecurityStore } from "./security-postgres/security-store.ts";
 
 export interface BreakGlassCommandEnvironment {
   readonly ZORYA_SECURITY_DATABASE_URL?: string;
@@ -23,20 +17,6 @@ export async function runBreakGlassCommand(
   argv: ReadonlyArray<string>,
   environment: BreakGlassCommandEnvironment = process.env as BreakGlassCommandEnvironment,
 ): Promise<Readonly<Record<string, unknown>>> {
-  const databaseUrl = requiredEnvironment(
-    environment.ZORYA_SECURITY_DATABASE_URL,
-    "ZORYA_SECURITY_DATABASE_URL",
-  );
-  const publicBaseUrl = requiredEnvironment(
-    environment.ZORYA_PUBLIC_BASE_URL,
-    "ZORYA_PUBLIC_BASE_URL",
-  );
-  const auditKey = requiredEnvironment(environment.ZORYA_AUDIT_HMAC_KEY, "ZORYA_AUDIT_HMAC_KEY");
-  const auditKeyId = environment.ZORYA_AUDIT_KEY_ID ?? "host-break-glass";
-  const maxTtlMs = optionalPositiveInteger(
-    environment.ZORYA_BREAK_GLASS_MAX_TTL_MS,
-    "ZORYA_BREAK_GLASS_MAX_TTL_MS",
-  );
   const parsed = parseArgs({
     args: [...argv],
     allowPositionals: true,
@@ -49,10 +29,50 @@ export async function runBreakGlassCommand(
       "ttl-seconds": { type: "string" },
       "grant-id": { type: "string" },
       "revoked-by": { type: "string" },
+      "provider-id": { type: "string" },
+      issuer: { type: "string" },
+      subject: { type: "string" },
+      email: { type: "string" },
+      "user-id": { type: "string" },
+      mode: { type: "string" },
+      help: { type: "boolean", short: "h" },
     },
   });
+  if (parsed.values.help) return { usage: usageError().message };
   const [command] = parsed.positionals;
-  if (command !== "issue" && command !== "revoke") throw usageError();
+  if (command !== "issue" && command !== "revoke" && command !== "bootstrap-admin") {
+    throw usageError();
+  }
+
+  const databaseUrl = requiredEnvironment(
+    environment.ZORYA_SECURITY_DATABASE_URL,
+    "ZORYA_SECURITY_DATABASE_URL",
+  );
+  const auditKey = requiredEnvironment(environment.ZORYA_AUDIT_HMAC_KEY, "ZORYA_AUDIT_HMAC_KEY");
+  const auditKeyId = environment.ZORYA_AUDIT_KEY_ID ?? "host-break-glass";
+  const maxTtlMs = optionalPositiveInteger(
+    environment.ZORYA_BREAK_GLASS_MAX_TTL_MS,
+    "ZORYA_BREAK_GLASS_MAX_TTL_MS",
+  );
+  // Keep the packaged command loadable without optional PostgreSQL peers so
+  // `--help` can explain the required installation instead of crashing in the loader.
+  const [
+    { drizzle },
+    { default: postgres },
+    { BreakGlassAccessManager },
+    { BootstrapAdminManager },
+    { DurableSecurityAudit },
+    { migrateSecurityStore },
+    { PostgresSecurityStore },
+  ] = await Promise.all([
+    import("drizzle-orm/postgres-js"),
+    import("postgres"),
+    import("./security-module/break-glass.ts"),
+    import("./security-module/bootstrap-admin.ts"),
+    import("./security-module/security-audit.ts"),
+    import("./security-postgres/migrate.ts"),
+    import("./security-postgres/security-store.ts"),
+  ]);
 
   const client = postgres(databaseUrl, { max: 1 });
   const db = drizzle(client);
@@ -65,14 +85,38 @@ export async function runBreakGlassCommand(
       keys: { [auditKeyId]: auditKey },
       outbox: {},
     });
+    if (command === "bootstrap-admin") {
+      const manager = new BootstrapAdminManager(store, audit);
+      const result = await manager.provision({
+        providerId: requiredOption(parsed.values["provider-id"], "--provider-id"),
+        issuer: requiredOption(parsed.values.issuer, "--issuer"),
+        subject: requiredOption(parsed.values.subject, "--subject"),
+        email: requiredOption(parsed.values.email, "--email"),
+        createdBy: requiredOption(parsed.values["created-by"], "--created-by"),
+        reason: requiredOption(parsed.values.reason, "--reason"),
+        ...(parsed.values["user-id"] !== undefined && { userId: parsed.values["user-id"] }),
+      });
+      return {
+        command,
+        user: result.user,
+        identity: result.identity,
+        created: result.created,
+      };
+    }
+
     const manager = new BreakGlassAccessManager({
       store,
       audit,
-      publicBaseUrl,
+      publicBaseUrl: requiredEnvironment(
+        environment.ZORYA_PUBLIC_BASE_URL,
+        "ZORYA_PUBLIC_BASE_URL",
+      ),
       ...(maxTtlMs !== undefined && { maxTtlMs }),
     });
 
     if (command === "issue") {
+      const mode = parsed.values.mode;
+      if (mode !== "bearer" && mode !== "browser") throw usageError();
       const principalKind = parsed.values["principal-kind"];
       if (principalKind !== "user" && principalKind !== "service-account") throw usageError();
       const principalId = requiredOption(parsed.values["principal-id"], "--principal-id");
@@ -85,17 +129,17 @@ export async function runBreakGlassCommand(
         createdBy,
         ...(ttlSeconds !== undefined && { ttlMs: ttlSeconds * 1_000 }),
       });
-      return {
+      const common = {
         command: "issue",
         grantId: issued.grantId,
         principal: issued.principal,
         createdAt: new Date(issued.createdAt).toISOString(),
         expiresAt: new Date(issued.expiresAt).toISOString(),
-        authorizationHeader: issued.authorizationHeader,
-        csrfToken: issued.csrfToken,
-        setCookieHeaders: issued.setCookieHeaders,
         warning: "Secrets are shown once. Store them only in an approved temporary secret channel.",
       };
+      return mode === "bearer"
+        ? { ...common, mode, authorizationHeader: issued.authorizationHeader }
+        : { ...common, mode, setCookieHeaders: issued.setCookieHeaders };
     }
 
     const grantId = requiredOption(parsed.values["grant-id"], "--grant-id");
@@ -131,8 +175,9 @@ function optionalPositiveInteger(value: string | undefined, name: string): numbe
 function usageError(): Error {
   return new Error(
     "Usage:\n" +
-      "  zorya-break-glass issue --principal-kind user|service-account --principal-id ID --reason TEXT --created-by OPERATOR [--ttl-seconds 900]\n" +
-      "  zorya-break-glass revoke --grant-id ID --revoked-by OPERATOR",
+      "  zorya-break-glass issue --mode bearer|browser --principal-kind user|service-account --principal-id ID --reason TEXT --created-by OPERATOR [--ttl-seconds 900]\n" +
+      "  zorya-break-glass revoke --grant-id ID --revoked-by OPERATOR\n" +
+      "  zorya-security bootstrap-admin --provider-id ID --issuer URL --subject SUBJECT --email EMAIL --created-by OPERATOR --reason TEXT [--user-id ID]",
   );
 }
 

@@ -66,6 +66,19 @@ export interface ZoryaSecurityConfig {
   readonly allowedDomains: ReadonlyArray<string>;
   readonly defaultAccessRole?: string;
   readonly adminEmails?: ReadonlyArray<string>;
+  /** Provider group name to durable namespace/role bindings, reconciled on every login. */
+  readonly providerGroupRoleMappings?: Readonly<
+    Record<
+      string,
+      Readonly<
+        Record<string, ReadonlyArray<{ readonly namespaceId: string; readonly accessRole: string }>>
+      >
+    >
+  >;
+  /** Recheck provider membership for OIDC sessions at this interval. */
+  readonly sessionRefreshIntervalMs?: number;
+  /** Removes channel identities after the owning user is disabled. */
+  readonly linkedIdentities?: { unlinkAllForUser(userId: string): Promise<void> | void };
   readonly serviceAccounts?: ReadonlyArray<ServiceAccountConfig>;
   /** Host-local pepper for durable service-account credential digests. Defaults to `secret`. */
   readonly serviceAccountCredentialPepper?: string;
@@ -89,6 +102,16 @@ interface StoredServiceAccount {
   readonly digest: Buffer;
 }
 
+interface ProviderGroupBinding {
+  readonly namespaceId: string;
+  readonly accessRole: string;
+}
+
+type ValidatedProviderGroupRoleMappings = ReadonlyMap<
+  string,
+  ReadonlyMap<string, ReadonlyArray<ProviderGroupBinding>>
+>;
+
 /** Build the optional browser-login and service-account security implementation. */
 export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity {
   if (config.allowedDomains.length === 0) {
@@ -96,6 +119,11 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
   }
   if (config.loginProviders.length === 0) {
     throw new Error("createZoryaSecurity: loginProviders must not be empty");
+  }
+  if (config.defaultAccessRole !== undefined && config.defaultAccessRole !== "member") {
+    throw new Error(
+      'createZoryaSecurity: defaultAccessRole must be the least-privilege "member" role',
+    );
   }
   if (config.secret.length < 32) {
     throw new Error("createZoryaSecurity: secret must be at least 32 characters");
@@ -151,6 +179,13 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
   if (!Number.isSafeInteger(sessionSseMaxAgeMs) || sessionSseMaxAgeMs <= 0) {
     throw new Error("createZoryaSecurity: sessionSseMaxAgeMs must be a positive integer");
   }
+  const sessionRefreshIntervalMs = config.sessionRefreshIntervalMs;
+  if (
+    sessionRefreshIntervalMs !== undefined &&
+    (!Number.isSafeInteger(sessionRefreshIntervalMs) || sessionRefreshIntervalMs <= 0)
+  ) {
+    throw new Error("createZoryaSecurity: sessionRefreshIntervalMs must be a positive integer");
+  }
   const trustedOrigin = publicBaseUrl.origin;
   const domains = new Set(config.allowedDomains.map(normalize));
   if ([...domains].some((domain) => domain.length === 0 || domain.includes("@"))) {
@@ -164,8 +199,23 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
     }
     providers.set(provider.id, provider);
   }
+  const providerGroupRoleMappings = validateProviderGroupRoleMappings({
+    source: config.providerGroupRoleMappings,
+    providers,
+  });
+  if (sessionRefreshIntervalMs !== undefined) {
+    for (const provider of providers.values()) {
+      if (!provider.revalidateIdentity) {
+        throw new Error(
+          `createZoryaSecurity: provider "${provider.id}" must implement revalidateIdentity when sessionRefreshIntervalMs is configured`,
+        );
+      }
+    }
+  }
   const serviceAccounts: StoredServiceAccount[] = [];
   const cookieAuthenticated = new WeakSet<Request>();
+  const breakGlassAuthenticated = new WeakSet<Request>();
+  const oidcStreamMaxAge = new WeakMap<Request, number>();
   const serviceAccountIds = new Set<string>();
   const serviceAccountTokenDigests = new Set<string>();
   for (const account of config.serviceAccounts ?? []) {
@@ -233,6 +283,46 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
     }
     if (ref.kind === "service-account") return principalForServiceAccount(ref.id);
     return undefined;
+  };
+
+  const authenticateOidc = async (
+    session: SecuritySession,
+  ): Promise<{ readonly principal: Principal; readonly streamMaxAgeMs?: number } | undefined> => {
+    if (session.principal.kind !== "user") return undefined;
+    const principal = await resolvePrincipal(session.principal);
+    if (!principal) return undefined;
+    if (sessionRefreshIntervalMs === undefined) return { principal };
+    const providerIdentity = session.providerIdentity;
+    if (!providerIdentity) return undefined;
+    const now = await config.store.currentTimeMs();
+    if (now - providerIdentity.validatedAt < sessionRefreshIntervalMs) {
+      return {
+        principal,
+        streamMaxAgeMs: Math.max(1, providerIdentity.validatedAt + sessionRefreshIntervalMs - now),
+      };
+    }
+    const provider = providers.get(providerIdentity.providerId);
+    if (!provider?.revalidateIdentity) return undefined;
+    let active = false;
+    try {
+      active = await provider.revalidateIdentity({
+        issuer: providerIdentity.issuer,
+        subject: providerIdentity.subject,
+        email: principal.email ?? "",
+        emailVerified: true,
+      });
+    } catch {
+      return undefined;
+    }
+    if (!active) {
+      await config.store.revokeSession({ tokenHash: session.tokenHash, revokedAt: now });
+      return undefined;
+    }
+    await config.store.markSessionProviderValidated({
+      tokenHash: session.tokenHash,
+      validatedAt: now,
+    });
+    return { principal, streamMaxAgeMs: sessionRefreshIntervalMs };
   };
 
   const authenticateBreakGlass = async (params: {
@@ -454,14 +544,23 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
         const session = await config.store.getSessionRecord(hashSessionToken(cookieToken.value));
         if (!session) return undefined;
         if (!validCookieRequest({ request: req, session, secure, trustedOrigin })) return undefined;
-        const principal =
-          session.authMethod === "break-glass"
-            ? await authenticateBreakGlass({ request: req, token: cookieToken.value, session })
-            : session.authMethod === "oidc" && session.principal.kind === "user"
-              ? await resolvePrincipal(session.principal)
-              : undefined;
+        let principal: Principal | undefined;
+        if (session.authMethod === "break-glass") {
+          principal = await authenticateBreakGlass({
+            request: req,
+            token: cookieToken.value,
+            session,
+          });
+        } else if (session.authMethod === "oidc") {
+          const authenticated = await authenticateOidc(session);
+          principal = authenticated?.principal;
+          if (authenticated?.streamMaxAgeMs !== undefined) {
+            oidcStreamMaxAge.set(req, authenticated.streamMaxAgeMs);
+          }
+        }
         if (!principal) return undefined;
         cookieAuthenticated.add(req);
+        if (session.authMethod === "break-glass") breakGlassAuthenticated.add(req);
         return principal;
       }
 
@@ -469,7 +568,11 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
       if (!token) return undefined;
       if (token.startsWith("zbg_")) {
         const session = await config.store.getSessionRecord(hashSessionToken(token));
-        return session ? authenticateBreakGlass({ request: req, token, session }) : undefined;
+        const principal = session
+          ? await authenticateBreakGlass({ request: req, token, session })
+          : undefined;
+        if (principal) breakGlassAuthenticated.add(req);
+        return principal;
       }
       const durable = await authenticateServiceAccountCredential({
         store: config.store,
@@ -494,14 +597,24 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
         canActFor: matched.canActFor ?? false,
       };
     },
-    secureResponse: ({ request, response }) =>
-      cookieAuthenticated.has(request) && isSafeMethod(request.method)
-        ? limitEventStreamLifetime({
-            response,
-            clock,
-            maxAgeMs: sessionSseMaxAgeMs,
-          })
-        : response,
+    secureResponse: ({ request, response }) => {
+      const oidcMaxAge = oidcStreamMaxAge.get(request);
+      const ordinaryMaxAge =
+        breakGlassAuthenticated.has(request) ||
+        oidcMaxAge !== undefined ||
+        (cookieAuthenticated.has(request) && isSafeMethod(request.method))
+          ? sessionSseMaxAgeMs
+          : undefined;
+      const maxAgeMs =
+        oidcMaxAge === undefined
+          ? ordinaryMaxAge
+          : ordinaryMaxAge === undefined
+            ? oidcMaxAge
+            : Math.min(oidcMaxAge, ordinaryMaxAge);
+      return maxAgeMs === undefined
+        ? response
+        : limitEventStreamLifetime({ response, clock, maxAgeMs });
+    },
     resolvePrincipal,
     resolveIdentity: async ({ actor, asserted }) => {
       const actorResult = await resolveCurrent(actor);
@@ -534,12 +647,16 @@ export function createZoryaSecurity(config: ZoryaSecurityConfig): ZoryaSecurity 
         secure,
         sessionTtlMs,
         trustedOrigin,
+        providerGroupRoleMappings,
       });
       mountAccessRoutes({
         router,
         store: config.store,
         credentialPepper: serviceAccountCredentialPepper,
         clock,
+        ...(config.linkedIdentities !== undefined && {
+          linkedIdentities: config.linkedIdentities,
+        }),
       });
     },
   };
@@ -766,6 +883,7 @@ async function principalAccessFor(
   const groups = await store.listGroupsForSubject(subject);
   const bindings = [
     ...(await store.listSubjectBindings(subject)),
+    ...(subject.kind === "user" ? await store.listProviderAccessBindings(subject.id) : []),
     ...(
       await Promise.all(
         groups.map((group) => store.listSubjectBindings({ kind: "group", id: group.id })),
@@ -830,6 +948,7 @@ function mountLoginRoutes(params: {
   readonly secure: boolean;
   readonly sessionTtlMs: number;
   readonly trustedOrigin: string;
+  readonly providerGroupRoleMappings: ValidatedProviderGroupRoleMappings;
 }): void {
   params.router.route({
     method: "GET",
@@ -901,6 +1020,15 @@ function mountLoginRoutes(params: {
         bindings: [{ namespaceId: ORG_WIDE_NAMESPACE, accessRole }],
       });
       if (result.user.status !== "active") return jsonError(403, "user_disabled");
+      await params.config.store.replaceProviderAccessBindings({
+        providerId: provider.id,
+        userId: result.user.id,
+        bindings: mappedProviderBindings({
+          providerId: provider.id,
+          groups: identity.groups ?? [],
+          mappings: params.providerGroupRoleMappings,
+        }),
+      });
 
       const token = newSessionToken();
       const csrf = newCsrfToken();
@@ -912,6 +1040,12 @@ function mountLoginRoutes(params: {
         expiresAt: createdAt + params.sessionTtlMs,
         csrfTokenHash: hashCsrfToken(csrf),
         authMethod: "oidc",
+        providerIdentity: {
+          providerId: provider.id,
+          issuer: identity.issuer ?? `provider:${provider.id}`,
+          subject: identity.subject,
+          validatedAt: createdAt,
+        },
       });
       return redirect(new URL("/", params.config.publicBaseUrl).toString(), [
         clearLoginStateCookie(params.secure),
@@ -963,6 +1097,81 @@ function mountLoginRoutes(params: {
       });
     },
   });
+}
+
+function mappedProviderBindings(params: {
+  readonly providerId: string;
+  readonly groups: ReadonlyArray<string>;
+  readonly mappings: ValidatedProviderGroupRoleMappings;
+}): ReadonlyArray<{ readonly namespaceId: string; readonly accessRole: string }> {
+  const providerMappings = params.mappings.get(params.providerId);
+  if (!providerMappings) return [];
+  const unique = new Map<string, { readonly namespaceId: string; readonly accessRole: string }>();
+  for (const group of new Set(params.groups)) {
+    for (const binding of providerMappings.get(group) ?? []) {
+      unique.set(`${binding.namespaceId}\u0000${binding.accessRole}`, binding);
+    }
+  }
+  return [...unique.values()];
+}
+
+function validateProviderGroupRoleMappings(params: {
+  readonly source: ZoryaSecurityConfig["providerGroupRoleMappings"];
+  readonly providers: ReadonlyMap<string, DashboardLoginProvider>;
+}): ValidatedProviderGroupRoleMappings {
+  const result = new Map<string, ReadonlyMap<string, ReadonlyArray<ProviderGroupBinding>>>();
+  if (params.source === undefined) return result;
+  const providerEntries = Object.entries(params.source);
+  if (providerEntries.length > 256) {
+    throw new Error("createZoryaSecurity: too many provider group mappings");
+  }
+  for (const [providerId, groups] of providerEntries) {
+    validateMappingText(providerId, "provider id");
+    if (!params.providers.has(providerId)) {
+      throw new Error(`createZoryaSecurity: group mappings name unknown provider "${providerId}"`);
+    }
+    if (!groups || typeof groups !== "object" || Array.isArray(groups)) {
+      throw new Error(`createZoryaSecurity: group mappings for "${providerId}" must be an object`);
+    }
+    const groupEntries = Object.entries(groups);
+    if (groupEntries.length > 10_000) {
+      throw new Error(`createZoryaSecurity: too many group mappings for "${providerId}"`);
+    }
+    const mappedGroups = new Map<string, ReadonlyArray<ProviderGroupBinding>>();
+    for (const [group, bindings] of groupEntries) {
+      validateMappingText(group, "provider group");
+      if (!Array.isArray(bindings) || bindings.length > 10_000) {
+        throw new Error(`createZoryaSecurity: bindings for provider group "${group}" are invalid`);
+      }
+      const copied = bindings.map((binding) => {
+        if (!binding || typeof binding !== "object") {
+          throw new Error(`createZoryaSecurity: binding for provider group "${group}" is invalid`);
+        }
+        const source = binding as unknown as Record<string, unknown>;
+        const namespaceId = validateMappingText(source.namespaceId, "namespace id");
+        const accessRole = validateMappingText(source.accessRole, "access role");
+        return Object.freeze({ namespaceId, accessRole });
+      });
+      mappedGroups.set(group, Object.freeze(copied));
+    }
+    result.set(providerId, mappedGroups);
+  }
+  return result;
+}
+
+function validateMappingText(value: unknown, label: string): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > 256 ||
+    [...value].some((character) => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint <= 0x1f || codePoint === 0x7f || codePoint === 0xfeff;
+    })
+  ) {
+    throw new Error(`createZoryaSecurity: invalid ${label}`);
+  }
+  return value;
 }
 
 function redirect(location: string, cookies: ReadonlyArray<string>): Response {

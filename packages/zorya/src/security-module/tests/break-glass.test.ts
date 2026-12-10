@@ -236,6 +236,70 @@ describe("host-local break-glass access", () => {
     expect(await read).toEqual({ value: undefined, done: true });
   });
 
+  for (const invalidation of ["revoke", "expire", "disable", "remove-role"] as const) {
+    it(`bounds bearer GET and cookie POST SSE after ${invalidation}`, async () => {
+      const env = await fixture();
+      const issued = await env.manager.issue({
+        principal: { kind: "user", id: env.user.id },
+        reason: `stream ${invalidation} test`,
+        createdBy: "host-operator",
+        ttlMs: invalidation === "expire" ? 20 : 1_000,
+      });
+      const security = env.security(25);
+      const requests = [
+        () =>
+          new Request(`${BASE_URL}/api/runs/id/events`, {
+            headers: { authorization: issued.authorizationHeader },
+          }),
+        () =>
+          new Request(`${BASE_URL}/api/agents/id/turns`, {
+            method: "POST",
+            headers: {
+              cookie: issued.cookieHeader,
+              origin: BASE_URL,
+              "x-zorya-csrf": issued.csrfToken,
+            },
+          }),
+      ];
+      const reads: Array<Promise<unknown>> = [];
+      for (const makeRequest of requests) {
+        const request = makeRequest();
+        expect(await security.authenticate({ request, plane: "operator" })).toBeDefined();
+        const response = security.secureResponse?.({
+          request,
+          response: new Response(new ReadableStream<Uint8Array>({}), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        });
+        if (!response?.body) throw new Error("missing secured SSE body");
+        reads.push(response.body.getReader().read());
+      }
+
+      let elapsed = 0;
+      if (invalidation === "revoke") {
+        await env.manager.revoke({ grantId: issued.grantId, revokedBy: "host-operator" });
+      } else if (invalidation === "expire") {
+        env.clock.advance(20);
+        elapsed = 20;
+      } else if (invalidation === "disable") {
+        await env.store.setUserStatus({ id: env.user.id, status: "disabled" });
+      } else {
+        await env.store.removeSubjectBinding({
+          subject: { kind: "user", id: env.user.id },
+          namespaceId: ORG_WIDE_NAMESPACE,
+          accessRole: "admin",
+        });
+      }
+      env.clock.advance(25 - elapsed);
+      for (const read of reads) expect(await read).toEqual({ value: undefined, done: true });
+      for (const makeRequest of requests) {
+        expect(
+          await security.authenticate({ request: makeRequest(), plane: "operator" }),
+        ).toBeUndefined();
+      }
+    });
+  }
+
   it("refuses non-admin principals, overlong TTLs and implicit insecure cookies", async () => {
     const member = await fixture("member");
     await expect(
@@ -261,5 +325,27 @@ describe("host-local break-glass access", () => {
         ttlMs: 60 * 60 * 1_000 + 1,
       }),
     ).rejects.toThrow("exceeds maximum");
+  });
+
+  it("rechecks org-admin access inside the atomic issuance operation", async () => {
+    const env = await fixture();
+    const resolveAccess = env.store.resolveAccess.bind(env.store);
+    env.store.resolveAccess = async (params) => {
+      const access = await resolveAccess(params);
+      await env.store.removeSubjectBinding({
+        subject: { kind: "user", id: env.user.id },
+        namespaceId: ORG_WIDE_NAMESPACE,
+        accessRole: "admin",
+      });
+      return access;
+    };
+    await expect(
+      env.manager.issue({
+        principal: { kind: "user", id: env.user.id },
+        reason: "racing role removal",
+        createdBy: "host-operator",
+      }),
+    ).rejects.toThrow("org-wide admin");
+    expect(await env.store.getBreakGlassGrant("grant_1")).toBeUndefined();
   });
 });
