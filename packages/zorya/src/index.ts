@@ -2,6 +2,8 @@
 
 export { ZoryaServer } from "./server/server.ts";
 export { ZoryaServerBuilder } from "./server/server-builder.ts";
+export { createZoryaFetchHandler, createZoryaNodeHandler } from "./server/http-adapters.ts";
+export { createZoryaOpenApiDocument, type ZoryaOpenApiOptions } from "./server/openapi.ts";
 export {
   PROMETHEUS_METRICS_PATH,
   REQUEST_ID_CONTEXT_KEY,
@@ -60,6 +62,7 @@ export {
   type ZoryaServerConfig,
   type ListenOptions,
   type Logger,
+  type ZoryaFetchOptions,
   type RemoteWorkersConfig,
   ZoryaInsecureConfigError,
   DEFAULT_READINESS_TIMEOUT_MS,

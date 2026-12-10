@@ -141,6 +141,9 @@ export async function completeMcpOAuth(params: {
   readonly authProvider: OAuthClientProvider;
   readonly authorizationCode: string;
   readonly policy?: OutboundPolicy;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
 }): Promise<void> {
   if (params.server.headers && Object.keys(params.server.headers).length > 0) {
     throw new Error(
@@ -152,10 +155,23 @@ export async function completeMcpOAuth(params: {
     ...(params.server.allowPrivateNetwork === true && { allowPrivateNetworks: true }),
   };
   const outbound = createOutboundFetch({ policy, maxRedirects: 0 });
+  const timeout = AbortSignal.timeout(params.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS);
+  const limit = params.maxResponseBytes ?? DEFAULT_MCP_MAX_RESPONSE_BYTES;
   const result = await auth(params.authProvider, {
     serverUrl: params.server.url,
     authorizationCode: params.authorizationCode,
-    fetchFn: (url, init) => outbound(String(url), init),
+    fetchFn: async (url, init) => {
+      const signals = [timeout, params.signal, init?.signal].filter(
+        (signal): signal is AbortSignal => signal !== undefined && signal !== null,
+      );
+      return capResponse({
+        response: await outbound(String(url), {
+          ...init,
+          signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals),
+        }),
+        limit,
+      });
+    },
   });
   if (result !== "AUTHORIZED") {
     throw new Error(`MCP server '${params.server.name}' OAuth authorization did not complete.`);

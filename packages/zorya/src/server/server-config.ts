@@ -88,6 +88,14 @@ export const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
 /** Default bound on waiting for in-flight requests during `stop()` (ms). */
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 
+/** Per-request limits applied by framework-neutral and Node adapters. */
+export interface ZoryaFetchOptions {
+  readonly maxRequestBodySize?: number;
+  readonly maxWebhookBodySize?: number;
+  readonly maxAgentTaskBodySize?: number;
+  readonly maxBlobUploadBytes?: number;
+}
+
 export interface ZoryaServerConfig extends AuthConfig {
   /**
    * Replace operator API keys with a pluggable authenticator and access

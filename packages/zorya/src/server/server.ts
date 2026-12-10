@@ -30,7 +30,7 @@ import type {
 } from "@promin/workflow";
 import { SystemWallClock } from "@promin/workflow";
 import { InMemoryWorkerRegistry, type WorkerRegistry } from "@promin/workflow/distributed";
-import { Router, jsonError } from "./router.ts";
+import { Router, errorResponse, jsonError } from "./router.ts";
 import { RunEventBus } from "./run-event-bus.ts";
 import { RunWatcherPool } from "./run-poll-watcher.ts";
 import {
@@ -39,8 +39,18 @@ import {
   ZoryaInsecureConfigError,
   type ListenOptions,
   type Logger,
+  type ZoryaFetchOptions,
   type ZoryaServerConfig,
 } from "./server-config.ts";
+import {
+  DEFAULT_MAX_AGENT_TASK_BODY_BYTES,
+  DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+  DEFAULT_MAX_REQUEST_BODY_BYTES,
+  DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+  bodyLimitFor,
+  limitRequestBody,
+} from "./request-limits.ts";
+import { createZoryaOpenApiDocument, type ZoryaOpenApiOptions } from "./openapi.ts";
 import { ServiceLifecycle, type ServiceStatus } from "./service-lifecycle.ts";
 import { StorageMetricsProvider } from "./routes/metrics.ts";
 import type { RemoteDeploymentSweeper } from "./routes/remote-deployments.ts";
@@ -784,6 +794,36 @@ export class ZoryaServer {
     return observability.traceRequest({ request: req, handle: () => this.handleRequest(req) });
   }
 
+  /** Transport-safe Fetch handler with body limits and shutdown accounting. */
+  async fetch(req: Request, options: ZoryaFetchOptions = {}): Promise<Response> {
+    this.inFlight.enter();
+    try {
+      const path = new URL(req.url).pathname;
+      const limited = await limitRequestBody({
+        req,
+        maxBytes: bodyLimitFor({
+          method: req.method,
+          path,
+          maxRequestBodySize: options.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_BYTES,
+          maxWebhookBodySize: options.maxWebhookBodySize ?? DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+          maxAgentTaskBodySize: options.maxAgentTaskBodySize ?? DEFAULT_MAX_AGENT_TASK_BODY_BYTES,
+          maxBlobUploadBytes: options.maxBlobUploadBytes ?? DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+        }),
+      });
+      if (limited instanceof Response) return limited;
+      return await this.handle(limited);
+    } catch (err) {
+      return errorResponse({ err, req, logger: this.logger });
+    } finally {
+      this.inFlight.leave();
+    }
+  }
+
+  /** OpenAPI 3.1 for exactly the routes mounted by this configured instance. */
+  openApiDocument(options: ZoryaOpenApiOptions = {}): Record<string, unknown> {
+    return createZoryaOpenApiDocument(this.router.manifest(), options);
+  }
+
   private async handleRequest(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     if (this.stopping && !isProbePath(path)) return jsonError(503, "shutting_down");
@@ -842,8 +882,7 @@ export class ZoryaServer {
     const srv = serveListener({
       options: opts,
       workerWs: this.workerWs,
-      inFlight: this.inFlight,
-      handle: (req) => this.handle(req),
+      fetch: (req) => this.fetch(req, opts),
       logger: this.logger,
     });
     this.bunServer = srv;

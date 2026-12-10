@@ -682,6 +682,9 @@ const rendered = await handle.getPrompt({
 authorizationCode })`; the next pooled request reconnects with its stored
   tokens. Static server headers are refused with OAuth so they cannot leak to
   a different authorization-server origin.
+  The callback must validate the returned OAuth `state` against the value
+  stored for that exact session before passing the code. Completion uses the
+  outbound policy, response-size cap, timeout and optional abort signal.
 - **Recipe endpoints**: `{ name, transport: "http", url, tools? }` entries are
   refused unless the host passes `recipeHttpServers: true`; they always
   require approval, expose at most 32 tools and never get a credential (a

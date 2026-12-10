@@ -61,6 +61,8 @@ export interface ZoryaMcpServersConfig {
   secrets?: SecretsStorage;
   /** Open MCP clients kept at most. Default 64. */
   maxClients?: number;
+  /** Cap on each MCP and OAuth HTTP response. Default 8 MiB. */
+  maxResponseBytes?: number;
   /** Bound on loading one recipe's MCP tools, and on listing the catalog. Default `DEFAULT_MCP_LOAD_TIMEOUT_MS`. */
   loadTimeoutMs?: number;
   /** Server-side log for MCP server stderr and catalog failures. Default: console. */
@@ -105,6 +107,7 @@ export class ZoryaMcpServers {
   private readonly clock: WallClock;
   private readonly outboundPolicy: OutboundPolicy | undefined;
   private readonly resolveOAuthProvider: McpOAuthProviderFactory | undefined;
+  private readonly maxResponseBytes: number | undefined;
 
   constructor(config: ZoryaMcpServersConfig) {
     const seen = new Set<string>();
@@ -127,11 +130,15 @@ export class ZoryaMcpServers {
     this.clock = config.clock ?? SystemWallClock;
     this.outboundPolicy = config.outboundPolicy;
     this.resolveOAuthProvider = config.resolveOAuthProvider;
+    this.maxResponseBytes = config.maxResponseBytes;
     this.pool =
       config.pool ??
       new McpClientPool({
         ...(config.outboundPolicy !== undefined && { outboundPolicy: config.outboundPolicy }),
         ...(config.maxClients !== undefined && { maxClients: config.maxClients }),
+        ...(config.maxResponseBytes !== undefined && {
+          maxResponseBytes: config.maxResponseBytes,
+        }),
         ...(config.clock !== undefined && { clock: config.clock }),
         ...(config.resolveOAuthProvider !== undefined && {
           resolveOAuthProvider: config.resolveOAuthProvider,
@@ -224,6 +231,7 @@ export class ZoryaMcpServers {
     readonly server: string;
     readonly scope: McpCallerScope | undefined;
     readonly authorizationCode: string;
+    readonly signal?: AbortSignal;
   }): Promise<void> {
     if (params.scope === undefined) {
       throw new Error(`MCP server '${params.server}' OAuth completion needs the caller's scope.`);
@@ -248,6 +256,9 @@ export class ZoryaMcpServers {
       server,
       authProvider,
       authorizationCode: params.authorizationCode,
+      timeoutMs: this.loadTimeoutMs,
+      ...(this.maxResponseBytes !== undefined && { maxResponseBytes: this.maxResponseBytes }),
+      ...(params.signal !== undefined && { signal: params.signal }),
       ...(this.outboundPolicy !== undefined && { policy: this.outboundPolicy }),
     });
   }
@@ -256,7 +267,7 @@ export class ZoryaMcpServers {
    * The allowlisted servers' tools, with an error per server that could not
    * be listed. Gives up after `loadTimeoutMs` overall.
    */
-  catalog(): Promise<ToolCatalogListing> {
+  catalog(scope?: McpCallerScope): Promise<ToolCatalogListing> {
     return this.withDeadline({
       what: "MCP catalog was not listed",
       run: () =>
@@ -264,6 +275,7 @@ export class ZoryaMcpServers {
           pool: this.pool,
           servers: this.servers,
           ...(this.secrets !== undefined && { secrets: this.secrets }),
+          ...(scope !== undefined && { scope }),
           onError: ({ server, error }) => this.log(`[mcp:${server}] catalog listing failed`, error),
         }),
     });

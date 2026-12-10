@@ -32,6 +32,7 @@ For running it in production, see [DEPLOYMENT.md](https://github.com/spilne/prom
 - [Quick start](#quick-start)
 - [Architecture](#architecture)
 - [Auth planes and keys](#auth-planes-and-keys)
+- [Framework adapters and OpenAPI](#framework-adapters-and-openapi)
 - [Configuration reference](#configuration-reference)
 - [Observability](#observability)
 - [HTTP API overview](#http-api-overview)
@@ -395,6 +396,35 @@ zorya-break-glass revoke \
   --grant-id GRANT_ID \
   --revoked-by on-call@example.com
 ```
+
+## Framework adapters and OpenAPI
+
+Zorya's route core uses standard Web `Request` and `Response` objects. Use
+`server.handle(request)` only when the host already enforces request limits and
+shutdown accounting. For normal embedding, use the transport-safe adapter:
+
+```ts
+import { createZoryaFetchHandler, createZoryaNodeHandler } from "@promin/zorya";
+
+const fetchZorya = createZoryaFetchHandler(server);
+// Hono:   app.all("/api/*", (c) => fetchZorya(c.req.raw))
+// Elysia: app.all("/api/*", ({ request }) => fetchZorya(request))
+
+nodeHttpServer.on("request", createZoryaNodeHandler(server)); // Node 22+
+server.start();
+```
+
+Both adapters preserve the same operator, worker, signal-token and signed
+webhook authentication boundaries as `listen()`, apply route-specific body
+limits, use the injected logger for crash-barrier errors, and participate in
+graceful shutdown. The Node adapter covers HTTP; the remote-worker WebSocket
+upgrade remains transport-owned, so use `listen()` or forward that upgrade in
+the host when remote workers are enabled.
+
+`server.openApiDocument({ serverUrl })` returns OpenAPI 3.1 generated from the
+exact routes mounted in that configured instance, including path parameters
+and each route's auth plane. Optional services therefore appear only when they
+are actually mounted.
 
 ## Configuration reference
 
@@ -1094,6 +1124,9 @@ After an interactive provider redirects back, call
 `mcp.completeOAuth({ server, scope, authorizationCode })` with the exact scope
 that began authorization, then retry the request. Zorya resolves the same
 scoped provider and exchanges the code without exposing the transport.
+The callback must validate OAuth `state` for that session before calling this
+method. Exchange requests use the MCP outbound policy, response cap and load
+timeout; pass `signal` to cancel a closing request.
 
 `GET /api/agents/_catalog/tools` lists the allowlisted servers' tools (source,
 MCP tool name, transport, approval, idempotency) and reports servers it could
