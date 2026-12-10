@@ -1,0 +1,65 @@
+export type GuardrailStage = "input" | "stream" | "output";
+
+export type GuardrailAction = "allow" | "transform" | "block";
+export type GuardrailObservationAction = GuardrailAction | "error";
+export type GuardrailErrorMode = "block" | "allow";
+
+export type GuardrailMetadataValue = string | number | boolean | null;
+export type GuardrailMetadata = Record<string, unknown>;
+export type SafeGuardrailMetadata = Record<string, GuardrailMetadataValue>;
+
+export interface GuardrailContext {
+  /** Zero-based model-call index within the current turn. */
+  step: number;
+  /** Turn index — currently always zero for one engine workflow turn. */
+  turn: number;
+  workflowId: string;
+  /** Whether the workflow body is running over pre-existing journal entries. */
+  isReplay: boolean;
+}
+
+export type GuardrailDecision<T> =
+  | {
+      action: "allow";
+      metadata?: GuardrailMetadata;
+    }
+  | {
+      action: "transform";
+      value: T;
+      reason?: string;
+      metadata?: GuardrailMetadata;
+    }
+  | {
+      action: "block";
+      reason: string;
+      metadata?: GuardrailMetadata;
+    };
+
+export interface Guardrail<T> {
+  /** Stable, operator-visible policy identifier. */
+  id: string;
+  stage: GuardrailStage;
+  evaluate: (
+    value: T,
+    context: GuardrailContext,
+  ) => GuardrailDecision<T> | Promise<GuardrailDecision<T>>;
+  /** Policy exceptions stop the call unless fail-open is explicitly selected. */
+  onError?: GuardrailErrorMode;
+  /** Successful allows are quiet by default to keep event streams compact. */
+  recordAllows?: boolean;
+}
+
+export interface GuardrailObservation {
+  guardrailId: string;
+  stage: GuardrailStage;
+  action: GuardrailObservationAction;
+  durationMs: number;
+  reason?: string;
+  metadata: SafeGuardrailMetadata;
+  /** Present only when `action` is `error`. */
+  errorMode?: GuardrailErrorMode;
+}
+
+export type GuardrailObservationRecorder = (
+  observation: GuardrailObservation,
+) => void | Promise<void>;
