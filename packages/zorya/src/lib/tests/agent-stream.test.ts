@@ -16,6 +16,8 @@
 //     `event: agent-event` lines.
 //   - Disconnecting the SSE client triggers `agent-stream-stop` to the
 //     worker, which tears down the source subscription.
+//   - The client hears `hosted` once a worker hosts the run, or `no-host`
+//     with the reason once none does.
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from "bun:test";
@@ -169,6 +171,10 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
         () => subs.size,
         (n) => n >= 1,
       );
+      const hosted = await sseIter.next();
+      expect(hosted.value!.event).toBe("hosted");
+      expect(JSON.parse(hosted.value!.data)).toEqual({ workflowId: "wf-stream-1" });
+
       bus.emit({ type: "token.delta", payload: { delta: "Hello" } });
       bus.emit({ type: "token.delta", payload: { delta: " world" } });
       bus.emit({ type: "turn.end", payload: { answer: "Hello world" } });
@@ -257,7 +263,13 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
         () => host.sendFrame(hostStream!, { type: "token.delta", payload: { delta: "from Y" } }),
         (sent) => sent,
       );
+      // Told no worker here hosts it, then that one does.
+      const noHost = await iter.next();
+      expect(noHost.value!.event).toBe("no-host");
+      expect(JSON.parse(noHost.value!.data)).toEqual({ workflowId: "run-Y", reason: "not-hosted" });
+      expect((await iter.next()).value!.event).toBe("hosted");
       const first = await iter.next();
+      expect(first.value!.event).toBe("agent-event");
       expect(JSON.parse(first.value!.data)).toEqual({
         type: "token.delta",
         payload: { delta: "from Y" },
@@ -368,7 +380,7 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
     }
   });
 
-  it("opens cleanly when no worker is hosting the workflow (empty stream, no events)", async () => {
+  it("tells a client that no worker is connected to host the run", async () => {
     const { url, close } = listenServer();
     try {
       const ac = new AbortController();
@@ -381,9 +393,46 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
       const first = await iter.next();
       expect(first.done).toBe(false);
       expect(first.value!.event).toBe("ready");
-      // Release the reader so the ReadableStream isn't locked, then
-      // cancel — same pattern as `EventSource.close()`.
+      const noHost = await iter.next();
+      expect(noHost.value!.event).toBe("no-host");
+      expect(JSON.parse(noHost.value!.data)).toEqual({
+        workflowId: "no-such-workflow",
+        reason: "no-workers",
+      });
+      // A second viewer of the same run hears the decision at once.
+      const second = await fetch(`${url}/api/runs/no-such-workflow/agent-stream`, {
+        signal: ac.signal,
+      });
+      const iter2 = readSSE(second.body!);
+      expect((await iter2.next()).value!.event).toBe("ready");
+      expect((await iter2.next()).value!.event).toBe("no-host");
       ac.abort();
+    } finally {
+      close();
+    }
+  });
+
+  it("tells a client its run is unanswered when a worker fails to reply", async () => {
+    const { server, url, close } = listenServer();
+    try {
+      const ws = new WorkerControlSocket({ url, workerId: "w-fails", reconnectDelayMs: 50 });
+      ws.onCommand("agent-stream-start", () => {
+        throw new Error("boom");
+      });
+      ws.onCommand("agent-stream-stop", () => ({ ok: true }));
+      ws.start();
+      await waitFor(
+        () => server.workerWs.connectedWorkers(),
+        (xs) => xs.includes("w-fails"),
+      );
+      const ac = new AbortController();
+      const res = await fetch(`${url}/api/runs/run-Z/agent-stream`, { signal: ac.signal });
+      const iter = readSSE(res.body!);
+      expect((await iter.next()).value!.event).toBe("ready");
+      const noHost = await iter.next();
+      expect(JSON.parse(noHost.value!.data)).toEqual({ workflowId: "run-Z", reason: "unanswered" });
+      ac.abort();
+      await ws.stop();
     } finally {
       close();
     }

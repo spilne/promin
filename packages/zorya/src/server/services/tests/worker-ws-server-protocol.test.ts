@@ -162,6 +162,56 @@ describe("WorkerWebSocketServer — replies", () => {
     await expect(result).rejects.toThrow('Worker "w-1" disconnected');
     expect(clock.pendingCount()).toBe(0);
   });
+
+  it("requestEach sends each worker the same command and settles each reply apart", async () => {
+    const clock = FakeWallClock.create(0);
+    const server = new WorkerWebSocketServer({ clock });
+    const a = open(server);
+    raw(server, a, '{"kind":"identify","workerId":"w-a"}');
+    const b = open(server);
+    raw(server, b, '{"kind":"identify","workerId":"w-b"}');
+
+    const args = { name: "status", nested: { quote: 'a"b', list: [1, 2] } };
+    const replies = server.requestEach<string>({
+      workerIds: ["w-a", "w-b", "w-gone"],
+      cmd: "query",
+      args,
+      timeoutMs: 1_000,
+    });
+    expect(replies.map((r) => r.workerId)).toEqual(["w-a", "w-b", "w-gone"]);
+    const cmdA = a.sent.find((m) => m.kind === "cmd")!;
+    const cmdB = b.sent.find((m) => m.kind === "cmd")!;
+    expect(cmdA).toEqual({ kind: "cmd", requestId: expect.any(String), cmd: "query", args });
+    expect(cmdB).toEqual({ kind: "cmd", requestId: expect.any(String), cmd: "query", args });
+    expect(cmdA.requestId).not.toBe(cmdB.requestId);
+
+    raw(
+      server,
+      b,
+      JSON.stringify({ kind: "reply", requestId: cmdB.requestId, ok: true, result: "b" }),
+    );
+    raw(
+      server,
+      a,
+      JSON.stringify({ kind: "reply", requestId: cmdA.requestId, ok: true, result: "a" }),
+    );
+    expect(await replies[0]!.reply).toBe("a");
+    expect(await replies[1]!.reply).toBe("b");
+    await expect(replies[2]!.reply).rejects.toThrow('Worker "w-gone" is not connected');
+    expect(clock.pendingCount()).toBe(0);
+  });
+
+  it("requestEach without args sends a command with no args field", () => {
+    const server = new WorkerWebSocketServer({ clock: FakeWallClock.create(0) });
+    const a = open(server);
+    raw(server, a, '{"kind":"identify","workerId":"w-a"}');
+    void server.requestEach({ workerIds: ["w-a"], cmd: "ping-me", timeoutMs: 1_000 });
+    expect(a.sent.find((m) => m.kind === "cmd")).toEqual({
+      kind: "cmd",
+      requestId: expect.any(String),
+      cmd: "ping-me",
+    });
+  });
 });
 
 describe("WorkerWebSocketServer — worker ids", () => {

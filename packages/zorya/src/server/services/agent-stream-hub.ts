@@ -21,6 +21,15 @@
 //      from a worker that answered `hosted: true` for that stream on its
 //      current connection (multiple browser tabs on the same run all fan
 //      out from one worker source).
+//   4. Once every connected worker has answered and none hosts the run,
+//      the sinks get a `no-host` event with the reason — `no-workers`
+//      (none connected to this instance), `not-hosted` (each said no: the
+//      run is on a worker attached to another instance, on none, or the
+//      worker has not registered its stream yet), `unanswered` (some did
+//      not answer in time) — so a client can fall back (poll, reconnect,
+//      retry on another instance). A `hosted` event follows if a host
+//      shows up later (a worker connecting to this instance). A sink that
+//      joins a stream already decided gets the decision at once.
 //
 // On SSE disconnect:
 //   1. Broadcast `cmd: agent-stream-stop { streamId }` so the hosting
@@ -36,7 +45,7 @@
 import type { WorkerWebSocketServer } from "./worker-ws-server.ts";
 
 /** A single SSE client subscribed to a stream. */
-interface StreamSink {
+export interface StreamSink {
   /** Push one event to the client. */
   push(event: { type: string; data: unknown }): void;
   /** Close the SSE connection. */
@@ -46,6 +55,18 @@ interface StreamSink {
 /** How long a worker has to answer whether it hosts a stream's workflow. */
 const HOSTED_REPLY_TIMEOUT_MS = 10_000;
 
+/** Why no worker on this instance hosts a stream's run (the `no-host` event). */
+export type AgentStreamNoHostReason = "no-workers" | "not-hosted" | "unanswered";
+
+/** Whether a stream has a host: still asking, found one, or found none (and why). */
+type HostState =
+  | { readonly kind: "asking" }
+  | { readonly kind: "hosted" }
+  | { readonly kind: "no-host"; readonly reason: AgentStreamNoHostReason };
+
+/** One worker's answer to `agent-stream-start`. */
+type HostAnswer = "hosted" | "not-hosted" | "unanswered";
+
 export class AgentStreamHub {
   /** streamId → workflowId. Stable for the life of an SSE connection. */
   private streamToWorkflow = new Map<string, string>();
@@ -53,6 +74,8 @@ export class AgentStreamHub {
   private sinks = new Map<string, Set<StreamSink>>();
   /** streamId → workers that said they host its workflow, on their current connection. */
   private sources = new Map<string, Set<string>>();
+  /** streamId → whether it has a host. */
+  private hostStates = new Map<string, HostState>();
   private unsubFrame?: () => void;
   private unsubConnection?: () => void;
 
@@ -84,7 +107,7 @@ export class AgentStreamHub {
       for (const hosts of this.sources.values()) hosts.delete(workerId);
       if (!connected) return;
       for (const [streamId, workflowId] of this.streamToWorkflow) {
-        this.askWorker({ workerId, streamId, workflowId });
+        void this.askWorker({ workerId, streamId, workflowId });
       }
     });
   }
@@ -110,6 +133,7 @@ export class AgentStreamHub {
     this.sinks.clear();
     this.streamToWorkflow.clear();
     this.sources.clear();
+    this.hostStates.clear();
   }
 
   /**
@@ -127,6 +151,11 @@ export class AgentStreamHub {
       this.sinks.set(streamId, subs);
     }
     subs.add(sink);
+    // Joining a stream already decided: tell this sink at once.
+    const state = this.hostStates.get(streamId);
+    if (state && state.kind !== "asking") {
+      this.pushTo({ sink, event: hostEvent({ workflowId, state }) });
+    }
 
     return () => {
       const set = this.sinks.get(streamId);
@@ -136,6 +165,7 @@ export class AgentStreamHub {
         this.sinks.delete(streamId);
         this.streamToWorkflow.delete(streamId);
         this.sources.delete(streamId);
+        this.hostStates.delete(streamId);
         for (const workerId of this.workerWs.connectedWorkers()) {
           this.workerWs.send({
             workerId,
@@ -166,35 +196,87 @@ export class AgentStreamHub {
     const streamId = crypto.randomUUID();
     this.streamToWorkflow.set(streamId, workflowId);
     this.sources.set(streamId, new Set());
-    for (const workerId of this.workerWs.connectedWorkers()) {
-      this.askWorker({ workerId, streamId, workflowId });
+    const workers = this.workerWs.connectedWorkers();
+    if (workers.length === 0) {
+      this.hostStates.set(streamId, { kind: "no-host", reason: "no-workers" });
+      return streamId;
     }
+    this.hostStates.set(streamId, { kind: "asking" });
+    void Promise.all(
+      workers.map((workerId) => this.askWorker({ workerId, streamId, workflowId })),
+    ).then((answers) => {
+      if (this.hostStates.get(streamId)?.kind !== "asking") return; // closed, or hosted
+      this.decide({
+        streamId,
+        state: {
+          kind: "no-host",
+          reason: answers.includes("unanswered") ? "unanswered" : "not-hosted",
+        },
+      });
+    });
     return streamId;
   }
 
   /**
    * Ask one worker to start the stream. A worker that answers
-   * `hosted: true` becomes a source of it; anything else (not hosted, no
-   * answer, gone) leaves it out.
+   * `hosted: true` becomes a source of it (and the stream's sinks hear
+   * `hosted` the first time); anything else (not hosted, no answer, gone)
+   * leaves it out.
    */
-  private askWorker(params: { workerId: string; streamId: string; workflowId: string }): void {
+  private async askWorker(params: {
+    workerId: string;
+    streamId: string;
+    workflowId: string;
+  }): Promise<HostAnswer> {
     const { workerId, streamId, workflowId } = params;
-    this.workerWs
-      .request<{ hosted?: unknown }>({
+    let reply: { hosted?: unknown } | undefined;
+    try {
+      reply = await this.workerWs.request<{ hosted?: unknown }>({
         workerId,
         cmd: "agent-stream-start",
         args: { streamId, workflowId },
         timeoutMs: HOSTED_REPLY_TIMEOUT_MS,
-      })
-      .then(
-        (reply) => {
-          if (reply?.hosted !== true) return;
-          // The stream may have closed, or the worker reconnected, meanwhile.
-          if (this.workerWs.isConnected(workerId)) this.sources.get(streamId)?.add(workerId);
-        },
-        () => {
-          // Not connected, timed out or failed: not a source.
-        },
-      );
+      });
+    } catch {
+      return "unanswered"; // not connected, timed out or failed
+    }
+    if (reply?.hosted !== true) return "not-hosted";
+    // The stream may have closed, or the worker reconnected, meanwhile.
+    const sources = this.sources.get(streamId);
+    if (!sources || !this.workerWs.isConnected(workerId)) return "unanswered";
+    sources.add(workerId);
+    if (this.hostStates.get(streamId)?.kind !== "hosted") {
+      this.decide({ streamId, state: { kind: "hosted" } });
+    }
+    return "hosted";
   }
+
+  /** Record whether `streamId` has a host and tell its sinks. */
+  private decide(params: { streamId: string; state: HostState }): void {
+    const { streamId, state } = params;
+    const workflowId = this.streamToWorkflow.get(streamId);
+    if (workflowId === undefined) return;
+    this.hostStates.set(streamId, state);
+    const event = hostEvent({ workflowId, state });
+    for (const sink of this.sinks.get(streamId) ?? []) this.pushTo({ sink, event });
+  }
+
+  private pushTo(params: { sink: StreamSink; event: { type: string; data: unknown } }): void {
+    try {
+      params.sink.push(params.event);
+    } catch {
+      // A misbehaving sink must not break the others.
+    }
+  }
+}
+
+/** The SSE event telling a client whether the run has a host. */
+function hostEvent(params: { workflowId: string; state: HostState }): {
+  type: string;
+  data: unknown;
+} {
+  const { workflowId, state } = params;
+  return state.kind === "no-host"
+    ? { type: "no-host", data: { workflowId, reason: state.reason } }
+    : { type: "hosted", data: { workflowId } };
 }

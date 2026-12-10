@@ -16,6 +16,18 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   expect(predicate()).toBe(true);
 }
 
+/** A worker WS double whose every worker answers with `reply()`. */
+function fakeWorkerWs(params: {
+  workers: string[];
+  reply: () => Promise<unknown>;
+}): WorkerWebSocketServer {
+  return {
+    connectedWorkers: () => params.workers,
+    requestEach: (req: { workerIds: readonly string[] }) =>
+      req.workerIds.map((workerId) => ({ workerId, reply: params.reply() })),
+  } as unknown as WorkerWebSocketServer;
+}
+
 function queryReq(body: unknown): Request {
   return new Request("http://x/api/runs/wf-1/query", {
     method: "POST",
@@ -28,10 +40,7 @@ describe("queryRun — timeout on an injected clock", () => {
   it("answers 504 once the clock reaches timeoutMs when no worker replies", async () => {
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
     // A connected worker that never answers.
-    const workerWs = {
-      connectedWorkers: () => ["w-1"],
-      request: () => new Promise<never>(() => {}),
-    } as unknown as WorkerWebSocketServer;
+    const workerWs = fakeWorkerWs({ workers: ["w-1"], reply: () => new Promise<never>(() => {}) });
 
     let settled = false;
     const pending = queryRun({ workerWs, clock })(queryReq({ name: "status", timeoutMs: 2_000 }), {
@@ -54,10 +63,10 @@ describe("queryRun — timeout on an injected clock", () => {
 
   it("clears the timeout timer when a worker answers first", async () => {
     const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
-    const workerWs = {
-      connectedWorkers: () => ["w-1"],
-      request: async () => ({ hosted: true, result: { phase: "ready" } }),
-    } as unknown as WorkerWebSocketServer;
+    const workerWs = fakeWorkerWs({
+      workers: ["w-1"],
+      reply: async () => ({ hosted: true, result: { phase: "ready" } }),
+    });
 
     const res = await queryRun({ workerWs, clock })(queryReq({ name: "status" }), { id: "wf-1" });
     expect(res.status).toBe(200);

@@ -59,14 +59,15 @@ export function queryRun(deps: QueryRouteDeps) {
 
     await Promise.race([
       new Promise<void>((resolve) => {
-        for (const workerId of workers) {
-          workerWs
-            .request<{ hosted: boolean; result?: unknown }>({
-              workerId,
-              cmd: "query",
-              args: { workflowId, name: body.name, args: body.args },
-              timeoutMs,
-            })
+        // The body (up to 1 MiB) is encoded once for every worker.
+        const replies = workerWs.requestEach<{ hosted: boolean; result?: unknown }>({
+          workerIds: workers,
+          cmd: "query",
+          args: { workflowId, name: body.name, args: body.args },
+          timeoutMs,
+        });
+        for (const { reply: pending } of replies) {
+          pending
             .then((reply) => {
               if (resolved) return;
               if (reply.hosted) {

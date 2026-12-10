@@ -312,6 +312,44 @@ export class WorkerWebSocketServer {
    *   - the worker replies with `{ ok: false, error }`.
    */
   async request<T = unknown>(req: WorkerCommandRequest): Promise<T> {
+    return this.requestEncoded<T>({
+      workerId: req.workerId,
+      cmd: req.cmd,
+      argsJson: req.args === undefined ? undefined : JSON.stringify(req.args),
+      ...(req.timeoutMs !== undefined && { timeoutMs: req.timeoutMs }),
+    });
+  }
+
+  /**
+   * `request` the same command of several workers, serializing `args` once
+   * (a large query body is not re-encoded per worker). One promise per
+   * worker, settling as `request`'s does.
+   */
+  requestEach<T = unknown>(params: {
+    readonly workerIds: readonly string[];
+    readonly cmd: string;
+    readonly args?: unknown;
+    readonly timeoutMs?: number;
+  }): Array<{ readonly workerId: string; readonly reply: Promise<T> }> {
+    const argsJson = params.args === undefined ? undefined : JSON.stringify(params.args);
+    return params.workerIds.map((workerId) => ({
+      workerId,
+      reply: this.requestEncoded<T>({
+        workerId,
+        cmd: params.cmd,
+        argsJson,
+        ...(params.timeoutMs !== undefined && { timeoutMs: params.timeoutMs }),
+      }),
+    }));
+  }
+
+  private async requestEncoded<T>(req: {
+    workerId: string;
+    cmd: string;
+    /** `args` already JSON-encoded (absent: none). */
+    argsJson: string | undefined;
+    timeoutMs?: number;
+  }): Promise<T> {
     const ws = this.workers.get(req.workerId);
     if (!ws) {
       throw new Error(`Worker "${req.workerId}" is not connected`);
@@ -336,9 +374,12 @@ export class WorkerWebSocketServer {
         },
       });
     });
-    const out: WorkerWsOutbound = { kind: "cmd", requestId, cmd: req.cmd, args: req.args };
+    // The frame `{ kind, requestId, cmd, args }` with the encoded args spliced in.
+    const head = JSON.stringify({ kind: "cmd", requestId, cmd: req.cmd });
+    const frame =
+      req.argsJson === undefined ? head : `${head.slice(0, -1)},"args":${req.argsJson}}`;
     try {
-      ws.send(JSON.stringify(out));
+      ws.send(frame);
     } catch (err) {
       this.pending.delete(requestId);
       throw err instanceof Error ? err : new Error(String(err));

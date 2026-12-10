@@ -548,6 +548,16 @@ line; internal detail never reaches the caller.
 | Worker plane | `/ws/worker`, `POST /rpc/storage`, `POST /rpc/worker`, `/api/advertisements`, `/api/worker-protocol/{claim-starts,heartbeat-start/:id,complete-start/:id,release-start/:id,starts}`                                                                                                   |
 | Webhooks     | `POST /webhooks/:source/:agentId`                                                                                                                                                                                                                                                     |
 
+`GET /api/runs/:id/agent-stream` relays a running agent's events from the
+worker hosting the run: after `ready`, the client hears `hosted` once a
+worker connected to this instance hosts the run, or `no-host` with a
+`reason` — `no-workers` (none connected), `not-hosted` (each said no; the
+run may be on a worker attached to another instance), `unanswered` (some
+did not reply) — so it can fall back to `.../events` or reconnect;
+`hosted` still follows if a host connects later. Each client may have
+1 MiB unsent: one that reads slower gets a final `overflow` event and the
+stream ends, to reconnect and reload what it missed from history.
+
 Agents, roles, skills, fragments and DAGs are versioned: `POST` creates a
 new id (409 when it exists); `PATCH /:id` publishes a new version built on
 the active one (`version` names it, `publish: false` keeps a draft) and
