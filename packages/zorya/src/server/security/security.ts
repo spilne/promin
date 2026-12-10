@@ -84,6 +84,7 @@ export const AUTHORIZATION_REASONS = Object.freeze([
   "access_role_allow",
   "knowledge_grant_allow",
   "self_identity_allow",
+  "worker_run_allow",
   "permission_denied",
   "namespace_denied",
   "principal_disabled",

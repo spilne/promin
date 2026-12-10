@@ -38,4 +38,6 @@ export {
   RunCancelledError,
   UnservedStartError,
   WorkflowIdConflictError,
+  WorkflowNotAdvertisedError,
+  RunStartRefusedError,
 } from "./errors.ts";

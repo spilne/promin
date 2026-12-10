@@ -675,6 +675,24 @@ export const ReleaseStartRequestSchema = z
   })
   .strict();
 
+/**
+ * `POST /api/worker-protocol/start-run`: a worker starts a run of a
+ * workflow it advertises, to drive in its own process (`worker.run`).
+ */
+export const StartWorkerRunRequestSchema = z
+  .object({
+    workerId: WorkerIdSchema,
+    workflowName: Name,
+    version: Name.optional(),
+    /** The run id; a resend with the same id answers the run it created. */
+    workflowId: Id,
+    input: z.unknown().optional(),
+    namespace: NamespaceId.optional(),
+    /** Provenance: `"api"` (default) for `worker.run`, `"agent"` for an agent task. */
+    runSource: z.enum(["api", "agent"]).optional(),
+  })
+  .strict();
+
 /** `:id` of a start record. */
 export const StartParamsSchema = z.object({ id: z.string().min(1).max(512) });
 

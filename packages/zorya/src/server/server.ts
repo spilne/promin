@@ -747,6 +747,8 @@ export class ZoryaServer {
         workflowStarts: queued?.workflowStarts,
         ...(queued && {
           authorizeWorkerStart: (workflowId: string) => queued.authorizeWorkerStart(workflowId),
+          startWorkerRun: (start: Parameters<QueuedWorkflows["startForWorker"]>[0]) =>
+            queued.startForWorker(start),
           authorizeWorkerLock: (workflowId: string) => queued.authorizeWorkerLock(workflowId),
           authorizeWorkerChild: (child: Parameters<QueuedWorkflows["authorizeWorkerChild"]>[0]) =>
             queued.authorizeWorkerChild(child),

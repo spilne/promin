@@ -5,8 +5,14 @@ import {
   createWorkflowRunner,
   workflow,
 } from "@promin/workflow";
-import { InMemoryWorkflowStartQueue } from "@promin/workflow/distributed";
+import {
+  InMemoryWorkflowAdvertisementRegistry,
+  InMemoryWorkflowStartQueue,
+} from "@promin/workflow/distributed";
 import { claimWorkflowStarts } from "../../../routes/workflow-starts.ts";
+import { startWorkerRun } from "../../../routes/worker-runs.ts";
+import { errorResponse } from "../../../router.ts";
+import { setRequestPrincipal } from "../../../security/request-principal.ts";
 import {
   principalRef,
   type Principal,
@@ -225,5 +231,105 @@ describe("durable execution security paths", () => {
     const [released] = await starts.list();
     expect(released).toMatchObject({ workflowId: "retry-security" });
     expect(released).not.toHaveProperty("claimToken");
+  });
+
+  describe("worker-plane start (worker.run)", () => {
+    async function setup(policy: { allowed: boolean }) {
+      const storage = new InMemoryWorkflowStorage();
+      const starts = new InMemoryWorkflowStartQueue();
+      const advertisements = new InMemoryWorkflowAdvertisementRegistry();
+      await advertisements.upsert({
+        workerId: "worker-1",
+        workflows: [{ name: "local", version: "2", steps: [] }],
+      });
+      const queued = new QueuedWorkflows({
+        storage,
+        workflowStarts: starts,
+        advertisements,
+        maintenance: false,
+        wakeups: { sleepScanIntervalMs: 0, signalScanIntervalMs: 0 },
+      });
+      queued.configureExecutionSecurity({
+        security: mutableSecurity(policy),
+        clock: SystemWallClock,
+        logger: quietLogger,
+      });
+      const route = startWorkerRun((start) => queued.startForWorker(start));
+      const post = (body: Record<string, unknown>) => {
+        const req = new Request("http://zorya.test/api/worker-protocol/start-run", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        setRequestPrincipal({ req, principal: actor });
+        // The router answers a thrown `HttpError` with its status.
+        return route(req).catch((err: unknown) => errorResponse({ err, logger: quietLogger }));
+      };
+      return { storage, starts, post };
+    }
+
+    it("creates the run with the worker as its actor, queues no start, and is idempotent", async () => {
+      const { storage, starts, post } = await setup({ allowed: true });
+      const body = {
+        workerId: "worker-1",
+        workflowName: "local",
+        version: "2",
+        workflowId: "local-1",
+        input: { n: 1 },
+        namespace: "team",
+        runSource: "agent",
+      };
+      const first = await post(body);
+      expect(first.status).toBe(200);
+      expect(await first.json()).toEqual({ workflowId: "local-1" });
+      expect(await storage.loadWorkflow("local-1")).toMatchObject({
+        status: "pending",
+        workflowName: "local",
+        version: "2",
+        input: { n: 1 },
+        namespace: "team",
+        runSource: "agent",
+        runSourceId: "worker-1",
+        securityContext: runContext,
+      });
+      // The worker drives it at once; orphan recovery covers a crash.
+      expect(await starts.list()).toEqual([]);
+
+      const again = await post(body);
+      expect(await again.json()).toEqual({ workflowId: "local-1", existing: true });
+    });
+
+    it("refuses a workflow or version no worker advertises, creating nothing", async () => {
+      const { storage, post } = await setup({ allowed: true });
+      const unknown = await post({
+        workerId: "worker-1",
+        workflowName: "other",
+        workflowId: "other-1",
+      });
+      expect(unknown.status).toBe(409);
+      expect(await unknown.json()).toMatchObject({ error: "workflow_not_advertised" });
+      const wrongVersion = await post({
+        workerId: "worker-1",
+        workflowName: "local",
+        workflowId: "local-v1",
+      });
+      expect(wrongVersion.status).toBe(409);
+      expect(await storage.loadWorkflow("other-1")).toBeNull();
+      expect(await storage.loadWorkflow("local-v1")).toBeNull();
+    });
+
+    it("refuses a worker the security policy does not allow, creating nothing", async () => {
+      const { storage, post } = await setup({ allowed: false });
+      const refused = await post({
+        workerId: "worker-1",
+        workflowName: "local",
+        version: "2",
+        workflowId: "local-denied",
+        namespace: "team",
+      });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ error: "run_start_refused" });
+      expect(await storage.loadWorkflow("local-denied")).toBeNull();
+    });
   });
 });

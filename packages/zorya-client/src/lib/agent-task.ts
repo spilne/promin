@@ -93,6 +93,7 @@ export async function runAgentTask<TOutput = unknown>(
       workflow: wf as unknown as Workflow<unknown, unknown>,
       workflowId: params.workflowId,
       input: params.input,
+      runSource: "agent",
     })) as AgentResult & { output?: TOutput };
     return result;
   } finally {

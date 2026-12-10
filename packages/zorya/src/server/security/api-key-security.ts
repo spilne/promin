@@ -61,6 +61,18 @@ export function createApiKeySecurity(config: ApiKeySecurityConfig): ZoryaSecurit
         effective: currentActor,
       };
     }
+    if (
+      currentActor.kind === "worker" &&
+      permission.resource === "run" &&
+      permission.action === "trigger"
+    ) {
+      // A worker key runs the runs it starts (`worker.run`, agent tasks),
+      // and only of workflows it advertises (the start-run route checks).
+      return {
+        decision: { allowed: true, reason: "worker_run_allow" },
+        effective: currentActor,
+      };
+    }
     return { decision: { allowed: false, reason: "wrong_plane" }, effective: currentActor };
   };
 

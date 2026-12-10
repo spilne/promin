@@ -4,6 +4,7 @@
 // on real ports, killed with SIGKILL where a test says so.
 //
 //   - a worker killed mid-run: another worker resumes the run and finishes it
+//   - a worker killed mid-`worker.run`: the run is recovered the same way
 //   - Zorya killed and restarted mid-run: the worker's writes ride it out
 //   - sleeps, signals (over the HTTP API) and child workflows on workers
 //   - a rolling deploy: v1 and v2 workers each run only their version
@@ -85,6 +86,8 @@ postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
     url: string;
     workerId: string;
     version?: string;
+    /** Start this run in-process with `worker.run` once ready. */
+    runLocal?: string;
   }): Promise<Proc> {
     const proc = new Proc({
       script: "worker.ts",
@@ -93,6 +96,7 @@ postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
         ZORYA_URL: params.url,
         WORKER_ID: params.workerId,
         ...(params.version !== undefined && { VERSION: params.version }),
+        ...(params.runLocal !== undefined && { RUN_LOCAL: params.runLocal }),
       },
     });
     workers.push(proc);
@@ -141,6 +145,28 @@ postgresDescribe("worker-driven runs across processes", { migrate }, (pg) => {
       await waitUntil({ what: "kill-1 to complete", check: completed(["kill-1"]) });
       expect((await stepResult("kill-1", "first"))?.pid).toBe(doomed.pid);
       expect((await stepResult("kill-1", "second"))?.pid).toBe(survivor.pid);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "a worker killed mid-`worker.run`: another worker resumes the run and completes it",
+    async () => {
+      const { url } = await startHost({ port: await freePort(), instanceId: "local-kill-host" });
+      const doomed = await startWorker({ url, workerId: "local-doomed", runLocal: "local-kill-1" });
+      await waitUntil({
+        what: "the first step",
+        check: async () => (await stepResult("local-kill-1", "first")) !== undefined,
+      });
+      const run = await storage.loadWorkflow("local-kill-1");
+      expect(run?.runSource).toBe("api");
+      expect(run?.runSourceId).toBe("local-doomed");
+      await doomed.kill9();
+
+      const survivor = await startWorker({ url, workerId: "local-survivor" });
+      await waitUntil({ what: "local-kill-1 to complete", check: completed(["local-kill-1"]) });
+      expect((await stepResult("local-kill-1", "first"))?.pid).toBe(doomed.pid);
+      expect((await stepResult("local-kill-1", "second"))?.pid).toBe(survivor.pid);
     },
     TEST_TIMEOUT_MS,
   );

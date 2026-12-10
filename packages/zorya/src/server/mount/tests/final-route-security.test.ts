@@ -25,6 +25,7 @@ describe("final route security declarations", () => {
       workerRegistry: {} as never,
       advertisements: {} as never,
       workflowStarts: {} as never,
+      startWorkerRun: async () => ({ workflowId: "never" }),
       storageCaller: () => undefined,
     });
 
@@ -34,6 +35,7 @@ describe("final route security declarations", () => {
       ["POST", "/api/advertisements"],
       ["DELETE", "/api/advertisements/worker-1"],
       ["GET", "/api/advertisements"],
+      ["POST", "/api/worker-protocol/start-run"],
       ["POST", "/api/worker-protocol/claim-starts"],
       ["POST", "/api/worker-protocol/heartbeat-start/start-1"],
       ["POST", "/api/worker-protocol/complete-start/start-1"],

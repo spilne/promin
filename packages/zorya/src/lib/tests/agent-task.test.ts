@@ -48,7 +48,9 @@ function fakeWorker(): {
     workflow: Workflow<unknown, unknown>;
     workflowId?: string;
     input?: unknown;
+    runSource?: "api" | "agent";
   }) => Promise<unknown>;
+  runSources: Array<string | undefined>;
   streams: Map<string, (observer: (event: unknown) => void) => () => void>;
   registerStream: (
     workflowId: string,
@@ -58,15 +60,20 @@ function fakeWorker(): {
   const streams = new Map<string, (observer: (event: unknown) => void) => () => void>();
   const storage = new InMemoryWorkflowStorage();
   const runner = createWorkflowRunner({ storage });
+  const runSources: Array<string | undefined> = [];
   return {
     runner,
-    // The real worker's `run` adds a slot and the hosting check around this.
-    run: (params) =>
-      runner.run({
+    runSources,
+    // The real worker's `run` adds a slot, the hosting check and the start
+    // route around this.
+    run: (params) => {
+      runSources.push(params.runSource);
+      return runner.run({
         workflow: params.workflow,
         workflowId: params.workflowId!,
         input: params.input,
-      }),
+      });
+    },
     streams,
     registerStream: (workflowId, subscribe) => {
       streams.set(workflowId, subscribe);
@@ -124,6 +131,7 @@ describe("runAgentTask — wraps agentAction with worker.streams registration", 
     }
 
     const result = await taskPromise;
+    expect(worker.runSources).toEqual(["agent"]);
     unsubObserver?.();
 
     // Agent ran to completion.

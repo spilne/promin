@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // ZoryaWorker.run: a run started in-process holds one of the worker's
 // slots like a claimed run, `stop` waits for it (and abandons it at the
-// deadline), only hosted workflows run, and default ids never collide.
+// deadline), only hosted workflows run, default ids never collide, and
+// Zorya creates the run (the start route) before the worker drives it.
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
@@ -29,12 +30,36 @@ function gated(name: string) {
   return { def, open, started: () => started };
 }
 
-function setup(params: { concurrency: number; workflows: ReturnType<typeof gated>["def"][] }) {
+type StartWorkerRunParams = Parameters<ZoryaClient["startWorkerRun"]>[0];
+
+function setup(params: {
+  concurrency: number;
+  workflows: ReturnType<typeof gated>["def"][];
+  /** Refuse every start, as the route does when the policy refuses the worker. */
+  refuseStarts?: boolean;
+}) {
   const clock = FakeWallClock.create(0);
   const storage = new InMemoryWorkflowStorage({ clock });
   const registry = new InMemoryWorkerRegistry({ clock });
   const claimLimits: number[] = [];
+  const starts: StartWorkerRunParams[] = [];
   const client = {
+    // The start route: creates the run with its input, idempotent by id.
+    startWorkerRun: async (p: StartWorkerRunParams) => {
+      starts.push(p);
+      if (params.refuseStarts) {
+        throw new Error("ZoryaClient.startWorkerRun failed: 403 run_start_refused");
+      }
+      const created = await storage.createWorkflow({
+        workflowId: p.workflowId,
+        workflowName: p.workflowName,
+        input: p.input,
+        runSource: p.runSource ?? "api",
+        runSourceId: p.workerId,
+        ...(p.version !== undefined && { version: p.version }),
+      });
+      return { workflowId: p.workflowId, ...(!created.created && { existing: true }) };
+    },
     url: "http://zorya.test",
     storage,
     workerRegistry: registry,
@@ -55,7 +80,7 @@ function setup(params: { concurrency: number; workflows: ReturnType<typeof gated
     controlSocket: false,
     pollWorkflowStarts: { intervalMs: 1_000, jitter: 0 },
   });
-  return { clock, worker, storage, claimLimits };
+  return { clock, worker, storage, claimLimits, starts };
 }
 
 describe("ZoryaWorker.run", () => {
@@ -176,5 +201,49 @@ describe("ZoryaWorker.run", () => {
     expect(runs.length).toBe(2);
     expect(new Set(runs.map((r) => r.workflowId)).size).toBe(2);
     for (const r of runs) expect(r.workflowId).toMatch(/^quick-[0-9a-f-]{36}$/);
+  });
+
+  it("asks Zorya to create the run, then drives it with the stored input", async () => {
+    const echo = workflow<{ n: number }>({ name: "echo", version: "3" })
+      .step("s", (ctx) => ctx.input.n * 2)
+      .build();
+    const { worker, storage, starts } = setup({ concurrency: 1, workflows: [echo as never] });
+    expect(
+      await worker.run({
+        workflow: "echo",
+        workflowId: "e-1",
+        input: { n: 21 },
+        runSource: "agent",
+      }),
+    ).toBe(42);
+    expect(starts).toEqual([
+      {
+        workerId: "w-run",
+        workflowName: "echo",
+        workflowId: "e-1",
+        version: "3",
+        input: { n: 21 },
+        runSource: "agent",
+      },
+    ]);
+    const run = await storage.loadWorkflow("e-1");
+    expect(run?.status).toBe("completed");
+    expect(run?.runSource).toBe("agent");
+    expect(run?.runSourceId).toBe("w-run");
+  });
+
+  it("a refused start throws before anything runs and frees the slot", async () => {
+    const a = gated("a");
+    const { worker, storage } = setup({ concurrency: 1, workflows: [a.def], refuseStarts: true });
+    await expect(worker.run({ workflow: "a", workflowId: "a-1" })).rejects.toThrow(
+      /run_start_refused/,
+    );
+    expect(a.started()).toBe(0);
+    expect(worker.activeCount).toBe(0);
+    expect(await storage.loadWorkflow("a-1")).toBeNull();
+    // The slot is free again: the next call reaches the start route too.
+    await expect(worker.run({ workflow: "a", workflowId: "a-2" })).rejects.toThrow(
+      /run_start_refused/,
+    );
   });
 });

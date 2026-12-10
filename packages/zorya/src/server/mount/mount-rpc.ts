@@ -33,6 +33,7 @@ import {
   listWorkflowStarts,
   releaseWorkflowStart,
 } from "../routes/workflow-starts.ts";
+import { startWorkerRun, type StartWorkerRun } from "../routes/worker-runs.ts";
 
 export function mountRpc(params: {
   readonly router: Router;
@@ -47,6 +48,8 @@ export function mountRpc(params: {
   readonly onStartsClaimed?: (starts: ReadonlyArray<{ readonly workflowId: string }>) => void;
   /** Reauthorize a claimed start before it is exposed to a worker. */
   readonly authorizeWorkerStart?: (workflowId: string) => Promise<boolean>;
+  /** Start a run a worker drives itself (the queued layer's `startForWorker`). */
+  readonly startWorkerRun?: StartWorkerRun;
   /** Reauthorize a worker immediately before it takes a run lock. */
   readonly authorizeWorkerLock?: (workflowId: string) => Promise<boolean>;
   /** Validate inherited identity on remote child creation. */
@@ -134,6 +137,15 @@ export function mountRpc(params: {
       path: "/api/advertisements",
       access: { kind: "worker" },
       handler: listAdvertisements(advertisements),
+    });
+  }
+
+  if (params.startWorkerRun) {
+    router.route({
+      method: "POST",
+      path: "/api/worker-protocol/start-run",
+      access: { kind: "worker" },
+      handler: startWorkerRun(params.startWorkerRun),
     });
   }
 

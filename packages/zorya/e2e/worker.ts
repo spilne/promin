@@ -7,6 +7,8 @@
 // VERSION=<v> hosts only `e2e-versioned@<v>` (rolling-deploy tests);
 // otherwise it hosts the e2e workflows. Tuning (ms): LOCK_MS (run-lock
 // lease), CLAIM_HEARTBEAT_MS, POLL_MS, HEARTBEAT_MS; CONCURRENCY.
+// RUN_LOCAL=<workflowId> starts an `e2e-slow` run (RUN_LOCAL_MS long) in
+// this process with `worker.run` once ready.
 // Prints `READY <workerId>` once registered and advertised.
 // ---------------------------------------------------------------------------
 
@@ -43,6 +45,13 @@ const worker = new ZoryaWorker({
 worker.start();
 await worker.ready();
 console.log(`READY ${workerId}`);
+
+if (process.env.RUN_LOCAL) {
+  const workflowId = process.env.RUN_LOCAL;
+  worker
+    .run({ workflow: "e2e-slow", workflowId, input: { ms: env("RUN_LOCAL_MS", 3_000) } })
+    .catch((error: unknown) => console.error(`[${workerId}] run ${workflowId}:`, String(error)));
+}
 
 const shutdown = async () => {
   await worker.stop({ timeoutMs: env("STOP_TIMEOUT_MS", 10_000) });

@@ -654,11 +654,19 @@ export class ZoryaWorker {
    * own event bus, may be passed as long as the hosted one matches): after
    * a crash, or when the run suspends, Zorya queues it for a worker that
    * advertises it. The run id defaults to `<name>-<uuid>`.
+   *
+   * Zorya creates the run (the worker-plane start route) once the slot is
+   * held, with this worker as its actor: the security policy may refuse
+   * it, and the call then throws before anything runs. A run id that
+   * already exists drives that run.
    */
   async run(params: {
     workflow: string | Workflow<unknown, unknown>;
     workflowId?: string;
     input?: unknown;
+    namespace?: string;
+    /** Provenance on the run: `"api"` (default), or `"agent"` for an agent task. */
+    runSource?: "api" | "agent";
   }): Promise<unknown> {
     const def = this.hostedDefinition(params.workflow);
     const workflowId = params.workflowId ?? `${def.name}-${crypto.randomUUID()}`;
@@ -670,14 +678,26 @@ export class ZoryaWorker {
     const local: LocalRun = { abort, done: new Promise<void>((r) => (finished = r)) };
     await this.acquireSlot({ workflowId, local });
     try {
+      await this.client.startWorkerRun({
+        workerId: this.workerId,
+        workflowName: def.name,
+        workflowId,
+        ...(def.version !== undefined && { version: def.version }),
+        ...(params.input !== undefined && { input: params.input }),
+        ...(params.namespace !== undefined && { namespace: params.namespace }),
+        ...(params.runSource !== undefined && { runSource: params.runSource }),
+      });
       return await this.tracked({
         workflowId,
         workflowName: def.name,
         run: () =>
+          // Zorya stored the input on the run; the runner reads it under
+          // the lock, as for a claimed start.
           this.runner.run({
             workflow: def,
             workflowId,
-            input: params.input,
+            input: undefined,
+            useStoredInput: true,
             signal: abort.signal,
           }),
       });

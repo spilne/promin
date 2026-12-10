@@ -84,3 +84,25 @@ export class WorkflowIdConflictError extends Error {
     this.requestedWorkflowName = params.requestedWorkflowName;
   }
 }
+
+/**
+ * A worker asked to start a run of a workflow (or version) it does not
+ * advertise: no worker could be relied on to resume it.
+ */
+export class WorkflowNotAdvertisedError extends Error {
+  override readonly name = "WorkflowNotAdvertisedError";
+  constructor(params: { workerId: string; workflowName: string; version?: string }) {
+    super(
+      `worker "${params.workerId}" does not advertise workflow "${params.workflowName}"` +
+        (params.version !== undefined ? ` version "${params.version}"` : ""),
+    );
+  }
+}
+
+/** The security policy refused a run's starter. */
+export class RunStartRefusedError extends Error {
+  override readonly name = "RunStartRefusedError";
+  constructor(workflowId: string) {
+    super(`starting run "${workflowId}" was refused by the security policy`);
+  }
+}

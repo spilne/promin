@@ -220,6 +220,33 @@ export class ZoryaClient {
     return { registered: body.registered === true, advertised: body.advertised === true };
   }
 
+  /**
+   * Start a run this worker drives in its own process (`worker.run`). The
+   * server creates it only for a workflow and version the worker
+   * advertises, with the worker as its actor, so the security policy can
+   * refuse it. Idempotent by `workflowId`: a resend answers the run the
+   * first call created (`existing`).
+   */
+  async startWorkerRun(params: {
+    workerId: string;
+    workflowName: string;
+    version?: string;
+    workflowId: string;
+    input?: unknown;
+    namespace?: string;
+    runSource?: "api" | "agent";
+  }): Promise<{ workflowId: string; existing?: boolean }> {
+    const req = new Request(`${this.url}/api/worker-protocol/start-run`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify(params),
+    });
+    const res = await this.fetch(req);
+    const text = await res.text();
+    if (!res.ok) throw new Error(`ZoryaClient.startWorkerRun failed: ${res.status} ${text}`);
+    return JSON.parse(text) as { workflowId: string; existing?: boolean };
+  }
+
   /** Clear this worker's advertisement on shutdown. */
   async unadvertise(workerId: string): Promise<void> {
     const req = new Request(`${this.url}/api/advertisements/${encodeURIComponent(workerId)}`, {
@@ -551,6 +578,7 @@ async function isRetrySafeRequest(req: Request): Promise<boolean> {
   }
   if (path.endsWith("/rpc/worker")) return isRetrySafeWorkerCall({ method: String(body.method) });
   if (path.endsWith("/api/worker-protocol/claim-starts")) return typeof body.claimId === "string";
+  if (path.endsWith("/api/worker-protocol/start-run")) return true;
   if (START_PROTOCOL_PATH.test(path)) return true;
   if (path.endsWith("/api/advertisements") || path.includes("/api/advertisements/")) return true;
   if (/\/api\/workflows\/[^/]+\/runs$/.test(path)) return typeof body.workflowId === "string";

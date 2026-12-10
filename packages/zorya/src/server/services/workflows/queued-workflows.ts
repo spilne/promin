@@ -57,11 +57,18 @@ import {
 } from "@promin/workflow/distributed";
 import {
   InMemoryWorkflowAdvertisementRegistry,
+  type AdvertisedWorkflowName,
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
 import type { QueuedStartNotice } from "../worker-wakeups.ts";
 import { AdvertisedNames } from "./advertised-names.ts";
-import { RunCancelledError, UnknownWorkflowVersionError, UnservedStartError } from "./errors.ts";
+import {
+  RunCancelledError,
+  RunStartRefusedError,
+  UnknownWorkflowVersionError,
+  UnservedStartError,
+  WorkflowNotAdvertisedError,
+} from "./errors.ts";
 import { assertSharedStores, leaderElectionFor, type ZoryaCluster } from "./cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, redeliverChildEndedSignals } from "./run-maintenance.ts";
 import {
@@ -377,6 +384,72 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       source: "queue",
     });
     return { workflowId };
+  }
+
+  /**
+   * A worker starts a run to drive in its own process (`worker.run`, an
+   * agent task). Only a workflow and version a live worker advertises (the
+   * caller's own, in practice: the client refuses workflows it doesn't
+   * host): if the worker dies, the run is recovered for one that hosts it.
+   * The run's actor is the worker (its request's identity), checked by the
+   * security policy before the run exists. No start is queued: the worker
+   * drives the run at once; recovery queues it if the worker stops short.
+   * Idempotent by `workflowId`.
+   */
+  async startForWorker(params: {
+    readonly workerId: string;
+    readonly workflowName: string;
+    readonly version?: string;
+    readonly workflowId: string;
+    readonly input?: unknown;
+    readonly namespace?: string;
+    readonly runSource?: "api" | "agent";
+    readonly securityContext?: RunSecurityContext;
+  }): Promise<TriggerResult> {
+    const { workerId, workflowName, version, workflowId } = params;
+    // Worker ids are self-declared on the worker plane, so the compact
+    // (name, version) read answers as much as scanning each worker's full
+    // advertisement would. A cached miss is re-read before refusing.
+    const advertised = (names: readonly AdvertisedWorkflowName[]) =>
+      names.some((n) => n.name === workflowName && (n.version ?? undefined) === version);
+    if (
+      !advertised(await this.names.live()) &&
+      !advertised(await this.names.live({ fresh: true }))
+    ) {
+      throw new WorkflowNotAdvertisedError({
+        workerId,
+        workflowName,
+        ...(version !== undefined && { version }),
+      });
+    }
+    const securityContext = this.securityContextForTrigger(params.securityContext);
+    if (
+      this.executionSecurity &&
+      !(await this.executionSecurity.authorizeContext({
+        workflowId,
+        ...(params.namespace !== undefined && { namespace: params.namespace }),
+        ...(securityContext !== undefined && { securityContext }),
+        source: "worker-start",
+      }))
+    ) {
+      throw new RunStartRefusedError(workflowId);
+    }
+    const created = await createIdempotentRun({
+      storage: this.storage,
+      workflowId,
+      create: () =>
+        this.storage.createWorkflow({
+          workflowId,
+          workflowName,
+          input: params.input,
+          runSource: params.runSource ?? "api",
+          runSourceId: workerId,
+          ...(params.namespace !== undefined && { namespace: params.namespace }),
+          ...(securityContext !== undefined && { securityContext }),
+          ...(version !== undefined && { version }),
+        }),
+    });
+    return existingRunResult({ workflowName, workflowId, created }) ?? { workflowId };
   }
 
   override async rerun(workflowId: string): Promise<void> {

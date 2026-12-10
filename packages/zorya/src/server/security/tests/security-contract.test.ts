@@ -38,6 +38,7 @@ describe("security contract", () => {
       "access_role_allow",
       "knowledge_grant_allow",
       "self_identity_allow",
+      "worker_run_allow",
       "permission_denied",
       "namespace_denied",
       "principal_disabled",
@@ -98,7 +99,7 @@ describe("security contract", () => {
     ).toBeUndefined();
   });
 
-  it("allows every approved operator permission with a stable reason and denies workers", async () => {
+  it("allows every approved operator permission with a stable reason and denies workers all but run:trigger", async () => {
     const adapter = security();
     for (const [resource, actions] of Object.entries(SECURITY_ACTIONS)) {
       for (const action of actions) {
@@ -115,7 +116,11 @@ describe("security contract", () => {
             permission: { resource, action },
             resource: { kind: resource, namespaceId: "team-a", id: "resource-1" },
           } as unknown as AuthorizationRequest),
-        ).toEqual({ allowed: false, reason: "wrong_plane" });
+        ).toEqual(
+          resource === "run" && action === "trigger"
+            ? { allowed: true, reason: "worker_run_allow" }
+            : { allowed: false, reason: "wrong_plane" },
+        );
       }
     }
   });

@@ -270,6 +270,7 @@ export type RunExecutionSource =
   | "recovery"
   | "worker-claim"
   | "worker-lock"
+  | "worker-start"
   | "child-create"
   | "http-signal"
   | "signal-token-mint"

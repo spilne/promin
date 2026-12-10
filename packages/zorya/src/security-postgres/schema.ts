@@ -386,7 +386,7 @@ export const securityAuditRecords = securityData.table(
     check("zsec_audit_record_decision_reason_ck", textBoundary(t.decisionReason, 256, 512)),
     check(
       "zsec_audit_record_decision_value_ck",
-      sql`${t.decisionReason} IN ('operator_allow','access_role_allow','knowledge_grant_allow','self_identity_allow','permission_denied','namespace_denied','principal_disabled','identity_unknown','act_for_required','wrong_plane')`,
+      sql`${t.decisionReason} IN ('operator_allow','access_role_allow','knowledge_grant_allow','self_identity_allow','worker_run_allow','permission_denied','namespace_denied','principal_disabled','identity_unknown','act_for_required','wrong_plane')`,
     ),
     check(
       "zsec_audit_record_decision_pair_ck",
