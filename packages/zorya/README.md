@@ -1558,7 +1558,7 @@ const worker = new ZoryaWorker({
   workerId: process.env.WORKER_ID, // stable per process; default: random
   concurrency: 10, // most runs driven at once
   lock: { maxHoldMs: 30 * 60_000 }, // detach a run that never reaches a safe point
-  defaultStepTimeoutMs: 15 * 60_000, // optional; unset means no runner default
+  defaultStepTimeoutMs: 5 * 60_000, // per step attempt; default 30 s, null disables
 });
 worker.start();
 await worker.ready(); // registered and advertised
@@ -1609,9 +1609,16 @@ termination grace period above the worker timeout plus a few seconds.
 
 `lock.maxHoldMs` provides the same escape hatch for a handler that never
 settles while the worker remains alive: the worker frees the slot and another
-start can run. Set it above the longest legitimate run. The optional
-`defaultStepTimeoutMs` bounds each step attempt instead; it is unset by default
-for backward compatibility, and `null` explicitly disables a host default.
+start can run. Set it above the longest legitimate run.
+
+`defaultStepTimeoutMs` bounds each step attempt: 30 s by default
+(`DEFAULT_WORKER_STEP_TIMEOUT_MS`). A step that runs past it fails with
+`StepTimeoutError` and retries under its retry policy, so a hung call frees
+its slot instead of pinning it. It covers steps whose body is user code
+(normal, branch, match, map, parallel). Journaled steps such as agent turns,
+sleeps, signal waits and child runs are exempt. A step that legitimately runs
+longer sets its own `timeoutMs` (or `timeoutMs: null`); a workflow's
+`defaultStepTimeoutMs` also wins, and `null` here disables the default.
 
 `ZoryaWorker.builder()` builds the same `ZoryaWorkerConfig` fluently, one
 setter per field; `.workflow()` and `.workflows(...)` add to the hosted
@@ -1626,7 +1633,7 @@ const worker = ZoryaWorker.builder()
   .capabilities(["payments"])
   .concurrency(4)
   .lock({ maxHoldMs: 30 * 60_000 })
-  .defaultStepTimeoutMs(15 * 60_000)
+  .defaultStepTimeoutMs(5 * 60_000)
   .sampleInput(sampleInputFor)
   .build();
 ```

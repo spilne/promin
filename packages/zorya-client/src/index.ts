@@ -4,6 +4,7 @@ export {
   ZoryaWorkerBuilder,
   StartClaimLostError,
   ZoryaWorkerStoppingError,
+  DEFAULT_WORKER_STEP_TIMEOUT_MS,
   type ZoryaWorkerConfig,
   type ZoryaWorkerErrorEvent,
   type ZoryaWorkerErrorPhase,

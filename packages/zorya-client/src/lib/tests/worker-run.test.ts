@@ -8,7 +8,7 @@
 import { describe, expect, it } from "bun:test";
 import { FakeWallClock, InMemoryWorkflowStorage, workflow } from "@promin/workflow";
 import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
-import { ZoryaWorker } from "../worker.ts";
+import { DEFAULT_WORKER_STEP_TIMEOUT_MS, ZoryaWorker } from "../worker.ts";
 import type { ZoryaClient } from "../zorya-client.ts";
 
 async function flush(): Promise<void> {
@@ -245,5 +245,30 @@ describe("ZoryaWorker.run", () => {
     await expect(worker.run({ workflow: "a", workflowId: "a-2" })).rejects.toThrow(
       /run_start_refused/,
     );
+  });
+
+  it("a step that never settles times out after the 30 s default instead of pinning the slot", async () => {
+    expect(DEFAULT_WORKER_STEP_TIMEOUT_MS).toBe(30_000);
+    const hung = workflow<null>({ name: "hung" })
+      .step("forever", () => new Promise<number>(() => {}), { retry: { maxRetries: 0 } })
+      .build();
+    const { clock, worker } = setup({ concurrency: 1, workflows: [hung as never] });
+    let outcome: string | undefined;
+    void worker.run({ workflow: "hung", workflowId: "h-1" }).then(
+      () => (outcome = "completed"),
+      (error: unknown) => (outcome = String(error)),
+    );
+    for (let i = 0; i < 100 && worker.activeCount === 0; i++) await flush();
+    // Step time forward a second at a time until the run gives up.
+    let elapsedMs = 0;
+    for (let i = 0; i < 120 && outcome === undefined; i++) {
+      clock.advance(1_000);
+      elapsedMs += 1_000;
+      for (let j = 0; j < 20 && outcome === undefined; j++) await flush();
+    }
+    expect(outcome).toMatch(/timed out after 30000ms/);
+    expect(elapsedMs).toBeGreaterThanOrEqual(30_000);
+    expect(elapsedMs).toBeLessThanOrEqual(32_000);
+    expect(worker.activeCount).toBe(0);
   });
 });

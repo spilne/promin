@@ -135,9 +135,14 @@ export interface ZoryaWorkerConfig {
    */
   lock?: RunLockOptions;
   /**
-   * Default timeout for each worker-driven step attempt (ms). A workflow or
-   * step-level timeout overrides it; `null` disables the runner default.
-   * Default: unset, preserving workflows that intentionally run longer.
+   * Default timeout for each worker-driven step attempt (ms), so a step
+   * that never settles (a hung call) fails and retries instead of pinning a
+   * slot. Applies to steps whose body is user code (normal, branch, match,
+   * map, parallel); journaled steps such as agent turns, sleeps, signal
+   * waits and child runs are exempt. A workflow's `defaultStepTimeoutMs`
+   * or a step's own `timeoutMs` wins (`null` on a step opts it out);
+   * `null` here disables the default. Default:
+   * `DEFAULT_WORKER_STEP_TIMEOUT_MS` (30 s).
    */
   defaultStepTimeoutMs?: number | null;
   /** Time source for every timer. Default: `SystemWallClock`. */
@@ -414,9 +419,10 @@ export class ZoryaWorker {
         detachOnLockLoss: true,
         onDetach: ({ workflowId, work }) => this.trackDetached({ workflowId, work }),
       },
-      ...(config.defaultStepTimeoutMs !== undefined && {
-        defaultStepTimeoutMs: config.defaultStepTimeoutMs,
-      }),
+      defaultStepTimeoutMs:
+        config.defaultStepTimeoutMs === undefined
+          ? DEFAULT_WORKER_STEP_TIMEOUT_MS
+          : config.defaultStepTimeoutMs,
     });
 
     this.presence = new PollLoop({
@@ -1427,6 +1433,9 @@ export class ZoryaWorker {
 const VERSIONLESS = Symbol("versionless");
 
 /** `name → version → definition` over every hosted definition. */
+/** Default `ZoryaWorkerConfig.defaultStepTimeoutMs`: 30 s per step attempt. */
+export const DEFAULT_WORKER_STEP_TIMEOUT_MS = 30_000;
+
 /**
  * Refuse workflows that declare `queue` limits (a concurrency cap or a
  * group, on the workflow or a step): a ZoryaWorker drives each run's steps
@@ -1576,7 +1585,7 @@ export class ZoryaWorkerBuilder {
     return this.set({ lock });
   }
 
-  /** Default timeout for each worker-driven step attempt; `null` disables it. */
+  /** Default timeout for each worker-driven step attempt (default 30 s); `null` disables it. */
   defaultStepTimeoutMs(defaultStepTimeoutMs: number | null): this {
     return this.set({ defaultStepTimeoutMs });
   }
