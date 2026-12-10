@@ -23,3 +23,11 @@ export {
   type SandboxAuditEvent,
   type SandboxLifecycle,
 } from "./sandbox-runner.ts";
+export {
+  InMemorySandboxCoordinator,
+  type InMemorySandboxCoordinatorConfig,
+  type SandboxCoordinator,
+  type SandboxReservation,
+  type SandboxReserveParams,
+  type SandboxSettleParams,
+} from "./sandbox-coordinator.ts";

@@ -1,4 +1,10 @@
+import { createHash } from "node:crypto";
 import type { ContainerResult, ContainerRuntime, ContainerSpec } from "./container-runtime.ts";
+import {
+  InMemorySandboxCoordinator,
+  type SandboxCoordinator,
+  type SandboxReservation,
+} from "./sandbox-coordinator.ts";
 
 export type SandboxLifecycle =
   | "requested"
@@ -40,11 +46,15 @@ export interface SandboxSessionCredential {
 
 export interface SandboxRunnerConfig {
   runtime: ContainerRuntime;
+  /** Shared admission coordinator. Production should always supply a durable implementation. */
+  coordinator?: SandboxCoordinator;
   maxConcurrentPerNamespace?: number;
   maxTtlMs?: number;
   maxReplayEntries?: number;
   /** Duplicate-suppression window. This is not durable idempotency. Default: 24 hours. */
   replayTtlMs?: number;
+  /** Extra time before a crashed execution releases quota. Default: 60 seconds. */
+  leaseCleanupMarginMs?: number;
   maxMemoryBytes?: number;
   maxCpuMillicores?: number;
   maxEphemeralStorageBytes?: number;
@@ -65,12 +75,11 @@ export interface SandboxRunnerConfig {
 }
 
 export class SandboxRunner {
-  private readonly active = new Map<string, number>();
-  private readonly sessions = new Map<string, number>();
+  private readonly coordinator: SandboxCoordinator;
   private readonly maxConcurrent: number;
   private readonly maxTtlMs: number;
-  private readonly maxReplayEntries: number;
   private readonly replayTtlMs: number;
+  private readonly leaseCleanupMarginMs: number;
   private readonly now: () => number;
 
   constructor(private readonly config: SandboxRunnerConfig) {
@@ -79,25 +88,30 @@ export class SandboxRunner {
     }
     this.maxConcurrent = config.maxConcurrentPerNamespace ?? 4;
     this.maxTtlMs = config.maxTtlMs ?? 15 * 60_000;
-    this.maxReplayEntries = config.maxReplayEntries ?? 100_000;
     this.replayTtlMs = config.replayTtlMs ?? 24 * 60 * 60_000;
+    this.leaseCleanupMarginMs = config.leaseCleanupMarginMs ?? 60_000;
     this.now = config.now ?? Date.now;
+    this.coordinator =
+      config.coordinator ??
+      new InMemorySandboxCoordinator({
+        maxEntries: config.maxReplayEntries,
+        now: this.now,
+      });
   }
 
   async run(request: SandboxRequest, signal?: AbortSignal): Promise<ContainerResult> {
     this.validate(request);
-    const key = `${request.namespace}\0${request.sessionId}`;
-    this.pruneSessions();
-    if (this.sessions.has(key))
-      throw new Error("Sandbox session ID was already used inside the replay window");
-    if (this.sessions.size >= this.maxReplayEntries) {
-      throw new Error("Sandbox replay ledger is full");
-    }
-    const active = this.active.get(request.namespace) ?? 0;
-    if (active >= this.maxConcurrent)
-      throw new Error(`Sandbox quota exceeded for namespace ${request.namespace}`);
-    this.sessions.set(key, this.now() + this.replayTtlMs);
-    this.active.set(request.namespace, active + 1);
+    const leaseToken = crypto.randomUUID();
+    const reservation = await this.coordinator.reserve({
+      namespace: request.namespace,
+      sessionId: request.sessionId,
+      requestHash: sandboxRequestHash(request),
+      leaseToken,
+      maxConcurrent: this.maxConcurrent,
+      activeTtlMs: request.ttlMs + this.leaseCleanupMarginMs,
+      replayTtlMs: this.replayTtlMs,
+    });
+    requireAcquired(reservation, request.namespace);
     const startedAt = this.now();
     const controller = new AbortController();
     let expired = false;
@@ -174,12 +188,17 @@ export class SandboxRunner {
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      const remaining = Math.max(0, (this.active.get(request.namespace) ?? 1) - 1);
-      if (remaining === 0) this.active.delete(request.namespace);
-      else this.active.set(request.namespace, remaining);
-      await this.emit("destroyed", request, {
-        durationMs: this.now() - startedAt,
-      });
+      try {
+        await this.emit("destroyed", request, {
+          durationMs: this.now() - startedAt,
+        });
+      } finally {
+        await this.coordinator.settle({
+          namespace: request.namespace,
+          sessionId: request.sessionId,
+          leaseToken,
+        });
+      }
     }
   }
 
@@ -253,13 +272,6 @@ export class SandboxRunner {
     }
   }
 
-  private pruneSessions(): void {
-    const now = this.now();
-    for (const [key, expiresAt] of this.sessions) {
-      if (expiresAt <= now) this.sessions.delete(key);
-    }
-  }
-
   private async emit(
     event: SandboxLifecycle,
     request: SandboxRequest,
@@ -274,6 +286,56 @@ export class SandboxRunner {
       ...extra,
     });
   }
+}
+
+export type SandboxAdmissionCode = "duplicate" | "mismatch" | "quota" | "ledger_full";
+
+export class SandboxAdmissionError extends Error {
+  constructor(
+    readonly code: SandboxAdmissionCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SandboxAdmissionError";
+  }
+}
+
+function requireAcquired(reservation: SandboxReservation, namespace: string): void {
+  switch (reservation.outcome) {
+    case "acquired":
+      return;
+    case "duplicate":
+      throw new SandboxAdmissionError(
+        "duplicate",
+        "Sandbox session ID was already used inside the replay window",
+      );
+    case "mismatch":
+      throw new SandboxAdmissionError(
+        "mismatch",
+        "Sandbox session ID was already used for a different request",
+      );
+    case "quota":
+      throw new SandboxAdmissionError("quota", `Sandbox quota exceeded for namespace ${namespace}`);
+    case "ledger_full":
+      throw new SandboxAdmissionError("ledger_full", "Sandbox replay ledger is full");
+  }
+}
+
+function sandboxRequestHash(request: SandboxRequest): string {
+  const canonical = {
+    namespace: request.namespace,
+    sessionId: request.sessionId,
+    image: request.image,
+    command: request.command,
+    input: request.input,
+    env: Object.entries(request.env ?? {}).sort(([left], [right]) => left.localeCompare(right)),
+    memoryLimit: request.memoryLimit,
+    cpuLimit: request.cpuLimit,
+    ephemeralStorageLimit: request.ephemeralStorageLimit,
+    pidsLimit: request.pidsLimit ?? 128,
+    ttlMs: request.ttlMs,
+  };
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 function parseByteQuantity(value: string): number | undefined {

@@ -13,6 +13,7 @@ import {
   createSandboxRunnerFetchHandler,
   type SandboxRequest,
 } from "../sandbox-runner.ts";
+import { InMemorySandboxCoordinator } from "../sandbox-coordinator.ts";
 
 const digest = `registry.example/sandbox@sha256:${"a".repeat(64)}`;
 const request = (overrides?: Partial<SandboxRequest>): SandboxRequest => ({
@@ -186,6 +187,102 @@ describe("SandboxRunner", () => {
     runtime.release?.();
     await first;
     await expect(runner.run(request())).rejects.toThrow("replay window");
+  });
+
+  it("shares duplicate suppression and namespace quota across runner replicas", async () => {
+    const coordinator = new InMemorySandboxCoordinator();
+    const firstRuntime = new FakeRuntime();
+    const secondRuntime = new FakeRuntime();
+    const firstRunner = new SandboxRunner({
+      runtime: firstRuntime,
+      coordinator,
+      maxConcurrentPerNamespace: 1,
+    });
+    const secondRunner = new SandboxRunner({
+      runtime: secondRuntime,
+      coordinator,
+      maxConcurrentPerNamespace: 1,
+    });
+
+    const running = firstRunner.run(request({ env: { B: "two", A: "one" } }));
+    await Bun.sleep(5);
+    await expect(secondRunner.run(request({ env: { A: "one", B: "two" } }))).rejects.toThrow(
+      "replay window",
+    );
+    await expect(secondRunner.run(request({ sessionId: "session-2" }))).rejects.toThrow("quota");
+    expect(firstRuntime.calls).toBe(1);
+    expect(secondRuntime.calls).toBe(0);
+
+    firstRuntime.release?.();
+    await running;
+    secondRuntime.release = () => {};
+    await expect(secondRunner.run(request({ sessionId: "session-2" }))).resolves.toMatchObject({
+      exitCode: 0,
+    });
+    await expect(firstRunner.run(request({ input: '{"changed":true}' }))).rejects.toThrow(
+      "different request",
+    );
+  });
+
+  it("fences settlement to the acquired lease while retaining completed session IDs", async () => {
+    const coordinator = new InMemorySandboxCoordinator();
+    const acquired = await coordinator.reserve({
+      namespace: "tenant-a",
+      sessionId: "session-1",
+      requestHash: "hash-1",
+      leaseToken: "lease-1",
+      maxConcurrent: 1,
+      activeTtlMs: 1_000,
+      replayTtlMs: 86_400_000,
+    });
+    expect(acquired).toEqual({ outcome: "acquired" });
+    expect(
+      await coordinator.settle({
+        namespace: "tenant-a",
+        sessionId: "session-1",
+        leaseToken: "wrong-lease",
+      }),
+    ).toBe(false);
+    expect(
+      await coordinator.reserve({
+        namespace: "tenant-a",
+        sessionId: "session-2",
+        requestHash: "hash-2",
+        leaseToken: "lease-2",
+        maxConcurrent: 1,
+        activeTtlMs: 1_000,
+        replayTtlMs: 86_400_000,
+      }),
+    ).toEqual({ outcome: "quota" });
+    expect(
+      await coordinator.settle({
+        namespace: "tenant-a",
+        sessionId: "session-1",
+        leaseToken: "lease-1",
+      }),
+    ).toBe(true);
+    expect(
+      await coordinator.reserve({
+        namespace: "tenant-a",
+        sessionId: "session-2",
+        requestHash: "hash-2",
+        leaseToken: "lease-2",
+        maxConcurrent: 1,
+        activeTtlMs: 1_000,
+        replayTtlMs: 86_400_000,
+      }),
+    ).toEqual({ outcome: "acquired" });
+    expect(
+      await coordinator.reserve({
+        namespace: "tenant-a",
+        sessionId: "session-1",
+        requestHash: "hash-1",
+        leaseToken: "lease-3",
+        maxConcurrent: 2,
+        activeTtlMs: 1_000,
+        replayTtlMs: 86_400_000,
+      }),
+    ).toEqual({ outcome: "duplicate", state: "terminal" });
   });
 
   it("rejects malformed or excessive caller-supplied resource limits", async () => {
