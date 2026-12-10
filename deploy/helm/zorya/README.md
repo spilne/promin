@@ -1,0 +1,33 @@
+# Zorya reference deployment
+
+This chart runs the Postgres-only reference host. Supply an external Postgres
+database with the `vector` extension available, an HTTPS public URL, OIDC
+credentials and a pre-created Kubernetes Secret. No demo data or source-file
+discovery runs in this image.
+
+```sh
+helm upgrade --install zorya deploy/helm/zorya \
+  --namespace zorya --create-namespace \
+  --set image.tag=0.1.1 \
+  --set config.publicBaseUrl=https://zorya.example.com \
+  --set config.oidcIssuer=https://id.example.com \
+  --set config.allowedDomains=example.com \
+  --set secrets.existingSecret=zorya-secrets
+```
+
+The secret must define `DATABASE_URL`, `ZORYA_OIDC_CLIENT_ID`,
+`ZORYA_OIDC_CLIENT_SECRET`, `ZORYA_SESSION_SECRET`,
+`ZORYA_AUDIT_HMAC_KEY`, and `ZORYA_WORKER_CREDENTIALS_JSON`. Put two entries
+for the same worker ID in the JSON during credential rotation, deploy workers
+with the new key, then remove the old entry.
+
+The pre-upgrade hook applies both immutable migration streams before the
+rolling deployment starts. Back up Postgres before upgrades. Roll back the
+application with `helm rollback zorya <revision>`; migrations are forward
+compatible and are not reversed. Never roll database files back independently
+of a verified database restore.
+
+Prometheus scrapes `/metrics`; OTLP traces and metrics use the standard
+`OTEL_EXPORTER_OTLP_*` settings. Logs are JSON and carry request, trace and
+span IDs. Optional channels such as Slack belong in a small custom host that
+imports this package and adds the channel through `ZoryaServer.builder()`.

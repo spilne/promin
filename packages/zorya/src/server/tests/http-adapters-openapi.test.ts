@@ -42,6 +42,32 @@ describe("Zorya HTTP adapters", () => {
     expect(response.status).toBe(413);
     await zorya.stop();
   });
+
+  it("runs host admission inside request tracing before routing", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const seen: string[] = [];
+    const zorya = new ZoryaServer({
+      workflows: new LocalWorkflows({
+        storage,
+        runner: createWorkflowRunner({ storage }),
+        definitions: {},
+        sleepScanIntervalMs: 0,
+        signalScanIntervalMs: 0,
+      }),
+      requestAdmission: (request) => {
+        seen.push(new URL(request.url).pathname);
+        return Response.json({ error: "limited" }, { status: 429 });
+      },
+      insecure: true,
+      logger: { log() {}, warn() {}, error() {} },
+    });
+    const response = await createZoryaFetchHandler(zorya)(
+      new Request("http://example.test/api/health"),
+    );
+    expect(response.status).toBe(429);
+    expect(seen).toEqual(["/api/health"]);
+    await zorya.stop();
+  });
 });
 
 describe("Zorya OpenAPI", () => {

@@ -140,6 +140,7 @@ import {
 
 export class ZoryaServer {
   readonly workflows: ZoryaWorkflows;
+  private readonly requestAdmission?: ZoryaServerConfig["requestAdmission"];
   readonly scheduler?: ZoryaScheduler;
   readonly agents?: ZoryaAgents;
   readonly retainedSubagents?: RetainedSubagents;
@@ -232,6 +233,7 @@ export class ZoryaServer {
   }
 
   constructor(config: ZoryaServerConfig) {
+    this.requestAdmission = config.requestAdmission;
     if (
       config.agents &&
       config.insecure !== true &&
@@ -815,8 +817,9 @@ export class ZoryaServer {
    */
   async handle(req: Request): Promise<Response> {
     const observability = this.observability;
-    if (!observability) return this.handleRequest(req);
-    return observability.traceRequest({ request: req, handle: () => this.handleRequest(req) });
+    const handle = async () => (await this.requestAdmission?.(req)) ?? this.handleRequest(req);
+    if (!observability) return handle();
+    return observability.traceRequest({ request: req, handle });
   }
 
   /** Transport-safe Fetch handler with body limits and shutdown accounting. */

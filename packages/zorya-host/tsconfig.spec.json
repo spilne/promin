@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist-spec",
+    "tsBuildInfoFile": "dist-spec/tsconfig.spec.tsbuildinfo",
+    "types": ["bun-types"]
+  },
+  "include": ["src/**/*.test.ts"]
+}

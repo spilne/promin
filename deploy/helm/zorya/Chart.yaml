@@ -1,0 +1,6 @@
+apiVersion: v2
+name: zorya
+description: Self-hosted durable agent and workflow control plane
+type: application
+version: 0.1.1
+appVersion: "0.1.1"

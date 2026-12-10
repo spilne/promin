@@ -1,0 +1,93 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/spilne/promin/zorya
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: zorya.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+terminationGracePeriodSeconds: 30
+
+config:
+  publicBaseUrl: https://zorya.example.com
+  oidcProvider: oidc
+  oidcIssuer: https://id.example.com
+  allowedDomains: example.com
+  adminEmails: ""
+  auditKeyId: host-v1
+  poolMax: "20"
+  statementTimeoutMs: "30000"
+  rateLimitPerMinute: "600"
+  namespaceQuotaPerDay: "100000"
+  enablePgvector: "1"
+  otelServiceName: zorya
+  otelExporterOtlpEndpoint: ""
+
+secrets:
+  existingSecret: ""
+  create: false
+  databaseUrl: ""
+  oidcClientId: ""
+  oidcClientSecret: ""
+  sessionSecret: ""
+  auditHmacKey: ""
+  workerCredentialsJson: ""
+
+migrations:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 900
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

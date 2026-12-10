@@ -1,0 +1,11 @@
+.git
+.context
+.beads
+.nx
+node_modules
+**/node_modules
+**/dist
+**/dist-*
+**/tests
+**/*.test.ts
+**/*.bench.ts

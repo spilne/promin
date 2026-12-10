@@ -104,6 +104,8 @@ export interface ZoryaFetchOptions {
 }
 
 export interface ZoryaServerConfig extends AuthConfig {
+  /** Host-level admission (for example durable rate limits and quotas) before routing. */
+  requestAdmission?: (request: Request) => Response | undefined | Promise<Response | undefined>;
   /**
    * Replace operator API keys with a pluggable authenticator and access
    * policy. Mutually exclusive with `apiKeys`; worker credentials remain on

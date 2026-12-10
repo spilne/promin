@@ -540,6 +540,20 @@ The limits today:
 
 ## Docker image
 
+For production, use `packages/zorya-host/Dockerfile` and
+`deploy/helm/zorya`. The reference host is a fixed Postgres assembly (no demo
+seeds or source discovery) with OIDC/RBAC, tamper-evident audit, scoped worker
+credentials, blob storage, namespaces, OTLP/Prometheus observability and
+Postgres-backed request limits. Its Helm pre-upgrade job applies the workflow
+and security migration streams before the rolling deployment. See the
+[chart guide](../../deploy/helm/zorya/README.md) for secrets, upgrades and
+rollback.
+
+The image published by the release workflow is keyless-signed and has an
+attached SPDX SBOM. Pin its digest in regulated environments.
+
+### Demo image
+
 `packages/zorya/Dockerfile` builds the demo server into a production
 image:
 
@@ -581,9 +595,8 @@ Environment variables are listed in
 `ZORYA_WORKER_API_KEY` are required; the container exits at start without
 them, unless `ZORYA_INSECURE=1`.
 
-The image runs the demo host (`examples/demo.ts`) on SQLite. For a
-Postgres cluster, build your own host module (as above) and use the same
-Dockerfile stages with a different `ENTRYPOINT`.
+The image runs the demo host (`examples/demo.ts`) on SQLite. It is not the
+reference production image.
 
 ## Shared tool packs
 
