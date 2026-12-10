@@ -85,6 +85,8 @@ export interface ToolResult {
   readonly name: string;
   readonly content: string;
   readonly failed: boolean;
+  /** Resources the call changed (`AgentTool.affects`), when it declares any. */
+  readonly affects?: ReadonlyArray<string>;
 }
 
 export interface UsageStats {

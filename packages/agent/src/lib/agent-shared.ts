@@ -159,6 +159,27 @@ export interface ExecuteToolCallOptions {
   readonly onProgress?: (payload: unknown) => void;
   /** Called with the raw output when the tool succeeds. */
   readonly onResult?: (call: ToolCall, output: unknown) => void;
+  /** Called with what a successful call changed, when its tool declares `affects`. */
+  readonly onAffects?: (affects: ReadonlyArray<string>) => void;
+}
+
+/** What a successful call changed, per the tool's `affects`; empty when it throws. */
+function affectsOf(params: {
+  tool: AgentTool<any, any>;
+  input: unknown;
+  output: unknown;
+}): ReadonlyArray<string> {
+  const { tool, input, output } = params;
+  if (tool.affects === undefined) return [];
+  try {
+    const declared =
+      typeof tool.affects === "function" ? tool.affects({ input, output }) : tool.affects;
+    return [...new Set(declared.filter((name) => typeof name === "string" && name !== ""))];
+  } catch (err) {
+    // The call already ran: a broken declaration can't turn it into a failure.
+    console.error(`[agent] affects of tool "${tool.name}" threw:`, err);
+    return [];
+  }
 }
 
 /**
@@ -226,6 +247,8 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
     running.catch(() => {});
     const output = await Promise.race([running, aborted]);
     options.onResult?.(call, output);
+    const affects = affectsOf({ tool, input: parsed, output });
+    if (affects.length > 0) options.onAffects?.(affects);
     const content = truncateToolContent(
       tool.toModelOutput
         ? tool.toModelOutput(output)

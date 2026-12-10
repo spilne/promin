@@ -3,7 +3,8 @@
 // decided" and "the call runs".
 //
 //   - A call whose revalidation reports stale is not executed; the model
-//     gets the reason as an error result and `tool.stale` is emitted.
+//     gets the reason as an error result and `tool.stale` is emitted,
+//     between a `tool.start` and a failed `tool.end`.
 //   - A passing revalidation runs the tool as usual.
 //   - Revalidation happens after the approval, so it sees the state at the
 //     time the call would run, not at the time it was proposed.
@@ -93,7 +94,13 @@ describe("agentAction — tool revalidation", () => {
       name: "close_ticket",
       reason: "the ticket is now resolved",
     });
-    expect(events.some((e) => e.type === "tool.start")).toBe(false);
+    // The call is closed like a failed one, so UIs pairing start with end see it finish.
+    expect(events.filter((e) => e.type.startsWith("tool.")).map((e) => e.type)).toEqual([
+      "tool.start",
+      "tool.stale",
+      "tool.end",
+    ]);
+    expect(events.find((e) => e.type === "tool.end")).toMatchObject({ failed: true });
     expect(result.trace?.spans.filter((s) => s.kind === "tool")).toMatchObject([
       { name: "close_ticket", failed: true },
     ]);

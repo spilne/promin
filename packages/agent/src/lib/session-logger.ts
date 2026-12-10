@@ -59,12 +59,14 @@ type SessionEventBody =
       failed: boolean;
       /** The result as the model sees it: the tool's output, or the failure message. */
       content: string;
+      /** Resources a successful call changed (`AgentTool.affects`), when it declares any. */
+      affects?: ReadonlyArray<string>;
     }
   | {
       /**
        * A tool call that was not run: its `revalidate` reported that what
-       * it targets changed since the call was proposed. No `tool.start` /
-       * `tool.end` follows for this call.
+       * it targets changed since the call was proposed. Sent between the
+       * call's `tool.start` and its `tool.end` (`failed: true`).
        */
       type: "tool.stale";
       turn: number;

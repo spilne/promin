@@ -774,6 +774,9 @@ export function chatEventsOf(message: SseMessage): ChatTurnEvent[] {
       const toolName = str("toolName");
       const content = str("content");
       if (toolCallId === undefined || toolName === undefined || content === undefined) return [];
+      const affects = Array.isArray(data.affects)
+        ? data.affects.filter((name): name is string => typeof name === "string")
+        : [];
       return [
         {
           ...base,
@@ -782,6 +785,7 @@ export function chatEventsOf(message: SseMessage): ChatTurnEvent[] {
           toolName,
           content,
           failed: data.failed === true,
+          ...(affects.length > 0 && { affects }),
         },
       ];
     }

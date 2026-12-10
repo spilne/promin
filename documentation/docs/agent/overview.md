@@ -185,7 +185,7 @@ Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) an
 
 **Approvals.** A `requireApproval` tool not covered by `autoApprove` asks `onApprovalRequired` (journaled) or suspends on the `approve:<toolCallId>` signal (`ctx.approval`). Before it suspends, the `-start` activity records the request in the run's `approvalIndex` (a `PendingApprovalStore` for thread turns) and carries the tool name and input, which `listPendingSignals` reads.
 
-**Revalidation.** A tool with `revalidate` is asked right before each call runs, after any approval, whether the call is still valid (`tool-<name>-<step>-<id>-revalidate`, journaled). `{ ok: false, reason }` skips `execute`: the model gets `reason` as an error result and the bus gets `tool.stale` (no `tool.start` / `tool.end` for that call). A throwing `revalidate` counts as not ok. See [Revalidating a call](#revalidating-a-call).
+**Revalidation.** A tool with `revalidate` is asked right before each call runs, after any approval, whether the call is still valid (`tool-<name>-<step>-<id>-revalidate`, journaled). `{ ok: false, reason }` skips `execute`: the model gets `reason` as an error result and the bus gets `tool.start`, `tool.stale` and a failed `tool.end`, so a UI closes the call like any other. A throwing `revalidate` counts as not ok. See [Revalidating a call](#revalidating-a-call).
 
 **Ending a turn.** `result.finishReason` says why the turn ended, and the transcript always ends with an assistant message and has a result for every tool call. `result.turnMessages` is what the turn adds to a conversation (the task, then the assistant and tool messages it produced — no seed, nothing a `beforeTurn` hook did, no engine guidance); `LocalAgent` persists exactly that, through the run's `transcript`: `transcript-open` records the user message when the turn starts and `transcript-commit` records the produced messages once it has its answer, each an idempotent append keyed by the workflow id. A turn that throws emits `turn.failed` and an `onLifecycle` `failed` transition.
 
@@ -321,6 +321,22 @@ const calculator = tool({
 `execute(input, ctx)` gets `ctx.toolCallId`, `ctx.signal` and `ctx.timeoutMs` from the engine (see [Engine contract](#engine-contract)). Mark a tool `idempotent: true` when running it twice for the same `toolCallId` is safe, and give it a `timeoutMs` to bound one call.
 
 Elevated tools (`createElevatedTool`) must `await ctx.audit({ action, target })` before acting: it writes an `intent` record to the `ToolAuditLogger` at once, and the factory writes a `completed` / `failed` record when the body settles.
+
+### Telling the UI what changed
+
+A tool that writes can declare what it changed, as resource names your app and its clients agree on:
+
+```ts
+const acknowledge = tool({
+  name: "acknowledge_exception",
+  description: "Acknowledge an exception.",
+  parameters: z.object({ id: z.string() }),
+  affects: ({ input }) => ["exceptions", `exception:${input.id}`],
+  execute: async ({ id }) => exceptions.acknowledge(id),
+});
+```
+
+`affects` is a list or a function of the call's `input` and `output`. A successful call's `tool.end` event carries it, and so do the `tool-result` event of `fullStream`, the Zorya SSE frame and `@promin/zorya-client`'s chat event, so a page showing those resources knows to refetch them (map the names to your query keys). It is not shown to the model, and a failed call sends none.
 
 ### Revalidating a call
 

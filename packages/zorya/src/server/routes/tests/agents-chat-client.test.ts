@@ -73,13 +73,17 @@ function toolCallingLlm(): LLMProvider {
   };
 }
 
-async function bootToolAgent(params: { requireApproval: boolean }) {
+async function bootToolAgent(params: {
+  requireApproval: boolean;
+  affects?: ReadonlyArray<string>;
+}) {
   let ran = 0;
   const lookup = tool({
     name: "lookup",
     description: "look an order up",
     parameters: z.object({ orderId: z.string() }),
     ...(params.requireApproval && { requireApproval: true }),
+    ...(params.affects && { affects: params.affects }),
     execute: async ({ orderId }) => {
       ran++;
       return { orderId, status: "shipped" };
@@ -293,6 +297,20 @@ describe("chat client — streamed turns", () => {
     expect(events.every((e) => e.eventId?.startsWith(`${stream.turnId}:`))).toBe(true);
     expect(stream.lastEventId).toBe(done.eventId);
     expect(ran()).toBe(1);
+  });
+
+  it("tells the client what a tool call changed", async () => {
+    const { server } = await bootToolAgent({ requireApproval: false, affects: ["orders"] });
+    const events = await collect(
+      client({ server, agentId: "orders" }).streamMessage({
+        threadId: "t-1",
+        content: "check o-1",
+      }),
+    );
+    expect(events.find((e) => e.type === "tool-result")).toMatchObject({
+      toolCallId: "call-1",
+      affects: ["orders"],
+    });
   });
 
   it("suspends on an approval, refuses new messages, and resumes on the decision", async () => {

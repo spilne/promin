@@ -143,6 +143,11 @@ export type ChatTurnEvent =
       /** The result as the model saw it (a structured output is JSON text). */
       readonly content: string;
       readonly failed: boolean;
+      /**
+       * Resources the call changed, as the tool declares them (`affects`):
+       * refresh what the UI shows of them. Absent when it declares none.
+       */
+      readonly affects?: ReadonlyArray<string>;
     })
   | (ChatEventBase & {
       /** A tool call waits for a decision (`decideApproval`). */

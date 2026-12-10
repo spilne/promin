@@ -662,6 +662,9 @@ function parseToolFrame(params: {
     };
   }
   if (typeof frame.content !== "string" || typeof frame.failed !== "boolean") return null;
+  const affects = Array.isArray(frame.affects)
+    ? frame.affects.filter((name): name is string => typeof name === "string")
+    : [];
   return {
     type: "tool-result",
     result: {
@@ -669,6 +672,7 @@ function parseToolFrame(params: {
       name: frame.toolName,
       content: frame.content,
       failed: frame.failed,
+      ...(affects.length > 0 && { affects }),
     },
   };
 }

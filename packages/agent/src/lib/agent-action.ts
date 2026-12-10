@@ -1550,6 +1550,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   })
                 : { ok: true as const };
               if (!checked.ok) {
+                // The call is closed like one that ran and failed, so every
+                // consumer pairing start with end (a chat UI, an approval
+                // card) sees it finish.
+                toolStarted({ step, call });
                 emit({
                   type: "tool.stale",
                   turn: 0,
@@ -1557,6 +1561,12 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   toolCallId: call.id,
                   name: call.name,
                   reason: checked.reason,
+                });
+                toolEnded({
+                  step,
+                  call,
+                  durationMs: clock.currentTimeMs() - checkedAt,
+                  result: errorResult(call, staleMessage(checked.reason)),
                 });
               }
               return { stale: checked.ok ? null : checked.reason, checkedAt };
@@ -1896,6 +1906,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     call: ToolCall;
     durationMs: number;
     result: ToolResultMessage;
+    affects?: ReadonlyArray<string>;
   }): void {
     const { step, call, durationMs, result } = params;
     const failed = result.isError === true;
@@ -1917,6 +1928,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
       durationMs,
       failed,
       content: result.content,
+      ...(!failed && params.affects?.length && { affects: params.affects }),
     });
   }
 
@@ -1926,6 +1938,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     const start = clock.currentTimeMs();
     // The live tool at execution time: a hot-reloaded tool runs its new code.
     const tool = resolveTools(config)[call.name];
+    let affects: ReadonlyArray<string> | undefined;
     const result = tool
       ? await executeToolCall({
           call,
@@ -1946,9 +1959,18 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               payload,
             }),
           ...(config.onToolResult && { onResult: config.onToolResult }),
+          onAffects: (changed) => {
+            affects = changed;
+          },
         })
       : errorResult(call, `Error: tool "${call.name}" is no longer available`);
-    toolEnded({ step, call, durationMs: clock.currentTimeMs() - start, result });
+    toolEnded({
+      step,
+      call,
+      durationMs: clock.currentTimeMs() - start,
+      result,
+      ...(affects && { affects }),
+    });
     return result;
   }
 }

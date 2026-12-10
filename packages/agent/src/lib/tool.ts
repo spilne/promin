@@ -164,6 +164,16 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
     ctx?: ToolExecuteContext,
   ) => ToolRevalidation | Promise<ToolRevalidation>;
   /**
+   * What a successful call changed, as resource names the host and its
+   * clients agree on (`"exceptions"`, `"job:J-12"`): a list, or a function
+   * of the call's input and output. The engine sends them on `tool.end`,
+   * so a UI showing those resources knows to refresh. Not shown to the
+   * model. Nothing is sent for a failed call.
+   */
+  affects?:
+    | ReadonlyArray<string>
+    | ((call: { input: TInput; output: TOutput }) => ReadonlyArray<string>);
+  /**
    * Whether the engine may run this tool again for the same call after a
    * crash. A crash between starting a tool and recording its result leaves
    * the outcome unknown:
