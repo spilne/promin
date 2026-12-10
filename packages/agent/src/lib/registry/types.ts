@@ -116,8 +116,9 @@ export interface LocalAgentBackend {
   /**
    * Offer only the `always` tools up front and load the rest through
    * `_search_tools` (`AgentActionConfig.toolSearch`). Names are tool names
-   * as the model sees them, MCP (`<server>__<tool>`) and auto-attached
-   * tools included: anything not listed is deferred.
+   * as the model sees them (MCP: `<server>__<tool>`). Tools the agent
+   * attaches itself (memory, network, retriever search, `loadSkill`) stay
+   * offered; anything else not listed is deferred.
    */
   readonly toolSearch?: import("../tool-search.ts").ToolSearchConfig;
   /**

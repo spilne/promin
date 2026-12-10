@@ -131,6 +131,36 @@ describe("skills end-to-end", () => {
     ).toBe(true);
   });
 
+  it("keeps loadSkill offered when the recipe turns tool search on", async () => {
+    const registry = await seedRegistry();
+    const catalog = await resolveSkillCatalog({ recipe, registry, skills: roleSkills });
+    const offered: string[][] = [];
+    const llm: LLMProvider = {
+      chat: async (params: LLMChatParams): Promise<LLMResponse> => {
+        offered.push((params.tools ?? []).map((t) => t.name));
+        return { content: "ok", finishReason: "stop" };
+      },
+    };
+    if (recipe.backend.type !== "local") throw new Error("the test recipe is local");
+    const searching: RegisteredAgent = {
+      ...recipe,
+      backend: { ...recipe.backend, toolSearch: { always: [] } },
+    };
+
+    const agent = await resolveLocalAgent(searching, {
+      runner: createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }),
+      llm: () => llm,
+      tools: {},
+      skills: registry,
+      skillCatalog: catalog,
+      namespaceId: "acme",
+    });
+    await agent.invoke({ task: "hi" });
+
+    // The recipe's author listed nothing, and the skill tool is still there.
+    expect(offered[0]).toContain("loadSkill");
+  });
+
   it("loadSkill body survives replay bit-identically (journaled, not re-fetched)", async () => {
     const registry = await seedRegistry();
     const catalog = await resolveSkillCatalog({ recipe, registry, skills: roleSkills });

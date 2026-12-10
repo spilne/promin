@@ -4,7 +4,7 @@
 //
 //   - `tool.end` carries a screen tool's effects.
 //   - A screen tool is not run in a step that also calls a writing tool
-//     (one declaring `affects`), nor later in that turn.
+//     (one declaring `affects`, or needing approval), nor later in that turn.
 //   - Before any write, and in a later turn, it runs.
 //   - A tool declaring both runs, and its effects are not sent.
 // ---------------------------------------------------------------------------
@@ -39,6 +39,16 @@ function tools(ran: string[]) {
         return "assigned";
       },
     }),
+    cancel_job: tool({
+      name: "cancel_job",
+      description: "Cancel a job. Declares no affects.",
+      parameters: z.object({ id: z.string() }),
+      requireApproval: true,
+      execute: async ({ id }) => {
+        ran.push(`cancel_job:${id}`);
+        return "cancelled";
+      },
+    }),
     create_and_open: tool({
       name: "create_and_open",
       description: "Create a job and open it.",
@@ -71,6 +81,7 @@ async function run(script: ReadonlyArray<LLMResponse>) {
         return script[step] ?? { content: "done", finishReason: "stop" };
       }),
       tools: tools(ran),
+      autoApprove: true,
       bus,
     }),
     workflowId: `effects-${Math.random().toString(36).slice(2)}`,
@@ -110,6 +121,17 @@ describe("agentAction — client effects", () => {
 
     expect(ran).toEqual(["assign_job:J-1"]);
     expect(results[1]).toMatchObject({ isError: true });
+  });
+
+  it("treats a tool that needs approval as a write, even without affects", async () => {
+    const { ran, results } = await run([
+      calls(["c1", "cancel_job", { id: "J-1" }]),
+      calls(["c2", "open_job", { id: "J-1" }]),
+    ]);
+
+    expect(ran).toEqual(["cancel_job:J-1"]);
+    expect(results[1]).toMatchObject({ isError: true });
+    expect(String(results[1]?.content)).toContain("the user's screen is kept as it is");
   });
 
   it("runs a screen tool before a later write", async () => {

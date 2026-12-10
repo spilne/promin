@@ -211,9 +211,10 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    * Sent on `tool.end`; not shown to the model. For tools whose job is to
    * move the screen, so the engine keeps the view steady around writes: a
    * tool that declares this (and no `affects`) is not run in a step that
-   * also calls a tool declaring `affects`, nor later in that turn — the
-   * user should not be taken away from a change they are looking at. A
-   * tool that declares both runs, and its effects are not sent.
+   * also calls a writing tool (one declaring `affects`, or needing
+   * approval), nor later in that turn — the user should not be taken away
+   * from a change they are looking at. A tool that declares both
+   * `clientEffects` and `affects` runs, and its effects are not sent.
    */
   clientEffects?:
     | ReadonlyArray<ClientEffect>

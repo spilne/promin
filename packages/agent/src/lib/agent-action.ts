@@ -596,7 +596,7 @@ interface ToolSnapshotEntry {
   readonly revalidate?: boolean;
   /** With `toolSearch`: not offered until a search loads it. */
   readonly deferred?: boolean;
-  /** Declares `affects`: a tool that changes things. */
+  /** A tool that changes things: declares `affects`, or needs approval. */
   readonly writes?: boolean;
   /** Declares `clientEffects`: a tool that moves the caller's screen. */
   readonly effects?: boolean;
@@ -855,7 +855,11 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   elevated: t.kind === "elevated",
                   secrets: t.usesSecrets === true,
                   ...(t.revalidate !== undefined && { revalidate: true }),
-                  ...(t.affects !== undefined && { writes: true }),
+                  // A tool that needs approval is taken to change things too,
+                  // so one that forgot `affects` still holds the screen.
+                  ...((t.affects !== undefined ||
+                    t.requireApproval === true ||
+                    t.kind === "elevated") && { writes: true }),
                   ...(t.clientEffects !== undefined && { effects: true }),
                   ...(config.toolSearch &&
                     !config.toolSearch.always.includes(name) && { deferred: true }),

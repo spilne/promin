@@ -668,6 +668,11 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         resourceId: key.resourceId,
         threadId: key.threadId,
       }),
+      ...this.toolSearchWithAutoTools({
+        namespaceId: key.namespaceId,
+        resourceId: key.resourceId,
+        threadId: key.threadId,
+      }),
     };
 
     return new LocalAgentThread<TOutput>({
@@ -893,6 +898,21 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     };
   }
 
+  /**
+   * The agent's `toolSearch` with the tools it attaches itself (memory,
+   * network, retriever search) added to `always`. An author lists the
+   * tools they gave the agent and has no reason to know these exist, so
+   * they are never put behind a search.
+   */
+  private toolSearchWithAutoTools(scope: AutoToolScope): {
+    toolSearch?: NonNullable<AgentEngineConfig["toolSearch"]>;
+  } {
+    const search = this.config.agent.toolSearch;
+    if (!search) return {};
+    const auto = Object.keys(this.withAutoTools({ scope, userTools: {} }));
+    return { toolSearch: { ...search, always: [...new Set([...search.always, ...auto])] } };
+  }
+
   private withAutoTools(params: {
     scope: AutoToolScope;
     userTools: Record<string, AgentTool<any, any>>;
@@ -913,7 +933,6 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         }),
         ...(config.ownerId !== undefined && { ownerId: config.ownerId }),
         ...(config.retrievers && { retrievers: config.retrievers }),
-        ...(config.clientContext && { clientContext: config.clientContext }),
         ...(config.capabilities && { capabilities: config.capabilities }),
       },
       scope: params.scope,
@@ -1141,6 +1160,10 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
           ...(resourceId !== undefined && { resourceId }),
         }),
         allowed: params.allowedTools,
+      }),
+      ...this.toolSearchWithAutoTools({
+        ...(namespaceId !== undefined && { namespaceId }),
+        ...(resourceId !== undefined && { resourceId }),
       }),
       ...(params.onApprovalRequired && {
         onApprovalRequired: params.onApprovalRequired,

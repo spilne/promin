@@ -77,6 +77,40 @@ describe("LocalAgent — retriever bindings", () => {
     expect(calls[0]?.tools.sort()).toEqual(["search_docs", "search_knowledge_base"]);
   });
 
+  it("keeps the tools it attaches itself offered when tool search defers the rest", async () => {
+    const { runner } = makeRunner();
+    const { llm, calls } = recordingLLM([
+      { content: "ok", finishReason: "stop" },
+      { content: "ok", finishReason: "stop" },
+    ]);
+    const make = (name: string) =>
+      tool({ name, description: name, parameters: z.object({}), execute: async () => "ok" });
+    const agent = new LocalAgent({
+      agent: {
+        name: "support",
+        llm,
+        tools: { find_jobs: make("find_jobs"), list_trucks: make("list_trucks") },
+        toolSearch: { always: ["find_jobs"] },
+      },
+      runner,
+      memory: new InMemoryMemoryStore(),
+      namespaceId: "acme",
+      retrievers: { docs: returnsRetriever() },
+    });
+
+    await agent.invoke({ task: "hi" });
+    const thread = await agent.thread("t-1", { resourceId: "u-1" });
+    await thread.send({ task: "hi" });
+
+    for (const call of calls) {
+      // The author's unlisted tool is deferred; the agent's own are not.
+      expect(call.tools).toContain("find_jobs");
+      expect(call.tools).toContain("search_docs");
+      expect(call.tools).toContain("_search_tools");
+      expect(call.tools).not.toContain("list_trucks");
+    }
+  });
+
   it("keeps a host tool that shares the retriever tool's name", async () => {
     const { runner } = makeRunner();
     const { llm, calls } = recordingLLM([{ content: "ok", finishReason: "stop" }]);

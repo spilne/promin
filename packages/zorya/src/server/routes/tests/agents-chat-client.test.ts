@@ -343,7 +343,11 @@ describe("chat client — client context and tool search", () => {
 
     await client({ server, agentId: "ops" }).sendMessage({ threadId: "t-1", content: "hi" });
 
-    expect((calls[0]!.tools ?? []).map((t) => t.name)).toEqual(["find_jobs", "_search_tools"]);
+    // The recipe's unlisted tool is deferred; tools the agent attaches itself stay offered.
+    const offered = (calls[0]!.tools ?? []).map((t) => t.name);
+    expect(offered).toContain("find_jobs");
+    expect(offered).toContain("_search_tools");
+    expect(offered).not.toContain("list_trucks");
   });
 });
 

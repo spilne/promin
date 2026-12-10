@@ -263,6 +263,15 @@ export async function resolveLocalAgent(
   if (catalog.length > 0 && deps.skills && !(LOAD_SKILL_TOOL_NAME in tools)) {
     tools[LOAD_SKILL_TOOL_NAME] = createLoadSkillTool({ registry: deps.skills, catalog });
   }
+  // `loadSkill` is attached here, not picked by the recipe's author: with
+  // tool search on it stays offered, never behind a search.
+  const toolSearch =
+    backend.toolSearch && LOAD_SKILL_TOOL_NAME in tools
+      ? {
+          ...backend.toolSearch,
+          always: [...new Set([...backend.toolSearch.always, LOAD_SKILL_TOOL_NAME])],
+        }
+      : backend.toolSearch;
 
   // BYOK: deps.apiKey carries a pre-resolved credential — typically
   // sourced via `resolveCredentialRef()` (this module) before calling
@@ -292,7 +301,7 @@ export async function resolveLocalAgent(
       tools,
       systemPrompt,
       maxSteps: backend.maxStepsPerTurn,
-      ...(backend.toolSearch !== undefined && { toolSearch: backend.toolSearch }),
+      ...(toolSearch !== undefined && { toolSearch }),
       ...(backend.budget !== undefined && { budget: backend.budget }),
       // Names the model for pricing (`costs`) and LLM metrics.
       llmProvider: backend.model.provider,

@@ -398,7 +398,7 @@ const agent = agentAction({
 
 The engine adds one tool, `_search_tools`, whose description lists the deferred tools by name (up to about 4,000 characters of names). The model calls it with a few words or a tool name; the best matches (a word in the tool's name counts three times one in its `description` or `usage`) are loaded and offered from the next step until the turn ends. A deferred tool called before it is loaded does not run: the model gets an error result telling it to search first. `searchTools` is exported if you want to check how a query ranks your tools.
 
-A recipe sets the same thing as `backend.toolSearch`; anything not in `always`, MCP and auto-attached tools included, is deferred.
+A recipe sets the same thing as `backend.toolSearch`. The tools an agent attaches itself (memory, `findAgent` / `callAgent`, retriever search, `loadSkill`) are always offered; everything else not in `always`, MCP tools included, is deferred.
 
 Each step journals which tools were deferred and each search what it loaded, so a turn resumed after a crash or an approval offers the same tools. What a turn loaded is not carried into the thread's next turn. `_search_tools` calls show up as `tool.start` / `tool.end` events and tool spans like any other call, and do not count against `budget.maxToolCalls`.
 
@@ -434,7 +434,7 @@ const openJob = tool({
 
 The effects travel the same way as `affects` (`tool.end`, the `tool-result` event of `fullStream`, the Zorya SSE frame, the zorya-client chat event) and are not shown to the model.
 
-The engine keeps the view steady around writes. A tool that declares `clientEffects` (and no `affects`) is not run in a step that also calls a tool declaring `affects`, nor later in that turn: the model gets an error result telling it to say where to look instead, so the user is not taken away from a change they are looking at. It runs before a write, and in the next turn. A tool that declares both runs, and its effects are not sent. Whether the user asked for the move is not something the engine can check: say so in the tool's description.
+The engine keeps the view steady around writes. A tool that declares `clientEffects` (and no `affects`) is not run in a step that also calls a writing tool (one declaring `affects`, or needing approval), nor later in that turn: the model gets an error result telling it to say where to look instead, so the user is not taken away from a change they are looking at. It runs before a write, and in the next turn. A tool that declares both runs, and its effects are not sent. Whether the user asked for the move is not something the engine can check: say so in the tool's description.
 
 ### Revalidating a call
 
