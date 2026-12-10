@@ -13,7 +13,7 @@ import {
   createSandboxRunnerFetchHandler,
   type SandboxRequest,
 } from "../sandbox-runner.ts";
-import { InMemorySandboxCoordinator } from "../sandbox-coordinator.ts";
+import { InMemorySandboxCoordinator, type SandboxCoordinator } from "../sandbox-coordinator.ts";
 
 const digest = `registry.example/sandbox@sha256:${"a".repeat(64)}`;
 const request = (overrides?: Partial<SandboxRequest>): SandboxRequest => ({
@@ -381,5 +381,50 @@ describe("SandboxRunner", () => {
       }),
     );
     expect(allowed.status).toBe(200);
+  });
+
+  it("HTTP boundary maps admission conflicts without exposing coordinator failures", async () => {
+    const runtime = new FakeRuntime();
+    runtime.release = () => {};
+    const duplicateHandler = createSandboxRunnerFetchHandler({
+      runner: new SandboxRunner({ runtime }),
+      authenticate: () => true,
+    });
+    const send = (sessionId: string) =>
+      duplicateHandler(
+        new Request("https://runner/v1/sandboxes/run", {
+          method: "POST",
+          body: JSON.stringify(request({ sessionId })),
+        }),
+      );
+    expect((await send("duplicate-http")).status).toBe(200);
+    const duplicate = await send("duplicate-http");
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toEqual({ error: "sandbox_session_reused" });
+
+    const unavailable: SandboxCoordinator = {
+      reserve: async () => {
+        throw new Error("password authentication failed for db.internal");
+      },
+      settle: async () => false,
+    };
+    const unavailableRuntime = new FakeRuntime();
+    const unavailableHandler = createSandboxRunnerFetchHandler({
+      runner: new SandboxRunner({ runtime: unavailableRuntime, coordinator: unavailable }),
+      authenticate: () => true,
+      reportUnexpectedError: () => {},
+    });
+    const response = await unavailableHandler(
+      new Request("https://runner/v1/sandboxes/run", {
+        method: "POST",
+        body: JSON.stringify(request({ sessionId: "unavailable" })),
+      }),
+    );
+    expect(response.status).toBe(503);
+    const body = await response.text();
+    expect(body).toContain("sandbox_unavailable");
+    expect(body).not.toContain("password");
+    expect(body).not.toContain("db.internal");
+    expect(unavailableRuntime.calls).toBe(0);
   });
 });

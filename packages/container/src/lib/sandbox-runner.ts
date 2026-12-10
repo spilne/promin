@@ -100,7 +100,13 @@ export class SandboxRunner {
   }
 
   async run(request: SandboxRequest, signal?: AbortSignal): Promise<ContainerResult> {
-    this.validate(request);
+    try {
+      this.validate(request);
+    } catch (error) {
+      throw new SandboxValidationError(
+        error instanceof Error ? error.message : "Invalid sandbox request",
+      );
+    }
     const leaseToken = crypto.randomUUID();
     const reservation = await this.coordinator.reserve({
       namespace: request.namespace,
@@ -300,6 +306,13 @@ export class SandboxAdmissionError extends Error {
   }
 }
 
+export class SandboxValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SandboxValidationError";
+  }
+}
+
 function requireAcquired(reservation: SandboxReservation, namespace: string): void {
   switch (reservation.outcome) {
     case "acquired":
@@ -382,6 +395,7 @@ export function createSandboxRunnerFetchHandler(params: {
   runner: SandboxRunner;
   authenticate: (request: Request) => boolean | Promise<boolean>;
   maxBodyBytes?: number;
+  reportUnexpectedError?: (error: unknown, requestId: string) => void;
 }): (request: Request) => Promise<Response> {
   const maxBodyBytes = params.maxBodyBytes ?? 1_048_576;
   return async (request) => {
@@ -394,15 +408,46 @@ export function createSandboxRunnerFetchHandler(params: {
     if (declared > maxBodyBytes) return new Response("Request too large", { status: 413 });
     const bytes = await request.arrayBuffer();
     if (bytes.byteLength > maxBodyBytes) return new Response("Request too large", { status: 413 });
+    let payload: SandboxRequest;
     try {
-      const payload = JSON.parse(new TextDecoder().decode(bytes)) as SandboxRequest;
+      payload = JSON.parse(new TextDecoder().decode(bytes)) as SandboxRequest;
+    } catch {
+      return Response.json({ error: "invalid_sandbox_request" }, { status: 400 });
+    }
+    try {
       const result = await params.runner.run(payload, request.signal);
       return Response.json(result);
     } catch (error) {
-      return Response.json(
-        { error: error instanceof Error ? error.message : "Sandbox failed" },
-        { status: 400 },
-      );
+      if (error instanceof SandboxValidationError) {
+        return Response.json(
+          { error: "invalid_sandbox_request", message: error.message },
+          { status: 400 },
+        );
+      }
+      if (error instanceof SandboxAdmissionError) {
+        const mapped = admissionResponse(error.code);
+        return Response.json({ error: mapped.error }, { status: mapped.status });
+      }
+      const requestId = crypto.randomUUID();
+      (params.reportUnexpectedError ?? defaultUnexpectedErrorReporter)(error, requestId);
+      return Response.json({ error: "sandbox_unavailable", requestId }, { status: 503 });
     }
   };
+}
+
+function defaultUnexpectedErrorReporter(error: unknown, requestId: string): void {
+  console.error(`[sandbox-runner] request failed requestId=${requestId}`, error);
+}
+
+function admissionResponse(code: SandboxAdmissionCode): { error: string; status: number } {
+  switch (code) {
+    case "duplicate":
+      return { error: "sandbox_session_reused", status: 409 };
+    case "mismatch":
+      return { error: "sandbox_session_mismatch", status: 409 };
+    case "quota":
+      return { error: "sandbox_quota_exceeded", status: 429 };
+    case "ledger_full":
+      return { error: "sandbox_unavailable", status: 503 };
+  }
 }

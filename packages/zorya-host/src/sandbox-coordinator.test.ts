@@ -110,5 +110,38 @@ postgresDescribe(
         }),
       ).toBe(false);
     });
+
+    it("prunes dormant replay rows and safely races admission for an empty namespace", async () => {
+      const coordinator = new PostgresSandboxCoordinator({ db: pg.db });
+      expect(await coordinator.reserve(reserve({ namespace: "dormant" }))).toEqual({
+        outcome: "acquired",
+      });
+      await pg.db.execute(sql`UPDATE zorya_sandbox_session
+        SET active_until = clock_timestamp() - interval '1 second',
+            replay_until = clock_timestamp() - interval '1 second'
+        WHERE namespace = 'dormant'`);
+      await pg.db.execute(
+        sql`INSERT INTO zorya_sandbox_namespace (namespace) VALUES ('cleanup-race')`,
+      );
+
+      const [pruned, admitted] = await Promise.all([
+        coordinator.prune(),
+        coordinator.reserve(reserve({ namespace: "cleanup-race", leaseToken: "race-lease" })),
+      ]);
+      expect(pruned.sessions).toBeGreaterThanOrEqual(1);
+      expect(admitted).toEqual({ outcome: "acquired" });
+      const dormantSessions = (await pg.db.execute(
+        sql`SELECT count(*)::integer AS count FROM zorya_sandbox_session WHERE namespace = 'dormant'`,
+      )) as unknown as Array<{ count: number }>;
+      const dormantNamespaces = (await pg.db.execute(
+        sql`SELECT count(*)::integer AS count FROM zorya_sandbox_namespace WHERE namespace = 'dormant'`,
+      )) as unknown as Array<{ count: number }>;
+      const liveSessions = (await pg.db.execute(
+        sql`SELECT count(*)::integer AS count FROM zorya_sandbox_session WHERE namespace = 'cleanup-race'`,
+      )) as unknown as Array<{ count: number }>;
+      expect(dormantSessions[0]?.count).toBe(0);
+      expect(dormantNamespaces[0]?.count).toBe(0);
+      expect(liveSessions[0]?.count).toBe(1);
+    });
   },
 );

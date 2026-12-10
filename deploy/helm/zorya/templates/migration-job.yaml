@@ -31,14 +31,10 @@ spec:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           env:
             - name: DATABASE_URL
-              {{- if .Values.secrets.existingSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret }}
+                  name: {{ include "zorya.secretName" . }}
                   key: DATABASE_URL
-              {{- else }}
-              value: {{ required "secrets.databaseUrl is required for migrations" .Values.secrets.databaseUrl | quote }}
-              {{- end }}
             - name: ZORYA_ENABLE_PGVECTOR
               value: {{ .Values.config.enablePgvector | quote }}
             - name: ZORYA_RATE_LIMIT_PER_MINUTE

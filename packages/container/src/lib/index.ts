@@ -16,6 +16,8 @@ export {
 } from "./k8s-runtime.ts";
 export {
   SandboxRunner,
+  SandboxAdmissionError,
+  SandboxValidationError,
   createSandboxRunnerFetchHandler,
   type SandboxRunnerConfig,
   type SandboxRequest,

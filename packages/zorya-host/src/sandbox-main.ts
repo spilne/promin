@@ -25,6 +25,13 @@ const client = postgres(databaseUrl, {
 const db = drizzle(client) as unknown as DrizzleDb;
 const coordinator = new PostgresSandboxCoordinator({ db });
 await coordinator.ensureSchema();
+await coordinator.prune();
+const cleanupTimer = setInterval(() => {
+  void coordinator.prune().catch((error) => {
+    console.error(JSON.stringify({ component: "sandbox-runner", event: "cleanup-failed", error }));
+  });
+}, 60 * 60_000);
+cleanupTimer.unref();
 const runtime = new K8sRuntime({
   inCluster: true,
   namespace: process.env.SANDBOX_NAMESPACE ?? "promin-sandboxes",

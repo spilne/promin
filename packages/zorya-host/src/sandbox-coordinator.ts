@@ -64,13 +64,8 @@ export class PostgresSandboxCoordinator implements SandboxCoordinator {
         tx,
         sql`INSERT INTO zorya_sandbox_namespace (namespace)
             VALUES (${params.namespace})
-            ON CONFLICT (namespace) DO NOTHING`,
-      );
-      await execRaw(
-        tx,
-        sql`SELECT namespace FROM zorya_sandbox_namespace
-            WHERE namespace = ${params.namespace}
-            FOR UPDATE`,
+            ON CONFLICT (namespace) DO UPDATE
+            SET namespace = EXCLUDED.namespace`,
       );
       await execRaw(
         tx,
@@ -139,6 +134,41 @@ export class PostgresSandboxCoordinator implements SandboxCoordinator {
           RETURNING session_id`,
     );
     return rows.length === 1;
+  }
+
+  /** Remove replay rows for dormant namespaces without blocking live admissions. */
+  async prune(): Promise<{ sessions: number; namespaces: number }> {
+    return this.config.db.transaction(async (rawTx) => {
+      const tx = rawTx as unknown as DrizzleDb;
+      await execRaw(
+        tx,
+        sql`UPDATE zorya_sandbox_session
+            SET state = 'terminal', lease_token = NULL, updated_at = clock_timestamp()
+            WHERE state = 'active' AND active_until <= clock_timestamp()`,
+      );
+      const sessions = await execRaw(
+        tx,
+        sql`DELETE FROM zorya_sandbox_session
+            WHERE state = 'terminal' AND replay_until <= clock_timestamp()
+            RETURNING namespace`,
+      );
+      const namespaces = await execRaw(
+        tx,
+        sql`WITH empty_namespace AS (
+              SELECT n.namespace
+              FROM zorya_sandbox_namespace AS n
+              WHERE NOT EXISTS (
+                SELECT 1 FROM zorya_sandbox_session AS s WHERE s.namespace = n.namespace
+              )
+              FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM zorya_sandbox_namespace AS n
+            USING empty_namespace AS e
+            WHERE n.namespace = e.namespace
+            RETURNING n.namespace`,
+      );
+      return { sessions: sessions.length, namespaces: namespaces.length };
+    });
   }
 }
 

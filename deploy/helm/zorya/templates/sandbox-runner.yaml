@@ -97,14 +97,10 @@ spec:
             - { name: SANDBOX_MAX_CONCURRENT_PER_NAMESPACE, value: {{ .Values.sandboxRunner.maxConcurrentPerNamespace | quote }} }
             - { name: SANDBOX_MAX_TTL_MS, value: {{ .Values.sandboxRunner.maxTtlMs | quote }} }
             - name: DATABASE_URL
-              {{- if .Values.secrets.existingSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.existingSecret }}
+                  name: {{ include "zorya.secretName" . }}
                   key: DATABASE_URL
-              {{- else }}
-              value: {{ required "secrets.databaseUrl is required for the sandbox runner" .Values.secrets.databaseUrl | quote }}
-              {{- end }}
             - name: SANDBOX_RUNNER_SHARED_KEY
               valueFrom:
                 secretKeyRef: { name: {{ include "zorya.secretName" . }}, key: SANDBOX_RUNNER_SHARED_KEY }
