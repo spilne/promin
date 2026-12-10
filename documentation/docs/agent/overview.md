@@ -22,6 +22,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
   - [Budgets](#budgets)
 - [Tools](#tools)
   - [tool()](#tool)
+  - [Output schema and conflicts](#output-schema-and-conflicts)
   - [Many tools: tool search](#many-tools-tool-search)
   - [Telling the UI what changed](#telling-the-ui-what-changed)
   - [Revalidating a call](#revalidating-a-call)
@@ -353,6 +354,33 @@ const calculator = tool({
 `execute(input, ctx)` gets `ctx.toolCallId`, `ctx.signal` and `ctx.timeoutMs` from the engine (see [Engine contract](#engine-contract)). Mark a tool `idempotent: true` when running it twice for the same `toolCallId` is safe, and give it a `timeoutMs` to bound one call.
 
 Elevated tools (`createElevatedTool`) must `await ctx.audit({ action, target })` before acting: it writes an `intent` record to the `ToolAuditLogger` at once, and the factory writes a `completed` / `failed` record when the body settles.
+
+### Output schema and conflicts
+
+`outputSchema` states what `execute` returns. The output is parsed with it and the model reads the parsed value, so a plain `z.object` also drops fields the model has no use for:
+
+```ts
+const getJob = tool({
+  name: "get_job",
+  description: "Read one job.",
+  parameters: z.object({ id: z.string() }),
+  outputSchema: z.object({ ref: z.string(), status: z.string(), owner: z.string().nullable() }),
+  execute: async ({ id }) => jobs.get(id), // the full row; the model sees three fields
+});
+```
+
+Output that fails the schema comes back as an error result saying the tool ran, since its effects may have happened.
+
+When a write finds its target in a different state than the call assumed, throw `ToolConflictError` from `execute`:
+
+```ts
+throw new ToolConflictError({
+  message: `job ${id} was changed by someone else`,
+  current: { status: job.status, version: job.version },
+});
+```
+
+The model gets one uniform result (`Conflict: … The change was not applied.` followed by the current state), and the result message carries `metadata.conflict: true`. [`revalidate`](#revalidating-a-call) catches a stale call before it runs; this is for the conflict only the write itself can detect.
 
 ### Many tools: tool search
 

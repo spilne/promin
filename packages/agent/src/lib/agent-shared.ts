@@ -1,4 +1,5 @@
 import { SystemWallClock, type WallClock } from "@promin/workflow";
+import { ToolConflictError } from "./tool.ts";
 import type { AgentTool, ToolExecuteContext, ToolScope } from "./tool.ts";
 import type { ToolAuditLogger } from "./tool-audit/types.ts";
 import type { TurnFence } from "./lease/agent-turn-gate.ts";
@@ -245,7 +246,18 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
     const running = Promise.resolve().then(() => tool.execute(parsed as any, ctx));
     // The tool may outlive a timeout / cancel; its late rejection is moot.
     running.catch(() => {});
-    const output = await Promise.race([running, aborted]);
+    const raw = await Promise.race([running, aborted]);
+    const checked = tool.outputSchema ? tool.outputSchema.safeParse(raw) : undefined;
+    if (checked && !checked.success) {
+      // The tool ran: say so, and still report what it declares as changed.
+      const changed = affectsOf({ tool, input: parsed, output: raw });
+      if (changed.length > 0) options.onAffects?.(changed);
+      return errorResult(
+        `The tool ran, but its output did not match its schema: ${formatToolError(checked.error)}\n` +
+          "Its effects may have happened. Check the current state before calling it again.",
+      );
+    }
+    const output = checked ? checked.data : raw;
     options.onResult?.(call, output);
     const affects = affectsOf({ tool, input: parsed, output });
     if (affects.length > 0) options.onAffects?.(affects);
@@ -264,6 +276,17 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
   } catch (err) {
     if (timedOut) return errorResult(`Tool timed out after ${timeoutMs}ms.`);
     if (controller.signal.aborted) return errorResult(TOOL_CANCELLED_MESSAGE);
+    if (err instanceof ToolConflictError) {
+      const current =
+        err.current === undefined
+          ? "Read the current state again before proposing it again."
+          : `Current state: ${truncateToolContent(JSON.stringify(err.current))}\n` +
+            "Use the current state to decide what to do next.";
+      return {
+        ...errorResult(`Conflict: ${err.message}. The change was not applied.\n${current}`),
+        metadata: { conflict: true },
+      };
+    }
     return errorResult(`Tool execution failed: ${formatToolError(err)}`);
   } finally {
     timer?.clear();

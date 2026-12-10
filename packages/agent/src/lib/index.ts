@@ -828,7 +828,13 @@ export {
   type HandleMcpEndpointRequestParams,
 } from "./mcp-endpoint/mcp-endpoint-handler.ts";
 
-export { tool, createScopedTool, createElevatedTool, filterToolsByCapability } from "./tool.ts";
+export {
+  tool,
+  createScopedTool,
+  createElevatedTool,
+  filterToolsByCapability,
+  ToolConflictError,
+} from "./tool.ts";
 export { agentToolJsonSchema, normalizeToolJsonSchema } from "./tool-json-schema.ts";
 export type {
   AgentTool,

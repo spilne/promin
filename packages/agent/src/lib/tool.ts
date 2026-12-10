@@ -114,6 +114,24 @@ export interface ToolExecuteContext {
 }
 
 /**
+ * Thrown by a tool's `execute` when the change could not be applied
+ * because what it targets is not in the state the call assumed (a version
+ * moved, a status changed, someone else got there first). The engine turns
+ * it into one uniform error result that carries `current`, so the model
+ * can decide what to do from the state as it is now.
+ */
+export class ToolConflictError extends Error {
+  /** The target's state now, as the model should see it (JSON-serializable). */
+  readonly current?: unknown;
+
+  constructor(params: { message: string; current?: unknown }) {
+    super(params.message);
+    this.name = "ToolConflictError";
+    if (params.current !== undefined) this.current = params.current;
+  }
+}
+
+/**
  * Verdict of `AgentTool.revalidate`: run the call, or don't because what
  * it targets changed since the call was proposed. `reason` is shown to
  * the model, so say what the current state is.
@@ -146,6 +164,13 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    * progress writer; a tool that needs none of it takes only `input`.
    */
   execute: (input: TInput, ctx?: ToolExecuteContext) => Promise<TOutput>;
+  /**
+   * Shape of what `execute` returns. The output is parsed with it and the
+   * model reads the parsed value, so a plain `z.object` also drops fields
+   * the model has no use for. Output that fails it comes back as an error
+   * result saying the tool ran (its effects may have happened).
+   */
+  outputSchema?: z.ZodType<TOutput>;
   requireApproval?: boolean;
   /**
    * Checked right before `execute`, after any approval: is the call still
