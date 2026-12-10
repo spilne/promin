@@ -302,6 +302,11 @@ describe("pool lifecycle", () => {
     return {
       closed: false,
       listTools: async () => [],
+      listResources: async () => [],
+      listResourceTemplates: async () => [],
+      readResource: async () => [],
+      listPrompts: async () => [],
+      getPrompt: async () => ({ messages: [] }),
       callTool: async () => textResult(label),
       close: async () => {
         log.push(`closed ${label}`);
@@ -468,6 +473,11 @@ describe("credential scopes", () => {
             return closed;
           },
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => textResult(String(credential)),
           close: async () => {
             if (!closed) log.push(`close ${credential}`);
@@ -514,6 +524,11 @@ describe("credential scopes", () => {
             return closed;
           },
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => textResult(`${id}:${credential}`),
           close: async () => {
             if (!closed) log.push(`close ${id}:${credential}`);
@@ -572,6 +587,11 @@ describe("credential scopes", () => {
             return closed;
           },
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => {
             await Promise.resolve();
             return textResult("ok");

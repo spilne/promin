@@ -620,6 +620,20 @@ const mcpTools = await loadMcpToolsFromRecipe({ recipe, servers, pool, secrets, 
 const agent = await resolveLocalAgent(recipe, { ...deps, mcpTools });
 ```
 
+The same scoped handle exposes the rest of the MCP client surface:
+
+```ts
+const handle = pool.server({ server: servers[0]!, namespaceId: "acme", resourceId: "u-1" });
+const resources = await handle.listResources();
+const templates = await handle.listResourceTemplates();
+const contents = await handle.readResource({ uri: resources[0]!.uri });
+const prompts = await handle.listPrompts();
+const rendered = await handle.getPrompt({
+  name: prompts[0]!.name,
+  arguments: { topic: "durability" },
+});
+```
+
 - **Names**: `<server>__<tool>`, valid for every provider
   (`^[a-zA-Z0-9_-]{1,64}---
 title: Agent API
@@ -670,6 +684,11 @@ description: Durable turns, tools, memory, retrieval, approvals and delegation.
   `createOutboundFetch`: public addresses only, pinned DNS, no redirects,
   responses capped at `maxResponseBytes` (8 MB), unless the operator sets
   `allowPrivateNetwork` on that server or passes an `outboundPolicy`.
+- **OAuth**: an allowlisted HTTP server can name an `oauthProviderRef`.
+  `McpClientPool({ resolveOAuthProvider })` resolves its SDK-compatible OAuth
+  provider for the complete namespace/resource scope before connecting. Bearer
+  `credentialRef` and OAuth are mutually exclusive; recipes cannot select a
+  provider or receive its tokens.
 - **Recipe endpoints**: `{ name, transport: "http", url, tools? }` entries are
   refused unless the host passes `recipeHttpServers: true`; they always
   require approval, expose at most 32 tools and never get a credential (a

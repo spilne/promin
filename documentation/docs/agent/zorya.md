@@ -1047,6 +1047,8 @@ const mcp = new ZoryaMcpServers({
   servers: parseMcpServersConfig(JSON.parse(await Bun.file("mcp-servers.json").text())),
   recipeHttpServers: false, // default; true lets recipes name public http endpoints
   secrets, // allowlisted servers' credentialRefs resolve here, per tenant
+  resolveOAuthProvider: async ({ providerRef, namespaceId, resourceId }) =>
+    oauthProviders.forScope({ providerRef, namespaceId, resourceId }),
 });
 const agents = new ZoryaAgents({
   registry,
@@ -1079,6 +1081,15 @@ pinned DNS, capped responses). Clients are pooled per server config, tenant
 namespace and credential, replaced when they die, and closed on `stop()`.
 `loadTools` refuses a call without a scope and gives up after `loadTimeoutMs`
 (default 30 s).
+
+Allowlisted HTTP entries may use `oauthProviderRef` instead of
+`credentialRef`. The host's `resolveOAuthProvider` callback returns an MCP SDK
+OAuth provider for the complete caller scope, keeping tokens isolated between
+namespaces and resources. `await mcp.serverHandle({ server, scope })` returns
+the allowlisted, credential-resolved handle for non-tool use. It supports
+`listResources`, `listResourceTemplates`, `readResource`, `listPrompts`, and
+`getPrompt`; all use the same scoped connection, deadline, concurrency limit,
+and outbound policy as tool calls.
 
 `GET /api/agents/_catalog/tools` lists the allowlisted servers' tools (source,
 MCP tool name, transport, approval, idempotency) and reports servers it could

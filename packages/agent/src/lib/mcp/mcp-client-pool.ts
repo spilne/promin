@@ -27,6 +27,13 @@ import {
   DEFAULT_MCP_TIMEOUT_MS,
   type McpCallOptions,
   type McpClient,
+  type McpOAuthProvider,
+  type McpOAuthProviderFactory,
+  type McpPromptDefinition,
+  type McpPromptResult,
+  type McpResourceContent,
+  type McpResourceDefinition,
+  type McpResourceTemplateDefinition,
   type McpServerConfig,
   type McpToolDefinition,
   type McpToolResult,
@@ -36,6 +43,7 @@ import {
 export type McpConnect = (params: {
   readonly server: McpServerConfig;
   readonly credential?: string;
+  readonly authProvider?: McpOAuthProvider;
 }) => Promise<McpClient>;
 
 export interface McpClientPoolConfig {
@@ -57,6 +65,8 @@ export interface McpClientPoolConfig {
   readonly clock?: WallClock;
   /** Replace how clients are opened. Tests connect in-memory servers here. */
   readonly connect?: McpConnect;
+  /** Resolve an OAuth session for a server's complete caller scope. */
+  readonly resolveOAuthProvider?: McpOAuthProviderFactory;
 }
 
 /** The pool's view of one server for one caller scope and credential. */
@@ -65,6 +75,18 @@ export interface McpServerHandle {
   /** Pool key: hash of server config, caller scope and credential. */
   readonly key: string;
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]>;
+  listResources(options?: McpCallOptions): Promise<McpResourceDefinition[]>;
+  listResourceTemplates(options?: McpCallOptions): Promise<McpResourceTemplateDefinition[]>;
+  readResource(params: {
+    readonly uri: string;
+    readonly options?: McpCallOptions;
+  }): Promise<McpResourceContent[]>;
+  listPrompts(options?: McpCallOptions): Promise<McpPromptDefinition[]>;
+  getPrompt(params: {
+    readonly name: string;
+    readonly arguments?: Readonly<Record<string, string>>;
+    readonly options?: McpCallOptions;
+  }): Promise<McpPromptResult>;
   callTool(params: {
     readonly name: string;
     readonly arguments: Readonly<Record<string, unknown>>;
@@ -100,6 +122,9 @@ interface PoolEntry {
   readonly group: string;
   readonly server: McpServerConfig;
   readonly credential: string | undefined;
+  readonly namespaceId: string | undefined;
+  readonly resourceId: string | undefined;
+  readonly credentialScope: string | undefined;
   readonly validators: McpInputValidators;
   current: McpClient | undefined;
   connecting: Promise<McpClient> | undefined;
@@ -115,12 +140,14 @@ export class McpClientPool {
   private readonly groups = new Map<string, string>();
   private readonly connect: McpConnect;
   private readonly maxClients: number;
+  private readonly resolveOAuthProvider: McpOAuthProviderFactory | undefined;
   private closed = false;
 
   constructor(config: McpClientPoolConfig = {}) {
     const policy = config.outboundPolicy;
     const log = config.onServerLog ?? ((line: string) => console.warn(line));
     this.maxClients = config.maxClients ?? DEFAULT_MAX_CLIENTS;
+    this.resolveOAuthProvider = config.resolveOAuthProvider;
     this.connect =
       config.connect ??
       ((params) =>
@@ -128,6 +155,7 @@ export class McpClientPool {
           transport: createMcpTransport({
             server: params.server,
             ...(params.credential !== undefined && { credential: params.credential }),
+            ...(params.authProvider !== undefined && { authProvider: params.authProvider }),
             ...(policy !== undefined && { policy }),
             ...(config.maxResponseBytes !== undefined && {
               maxResponseBytes: config.maxResponseBytes,
@@ -174,6 +202,9 @@ export class McpClientPool {
         key,
         group,
         server: params.server,
+        ...(params.namespaceId !== undefined && { namespaceId: params.namespaceId }),
+        ...(params.resourceId !== undefined && { resourceId: params.resourceId }),
+        ...(params.credentialScope !== undefined && { credentialScope: params.credentialScope }),
         ...(params.credential !== undefined && { credential: params.credential }),
       });
     const first = entryFor();
@@ -183,6 +214,32 @@ export class McpClientPool {
       validators: first.validators,
       listTools: async (options) =>
         this.run({ entry: entryFor(), signal: options?.signal, op: (c) => c.listTools(options) }),
+      listResources: async (options) =>
+        this.run({
+          entry: entryFor(),
+          signal: options?.signal,
+          op: (c) => c.listResources(options),
+        }),
+      listResourceTemplates: async (options) =>
+        this.run({
+          entry: entryFor(),
+          signal: options?.signal,
+          op: (c) => c.listResourceTemplates(options),
+        }),
+      readResource: async (read) =>
+        this.run({
+          entry: entryFor(),
+          signal: read.options?.signal,
+          op: (c) => c.readResource(read),
+        }),
+      listPrompts: async (options) =>
+        this.run({ entry: entryFor(), signal: options?.signal, op: (c) => c.listPrompts(options) }),
+      getPrompt: async (prompt) =>
+        this.run({
+          entry: entryFor(),
+          signal: prompt.options?.signal,
+          op: (c) => c.getPrompt(prompt),
+        }),
       callTool: async (call) =>
         this.run({ entry: entryFor(), signal: call.options?.signal, op: (c) => c.callTool(call) }),
     };
@@ -208,6 +265,9 @@ export class McpClientPool {
     readonly group: string;
     readonly server: McpServerConfig;
     readonly credential?: string;
+    readonly namespaceId?: string;
+    readonly resourceId?: string;
+    readonly credentialScope?: string;
   }): PoolEntry {
     if (this.closed) throw new McpPoolClosedError();
     const current = this.groups.get(params.group);
@@ -222,6 +282,9 @@ export class McpClientPool {
         group: params.group,
         server: params.server,
         credential: params.credential,
+        namespaceId: params.namespaceId,
+        resourceId: params.resourceId,
+        credentialScope: params.credentialScope,
         validators: new McpInputValidators(),
         current: undefined,
         connecting: undefined,
@@ -292,27 +355,54 @@ export class McpClientPool {
       entry.current = undefined;
     }
     if (entry.current) return Promise.resolve(entry.current);
-    entry.connecting ??= this.connect({
-      server: entry.server,
-      ...(entry.credential !== undefined && { credential: entry.credential }),
-    }).then(
-      (client) => {
-        entry.connecting = undefined;
-        if (this.closed || entry.retired) {
-          // Closed or replaced while connecting: serve this call, keep nothing.
-          queueMicrotask(() => {
-            if (entry.active === 0) void client.close();
-          });
-        }
-        entry.current = client;
-        return client;
-      },
-      (err: unknown) => {
-        entry.connecting = undefined;
-        throw err;
-      },
-    );
+    entry.connecting ??= this.connectParams(entry)
+      .then((params) => this.connect(params))
+      .then(
+        (client) => {
+          entry.connecting = undefined;
+          if (this.closed || entry.retired) {
+            // Closed or replaced while connecting: serve this call, keep nothing.
+            queueMicrotask(() => {
+              if (entry.active === 0) void client.close();
+            });
+          }
+          entry.current = client;
+          return client;
+        },
+        (err: unknown) => {
+          entry.connecting = undefined;
+          throw err;
+        },
+      );
     return entry.connecting;
+  }
+
+  private async connectParams(entry: PoolEntry): Promise<Parameters<McpConnect>[0]> {
+    const server = entry.server;
+    if (server.transport !== "http" || server.oauthProviderRef === undefined) {
+      return {
+        server,
+        ...(entry.credential !== undefined && { credential: entry.credential }),
+      };
+    }
+    if (entry.credential !== undefined) {
+      throw new Error(
+        `MCP server '${server.name}' cannot use both bearer and OAuth authentication.`,
+      );
+    }
+    if (this.resolveOAuthProvider === undefined) {
+      throw new Error(
+        `MCP server '${server.name}' requires OAuth provider '${server.oauthProviderRef}', but no resolver is configured.`,
+      );
+    }
+    const authProvider = await this.resolveOAuthProvider({
+      providerRef: server.oauthProviderRef,
+      server,
+      ...(entry.namespaceId !== undefined && { namespaceId: entry.namespaceId }),
+      ...(entry.resourceId !== undefined && { resourceId: entry.resourceId }),
+      ...(entry.credentialScope !== undefined && { credentialScope: entry.credentialScope }),
+    });
+    return { server, authProvider };
   }
 }
 

@@ -20,9 +20,12 @@ import {
   McpClientPool,
   MCP_RECIPE_SERVER_NAME,
   mcpRecipeProblems,
+  resolveMcpCredential,
   type AgentBackend,
   type AgentTool,
   type McpCallerScope,
+  type McpOAuthProviderFactory,
+  type McpServerHandle,
   type McpServerConfig,
   type OutboundPolicy,
   type RegisteredAgent,
@@ -65,6 +68,8 @@ export interface ZoryaMcpServersConfig {
   clock?: WallClock;
   /** Replace the client pool (tests connect in-memory servers). */
   pool?: McpClientPool;
+  /** Resolve host-defined OAuth sessions; called separately for every caller scope. */
+  resolveOAuthProvider?: McpOAuthProviderFactory;
 }
 
 /**
@@ -123,6 +128,9 @@ export class ZoryaMcpServers {
         ...(config.outboundPolicy !== undefined && { outboundPolicy: config.outboundPolicy }),
         ...(config.maxClients !== undefined && { maxClients: config.maxClients }),
         ...(config.clock !== undefined && { clock: config.clock }),
+        ...(config.resolveOAuthProvider !== undefined && {
+          resolveOAuthProvider: config.resolveOAuthProvider,
+        }),
         onServerLog: (line) => this.log(line),
       });
   }
@@ -171,6 +179,38 @@ export class ZoryaMcpServers {
           scope,
           signal,
         }),
+    });
+  }
+
+  /**
+   * Open one allowlisted server for resource, prompt or direct tool access.
+   * Credentials and OAuth sessions resolve at the complete caller scope, just
+   * as they do for recipe-attached tools.
+   */
+  async serverHandle(params: {
+    readonly server: string;
+    readonly scope: McpCallerScope | undefined;
+  }): Promise<McpServerHandle> {
+    if (params.scope === undefined) {
+      throw new Error(`MCP server '${params.server}' access needs the caller's scope.`);
+    }
+    const server = this.servers.find((candidate) => candidate.name === params.server);
+    if (server === undefined) {
+      throw new Error(`MCP server '${params.server}' is not allowlisted.`);
+    }
+    const resolved = await resolveMcpCredential({
+      server,
+      ...(this.secrets !== undefined && { secrets: this.secrets }),
+      scope: params.scope,
+    });
+    return this.pool.server({
+      server,
+      ...(params.scope.namespaceId !== undefined && { namespaceId: params.scope.namespaceId }),
+      ...(params.scope.resourceId !== undefined && { resourceId: params.scope.resourceId }),
+      ...(resolved !== undefined && {
+        credential: resolved.value,
+        credentialScope: resolved.scope,
+      }),
     });
   }
 

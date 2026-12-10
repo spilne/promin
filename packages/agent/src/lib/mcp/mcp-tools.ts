@@ -246,7 +246,9 @@ function stringifyResult(result: McpToolResult): string {
         parts.push(
           block.resource.text !== undefined
             ? `[resource ${block.resource.uri}]\n${block.resource.text}`
-            : `[resource ${block.resource.uri}]`,
+            : block.resource.blob !== undefined
+              ? `[resource ${block.resource.uri}: ${block.resource.blob.length} bytes base64]`
+              : `[resource ${block.resource.uri}]`,
         );
         break;
     }

@@ -5,7 +5,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
-import { McpClientPool, type McpClient, type RegisteredAgent } from "@promin/agent";
+import {
+  InMemorySecretsStorage,
+  McpClientPool,
+  SecretScope,
+  type McpClient,
+  type RegisteredAgent,
+} from "@promin/agent";
 import { FakeWallClock } from "@promin/workflow";
 import { parseMcpServersConfig } from "../mcp-servers-config.ts";
 import { ZoryaMcpServers } from "../zorya-mcp-servers.ts";
@@ -53,6 +59,30 @@ describe("parseMcpServersConfig", () => {
 });
 
 describe("ZoryaMcpServers", () => {
+  it("accepts an OAuth provider reference but not OAuth and bearer together", () => {
+    expect(
+      parseMcpServersConfig([
+        {
+          name: "docs",
+          transport: "http",
+          url: "https://mcp.example.test",
+          oauthProviderRef: "workforce",
+        },
+      ])[0],
+    ).toMatchObject({ oauthProviderRef: "workforce" });
+    expect(() =>
+      parseMcpServersConfig([
+        {
+          name: "docs",
+          transport: "http",
+          url: "https://mcp.example.test",
+          credentialRef: "TOKEN",
+          oauthProviderRef: "workforce",
+        },
+      ]),
+    ).toThrow(/cannot both be set/);
+  });
+
   it("refuses duplicate or unsafe server names", () => {
     expect(
       () =>
@@ -73,6 +103,11 @@ describe("ZoryaMcpServers", () => {
     const client: McpClient = {
       closed: false,
       listTools: async () => [],
+      listResources: async () => [],
+      listResourceTemplates: async () => [],
+      readResource: async () => [],
+      listPrompts: async () => [],
+      getPrompt: async () => ({ messages: [] }),
       callTool: async () => ({ content: [] }),
       close: async () => {
         closed += 1;
@@ -109,6 +144,67 @@ describe("ZoryaMcpServers", () => {
     expect(mcp.describe().recipeHttpServers).toBe(false);
   });
 
+  it("opens resource and prompt access through an allowlisted, scoped handle", async () => {
+    const secrets = new InMemorySecretsStorage();
+    await secrets.set({
+      scope: SecretScope.resource("acme", "alice"),
+      key: "DOCS_TOKEN",
+      value: "alice-token",
+    });
+    const credentials: Array<string | undefined> = [];
+    const pool = new McpClientPool({
+      connect: async ({ credential }) => {
+        credentials.push(credential);
+        return {
+          closed: false,
+          listTools: async () => [],
+          listResources: async () => [{ uri: "docs://one", name: "one" }],
+          listResourceTemplates: async () => [],
+          readResource: async ({ uri }) => [{ uri, text: "hello" }],
+          listPrompts: async () => [{ name: "review" }],
+          getPrompt: async () => ({ messages: [] }),
+          callTool: async () => ({ content: [] }),
+          close: async () => {},
+        };
+      },
+    });
+    const mcp = new ZoryaMcpServers({
+      servers: [
+        {
+          name: "docs",
+          transport: "http",
+          url: "https://mcp.example.test",
+          credentialRef: "DOCS_TOKEN",
+        },
+      ],
+      secrets,
+      pool,
+    });
+    const handle = await mcp.serverHandle({
+      server: "docs",
+      scope: { namespaceId: "acme", resourceId: "alice" },
+    });
+    expect(await handle.listResources()).toEqual([{ uri: "docs://one", name: "one" }]);
+    expect(await handle.readResource({ uri: "docs://one" })).toEqual([
+      { uri: "docs://one", text: "hello" },
+    ]);
+    expect(credentials).toEqual(["alice-token"]);
+    await mcp.stop();
+  });
+
+  it("refuses unknown servers and scope-less handles", async () => {
+    const mcp = new ZoryaMcpServers({
+      servers: [{ name: "docs", transport: "http", url: "https://mcp.example.test" }],
+    });
+    await expect(
+      mcp.serverHandle({ server: "missing", scope: { namespaceId: "acme" } }),
+    ).rejects.toThrow(/not allowlisted/);
+    await expect(mcp.serverHandle({ server: "docs", scope: undefined })).rejects.toThrow(
+      /needs the caller's scope/,
+    );
+    await mcp.stop();
+  });
+
   const recipe: RegisteredAgent = {
     id: "triage",
     version: "v1",
@@ -133,6 +229,11 @@ describe("ZoryaMcpServers", () => {
         return {
           closed: false,
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => ({ content: [] }),
           close: async () => {},
         };
