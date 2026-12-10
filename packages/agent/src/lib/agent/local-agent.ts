@@ -130,6 +130,7 @@ import {
 } from "./auto-consolidation.ts";
 import { withAutoTools, type AutoToolScope } from "./auto-tools.ts";
 import { frameTask } from "./frame-task.ts";
+import { buildClientContext, type ClientContextConfig } from "./client-context.ts";
 import {
   buildRetrieverContext,
   type AgentRetrievers,
@@ -398,6 +399,11 @@ export interface LocalAgentConfig<TOutput = any> {
    * tool already on the agent.
    */
   readonly retrievers?: AgentRetrievers;
+  /**
+   * Turns a turn's `input.clientContext` (what the caller's UI shows) into
+   * reference data for the model. See `ClientContextConfig`.
+   */
+  readonly clientContext?: ClientContextConfig;
   /**
    * Recipe id surfaced as `ctx.scope.agentId` to scope-aware tools
    * (the durable scheduler stamps this in schedule metadata so
@@ -688,6 +694,9 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       ...(this.config.retrievers !== undefined && {
         retrievers: this.config.retrievers,
       }),
+      ...(this.config.clientContext !== undefined && {
+        clientContext: this.config.clientContext,
+      }),
       ...(this.config.budgets !== undefined && {
         budgets: this.config.budgets,
       }),
@@ -904,6 +913,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         }),
         ...(config.ownerId !== undefined && { ownerId: config.ownerId }),
         ...(config.retrievers && { retrievers: config.retrievers }),
+        ...(config.clientContext && { clientContext: config.clientContext }),
         ...(config.capabilities && { capabilities: config.capabilities }),
       },
       scope: params.scope,
@@ -1175,8 +1185,15 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       ...(securityContext !== undefined && { securityContext }),
       ...(this.config.agent.clock && { clock: this.config.agent.clock }),
     });
+    const viewing = await buildClientContext({
+      config: this.config.clientContext,
+      clientContext: input.clientContext,
+      ...(this.config.namespaceId !== undefined && { namespaceId: this.config.namespaceId }),
+      ...(securityContext !== undefined && { securityContext }),
+    });
     const messages: Message[] = [...(input.messages ?? [])];
     if (knowledge.text) messages.push(referenceDataMessage(knowledge.text));
+    if (viewing) messages.push(referenceDataMessage(viewing));
     return {
       input: { task: frameTask(input), messages },
       retrieverFailures: knowledge.failures,
@@ -1322,6 +1339,11 @@ interface LocalAgentThreadDeps<TOutput> {
   readonly contextBudget?: TokenBudget;
   /** Retriever bindings; context-mode ones are searched before every turn. */
   readonly retrievers?: AgentRetrievers;
+  /**
+   * Turns a turn's `input.clientContext` (what the caller's UI shows) into
+   * reference data for the model. See `ClientContextConfig`.
+   */
+  readonly clientContext?: ClientContextConfig;
   /** Thread and namespace budgets; see `LocalAgentConfig.budgets`. */
   readonly budgets?: AgentBudgets;
 }
@@ -1968,6 +1990,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     //   ...history
     //   user:   knowledge          context-mode retriever hits, fenced; changes
     //                              every turn, so it sits right before the task
+    //   user:   client context     what the caller's UI shows, resolved and fenced
     //   user:   task               appended by agentAction
     //
     // Memory and knowledge are untrusted (written by users, tools, the
@@ -1989,6 +2012,17 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     seed.push(...history);
     if (input.messages) seed.push(...input.messages);
     if (knowledge.text) seed.push(referenceDataMessage(knowledge.text));
+    const viewing = await buildClientContext({
+      config: this.deps.clientContext,
+      clientContext: input.clientContext,
+      namespaceId: this.deps.key.namespaceId,
+      ...(this.deps.key.resourceId !== undefined && { resourceId: this.deps.key.resourceId }),
+      threadId: this.deps.key.threadId,
+      ...(this.deps.securityContext !== undefined && {
+        securityContext: this.deps.securityContext,
+      }),
+    });
+    if (viewing) seed.push(referenceDataMessage(viewing));
 
     const result = await this.runWorkflow({
       workflowId,

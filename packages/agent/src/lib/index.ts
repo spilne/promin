@@ -847,6 +847,8 @@ export type {
   ToolWriter,
 } from "./tool.ts";
 
+export { DEFAULT_CLIENT_CONTEXT_MAX_CHARS } from "./agent/client-context.ts";
+export type { ClientContextConfig } from "./agent/client-context.ts";
 export { SEARCH_TOOL_NAME, searchTools } from "./tool-search.ts";
 export type { ToolSearchConfig } from "./tool-search.ts";
 export { buildToolDefs, createFileToolRegistry } from "./tool-registry.ts";

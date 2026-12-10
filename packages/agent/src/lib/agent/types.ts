@@ -394,6 +394,13 @@ export interface AgentInput {
    * for a plain user turn (no framing).
    */
   readonly source?: AgentInputSource;
+  /**
+   * What the caller's UI is showing (a route, record ids, filters): any
+   * JSON value. Passed to the agent's `clientContext.resolve`, whose text
+   * the model gets as reference data right before the task. Ignored when
+   * the agent has no resolver. Not persisted with the thread.
+   */
+  readonly clientContext?: unknown;
 }
 
 /**

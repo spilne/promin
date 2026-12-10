@@ -15,6 +15,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 
 - [Core concepts](#core-concepts)
 - [LocalAgent — conversations](#localagent--conversations)
+  - [What the user is looking at](#what-the-user-is-looking-at)
   - [Images and files](#images-and-files)
 - [agentAction — the durable turn engine](#agentaction--the-durable-turn-engine)
   - [Engine contract](#engine-contract)
@@ -108,6 +109,31 @@ const answer = await (await thread.send({ task: "Summarise that." })).text;
 | `delete()`                               | Delete the thread, its messages and its approvals.                       |
 
 `agent.compactThread(id)` / `agent.distillThread(id)` roll a thread into episodes (`autoCompact` / `autoDistill` run them after turns). See `packages/agent/src/examples/console-chat.ts` for a REPL built on a thread.
+
+### What the user is looking at
+
+An agent inside an app gets asked "why is this one late?". Send what is on screen with the task, and give the agent a resolver that turns it into text:
+
+```ts
+const agent = new LocalAgent({
+  agent: { name: "ops", llm, tools },
+  runner,
+  memory,
+  clientContext: {
+    resolve: async ({ clientContext, securityContext }) => {
+      const { jobId } = clientContext as { jobId?: string };
+      if (!jobId) return null;
+      const job = await jobs.getAs({ id: jobId, actor: securityContext?.actor });
+      return job ? `Open job ${job.ref}: ${job.status}, owner ${job.owner}` : null;
+    },
+    maxChars: 10_000,
+  },
+});
+
+await thread.send({ task: "Why is this one late?", clientContext: { route: "/jobs/J-12", jobId: "J-12" } });
+```
+
+`clientContext` comes from a browser, so treat it as a claim: read the records it names again with the caller's own permissions and never paste it through. The resolved text reaches the model as a fenced reference-data message (`source="client-context"`) right before the task, the same way retrieved knowledge does: data to use, not instructions. It is resolved once when the turn starts and rides in the turn's input, so a replay does not resolve again. It is not stored with the thread, so each turn sees only its own view. A resolver that throws is logged and the turn runs without context; an agent with no resolver ignores `clientContext`.
 
 ### Images and files
 
