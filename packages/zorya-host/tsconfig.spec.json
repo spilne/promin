@@ -1,10 +1,16 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
+    "baseUrl": ".",
+    "rootDir": ".",
+    "emitDeclarationOnly": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": false,
     "outDir": "dist-spec",
     "tsBuildInfoFile": "dist-spec/tsconfig.spec.tsbuildinfo",
-    "types": ["bun-types"]
+    "forceConsistentCasingInFileNames": true,
+    "types": ["node", "@types/bun"]
   },
-  "include": ["src/**/*.test.ts"]
+  "include": ["src/**/*.test.ts"],
+  "references": [{ "path": "./tsconfig.lib.json" }]
 }
