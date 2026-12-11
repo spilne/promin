@@ -21,10 +21,13 @@
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { auth, type OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import {
   ErrorCode,
   McpError,
+  PromptListChangedNotificationSchema,
+  ResourceListChangedNotificationSchema,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
@@ -37,6 +40,11 @@ import {
   type McpCallOptions,
   type McpClient,
   type McpContentBlock,
+  type McpPromptDefinition,
+  type McpPromptResult,
+  type McpResourceContent,
+  type McpResourceDefinition,
+  type McpResourceTemplateDefinition,
   type McpServerConfig,
   type McpToolDefinition,
   type McpToolResult,
@@ -46,6 +54,10 @@ import {
 export const MAX_TOOL_LIST_PAGES = 16;
 /** Most tools read from one server's `tools/list`; more fails the listing. */
 export const MAX_LISTED_TOOLS = 1_024;
+/** Most pages read for any MCP list operation. */
+export const MAX_MCP_LIST_PAGES = 16;
+/** Most resources, templates or prompts accepted from one server. */
+export const MAX_LISTED_MCP_ITEMS = 1_024;
 /** Default cap on one http response body from an MCP server. */
 export const DEFAULT_MCP_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 
@@ -67,6 +79,8 @@ const CLIENT_INFO = { name: "promin-agent", version: "0.1.0" };
 export function createMcpTransport(params: {
   readonly server: McpServerConfig;
   readonly credential?: string;
+  /** Host-resolved OAuth session for this complete caller scope. */
+  readonly authProvider?: OAuthClientProvider;
   readonly policy?: OutboundPolicy;
   /** Cap on each http response body. Default `DEFAULT_MCP_MAX_RESPONSE_BYTES`. */
   readonly maxResponseBytes?: number;
@@ -101,11 +115,67 @@ export function createMcpTransport(params: {
   const outbound = createOutboundFetch({ policy, maxRedirects: 0 });
   const limit = params.maxResponseBytes ?? DEFAULT_MCP_MAX_RESPONSE_BYTES;
   const headers: Record<string, string> = { ...server.headers };
+  if (credential !== undefined && params.authProvider !== undefined) {
+    throw new Error(`MCP server '${server.name}' cannot use both bearer and OAuth authentication.`);
+  }
+  if (params.authProvider !== undefined && Object.keys(headers).length > 0) {
+    throw new Error(
+      `MCP server '${server.name}' cannot use static headers with OAuth authentication.`,
+    );
+  }
   if (credential !== undefined) headers["authorization"] = `Bearer ${credential}`;
   return new StreamableHTTPClientTransport(new URL(server.url), {
     fetch: async (url, init) => capResponse({ response: await outbound(String(url), init), limit }),
     requestInit: { headers },
+    ...(params.authProvider !== undefined && { authProvider: params.authProvider }),
   });
+}
+
+/**
+ * Complete an interactive OAuth authorization-code flow outside the hidden
+ * transport, then reconnect through the pool. The host must resolve
+ * `authProvider` for the same complete caller scope that began the flow.
+ */
+export async function completeMcpOAuth(params: {
+  readonly server: Extract<McpServerConfig, { readonly transport: "http" }>;
+  readonly authProvider: OAuthClientProvider;
+  readonly authorizationCode: string;
+  readonly policy?: OutboundPolicy;
+  readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
+}): Promise<void> {
+  if (params.server.headers && Object.keys(params.server.headers).length > 0) {
+    throw new Error(
+      `MCP server '${params.server.name}' cannot use static headers with OAuth authentication.`,
+    );
+  }
+  const policy: OutboundPolicy = {
+    ...params.policy,
+    ...(params.server.allowPrivateNetwork === true && { allowPrivateNetworks: true }),
+  };
+  const outbound = createOutboundFetch({ policy, maxRedirects: 0 });
+  const timeout = AbortSignal.timeout(params.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS);
+  const limit = params.maxResponseBytes ?? DEFAULT_MCP_MAX_RESPONSE_BYTES;
+  const result = await auth(params.authProvider, {
+    serverUrl: params.server.url,
+    authorizationCode: params.authorizationCode,
+    fetchFn: async (url, init) => {
+      const signals = [timeout, params.signal, init?.signal].filter(
+        (signal): signal is AbortSignal => signal !== undefined && signal !== null,
+      );
+      return capResponse({
+        response: await outbound(String(url), {
+          ...init,
+          signal: signals.length === 1 ? signals[0] : AbortSignal.any(signals),
+        }),
+        limit,
+      });
+    },
+  });
+  if (result !== "AUTHORIZED") {
+    throw new Error(`MCP server '${params.server.name}' OAuth authorization did not complete.`);
+  }
 }
 
 /** `response` with its body cut off (as an error) past `limit` bytes. */
@@ -171,6 +241,9 @@ export async function connectMcpClient(params: {
 class SdkMcpClient implements McpClient {
   private dead = false;
   private toolList: Promise<McpToolDefinition[]> | undefined;
+  private resourceList: Promise<McpResourceDefinition[]> | undefined;
+  private resourceTemplateList: Promise<McpResourceTemplateDefinition[]> | undefined;
+  private promptList: Promise<McpPromptDefinition[]> | undefined;
   private readonly client: Client;
   private readonly clock: WallClock;
   private readonly closeOnTimeout: boolean;
@@ -186,6 +259,13 @@ class SdkMcpClient implements McpClient {
     client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
       this.toolList = undefined;
     });
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, () => {
+      this.resourceList = undefined;
+      this.resourceTemplateList = undefined;
+    });
+    client.setNotificationHandler(PromptListChangedNotificationSchema, () => {
+      this.promptList = undefined;
+    });
   }
 
   get closed(): boolean {
@@ -197,6 +277,9 @@ class SdkMcpClient implements McpClient {
   }
 
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchTools(options);
+    }
     // Cached for the connection's life; a `tools/list_changed`
     // notification drops the cache.
     this.toolList ??= this.fetchTools(options);
@@ -205,6 +288,196 @@ class SdkMcpClient implements McpClient {
       if (this.toolList === pending) this.toolList = undefined;
     });
     return pending;
+  }
+
+  listResources(options?: McpCallOptions): Promise<McpResourceDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchResources(options);
+    }
+    this.resourceList ??= this.fetchResources(options);
+    const pending = this.resourceList;
+    pending.catch(() => {
+      if (this.resourceList === pending) this.resourceList = undefined;
+    });
+    return pending;
+  }
+
+  private async fetchResources(options?: McpCallOptions): Promise<McpResourceDefinition[]> {
+    return this.fetchPaged({
+      what: "resources/list",
+      options,
+      page: async (cursor, timeout) => {
+        const result = await this.client.listResources(
+          cursor === undefined ? undefined : { cursor },
+          requestOptions({ ...options, timeoutMs: timeout }),
+        );
+        return {
+          items: result.resources.map((resource) => ({
+            uri: resource.uri,
+            name: resource.name,
+            ...(resource.title !== undefined && { title: resource.title }),
+            ...(resource.description !== undefined && { description: resource.description }),
+            ...(resource.mimeType !== undefined && { mimeType: resource.mimeType }),
+            ...(resource.size !== undefined && { size: resource.size }),
+          })),
+          nextCursor: result.nextCursor,
+        };
+      },
+    });
+  }
+
+  listResourceTemplates(options?: McpCallOptions): Promise<McpResourceTemplateDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchResourceTemplates(options);
+    }
+    this.resourceTemplateList ??= this.fetchResourceTemplates(options);
+    const pending = this.resourceTemplateList;
+    pending.catch(() => {
+      if (this.resourceTemplateList === pending) this.resourceTemplateList = undefined;
+    });
+    return pending;
+  }
+
+  private async fetchResourceTemplates(
+    options?: McpCallOptions,
+  ): Promise<McpResourceTemplateDefinition[]> {
+    return this.fetchPaged({
+      what: "resources/templates/list",
+      options,
+      page: async (cursor, timeout) => {
+        const result = await this.client.listResourceTemplates(
+          cursor === undefined ? undefined : { cursor },
+          requestOptions({ ...options, timeoutMs: timeout }),
+        );
+        return {
+          items: result.resourceTemplates.map((resource) => ({
+            uriTemplate: resource.uriTemplate,
+            name: resource.name,
+            ...(resource.title !== undefined && { title: resource.title }),
+            ...(resource.description !== undefined && { description: resource.description }),
+            ...(resource.mimeType !== undefined && { mimeType: resource.mimeType }),
+          })),
+          nextCursor: result.nextCursor,
+        };
+      },
+    });
+  }
+
+  async readResource(params: {
+    readonly uri: string;
+    readonly options?: McpCallOptions;
+  }): Promise<McpResourceContent[]> {
+    const result = await this.guard({
+      signal: params.options?.signal,
+      run: () => this.client.readResource({ uri: params.uri }, requestOptions(params.options)),
+    });
+    return result.contents.map((content) => ({
+      uri: content.uri,
+      ...(content.mimeType !== undefined && { mimeType: content.mimeType }),
+      ...("text" in content && { text: content.text }),
+      ...("blob" in content && { blob: content.blob }),
+    }));
+  }
+
+  listPrompts(options?: McpCallOptions): Promise<McpPromptDefinition[]> {
+    if (options?.signal !== undefined || options?.timeoutMs !== undefined) {
+      return this.fetchPrompts(options);
+    }
+    this.promptList ??= this.fetchPrompts(options);
+    const pending = this.promptList;
+    pending.catch(() => {
+      if (this.promptList === pending) this.promptList = undefined;
+    });
+    return pending;
+  }
+
+  private async fetchPrompts(options?: McpCallOptions): Promise<McpPromptDefinition[]> {
+    return this.fetchPaged({
+      what: "prompts/list",
+      options,
+      page: async (cursor, timeout) => {
+        const result = await this.client.listPrompts(
+          cursor === undefined ? undefined : { cursor },
+          requestOptions({ ...options, timeoutMs: timeout }),
+        );
+        return {
+          items: result.prompts.map((prompt) => ({
+            name: prompt.name,
+            ...(prompt.title !== undefined && { title: prompt.title }),
+            ...(prompt.description !== undefined && { description: prompt.description }),
+            ...(prompt.arguments !== undefined && {
+              arguments: prompt.arguments.map((argument) => ({
+                name: argument.name,
+                ...(argument.description !== undefined && { description: argument.description }),
+                ...(argument.required !== undefined && { required: argument.required }),
+              })),
+            }),
+          })),
+          nextCursor: result.nextCursor,
+        };
+      },
+    });
+  }
+
+  async getPrompt(params: {
+    readonly name: string;
+    readonly arguments?: Readonly<Record<string, string>>;
+    readonly options?: McpCallOptions;
+  }): Promise<McpPromptResult> {
+    const result = await this.guard({
+      signal: params.options?.signal,
+      run: () =>
+        this.client.getPrompt(
+          {
+            name: params.name,
+            ...(params.arguments !== undefined && { arguments: { ...params.arguments } }),
+          },
+          requestOptions(params.options),
+        ),
+    });
+    return {
+      ...(result.description !== undefined && { description: result.description }),
+      messages: result.messages.map((message) => ({
+        role: message.role,
+        content: normalizeContentBlock(message.content as unknown as Record<string, unknown>),
+      })),
+    };
+  }
+
+  private async fetchPaged<T>(params: {
+    readonly what: string;
+    readonly options?: McpCallOptions;
+    readonly page: (
+      cursor: string | undefined,
+      timeout: number,
+    ) => Promise<{ readonly items: T[]; readonly nextCursor?: string }>;
+  }): Promise<T[]> {
+    const deadline =
+      this.clock.currentTimeMs() + (params.options?.timeoutMs ?? DEFAULT_MCP_TIMEOUT_MS);
+    const items: T[] = [];
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    for (let page = 0; ; page += 1) {
+      if (page >= MAX_MCP_LIST_PAGES) {
+        throw new Error(`${params.what} returned more than ${MAX_MCP_LIST_PAGES} pages`);
+      }
+      const remaining = deadline - this.clock.currentTimeMs();
+      if (remaining <= 0) throw new Error(`${params.what} did not finish in time`);
+      if (cursor !== undefined) {
+        if (cursors.has(cursor)) throw new Error(`${params.what} returned a cursor cycle`);
+        cursors.add(cursor);
+      }
+      const response = await this.guard({
+        signal: params.options?.signal,
+        run: () => params.page(cursor, remaining),
+      });
+      items.push(...response.items);
+      if (items.length > MAX_LISTED_MCP_ITEMS) {
+        throw new Error(`${params.what} returned more than ${MAX_LISTED_MCP_ITEMS} items`);
+      }
+      cursor = response.nextCursor;
+      if (cursor === undefined) return items;
+    }
   }
 
   /** Every page of `tools/list`, bounded in pages, tools and total time. */
@@ -220,6 +493,10 @@ class SdkMcpClient implements McpClient {
       const remaining = deadline - this.clock.currentTimeMs();
       if (remaining <= 0) throw new Error("tools/list did not finish in time");
       const pageCursor = cursor;
+      if (pageCursor !== undefined) {
+        if (cursors.has(pageCursor)) throw new Error("tools/list returned a cursor cycle");
+        cursors.add(pageCursor);
+      }
       const result = await this.guard({
         signal: options?.signal,
         run: () =>
@@ -239,8 +516,7 @@ class SdkMcpClient implements McpClient {
         throw new Error(`tools/list returned more than ${MAX_LISTED_TOOLS} tools`);
       }
       cursor = result.nextCursor;
-      if (cursor === undefined || cursors.has(cursor)) return tools;
-      cursors.add(cursor);
+      if (cursor === undefined) return tools;
     }
   }
 
@@ -317,6 +593,7 @@ function normalizeContentBlock(block: Record<string, unknown>): McpContentBlock 
       resource: {
         uri: typeof resource["uri"] === "string" ? resource["uri"] : "",
         ...(typeof resource["text"] === "string" && { text: resource["text"] }),
+        ...(typeof resource["blob"] === "string" && { blob: resource["blob"] }),
         ...(typeof resource["mimeType"] === "string" && { mimeType: resource["mimeType"] }),
       },
     };

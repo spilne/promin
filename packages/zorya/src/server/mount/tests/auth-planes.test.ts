@@ -17,9 +17,9 @@ describe("AuthPlanes.storageCaller", () => {
     expect(planes.storageCaller(request())).toBe("worker");
   });
 
-  it("preserves key-mode operator and worker separation", () => {
+  it("keeps raw storage worker-only in key mode", () => {
     const planes = new AuthPlanes({ apiKeys: ["operator"], workerApiKeys: ["worker"] });
-    expect(planes.storageCaller(request("operator"))).toBe("operator");
+    expect(planes.storageCaller(request("operator"))).toBeUndefined();
     expect(planes.storageCaller(request("worker"))).toBe("worker");
     expect(planes.storageCaller(request())).toBeUndefined();
   });

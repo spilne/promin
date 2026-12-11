@@ -215,6 +215,11 @@ describe("createMcpTools", () => {
       listTools: async (): Promise<McpToolDefinition[]> => [
         { name: "ping", inputSchema: { type: "object" } },
       ],
+      listResources: async () => [],
+      listResourceTemplates: async () => [],
+      readResource: async () => [],
+      listPrompts: async () => [],
+      getPrompt: async () => ({ messages: [] }),
       callTool: async (params): Promise<McpToolResult> => {
         seen.push(params.options ?? {});
         return { content: [{ type: "text", text: "pong" }] };

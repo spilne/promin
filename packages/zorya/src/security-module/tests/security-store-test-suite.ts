@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { SystemWallClock } from "@promin/workflow";
+import { ORG_WIDE_NAMESPACE } from "../../server/security/security.ts";
 import {
   SECURITY_STORE_LIMITS,
   type BreakGlassGrant,
@@ -64,6 +65,57 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
         }),
       ).rejects.toThrow("safe string");
       expect(await store.getProviderIdentity(rejectedIdentity)).toBeUndefined();
+    });
+
+    it("reconciles provider-owned roles separately and persists session validation state", async () => {
+      const store = await factory.create();
+      const user = await createUser(store, "provider-role-user");
+      const subject = { kind: "user", id: user.id } as const;
+      await store.putSubjectBinding({
+        subject,
+        namespaceId: "team-a",
+        accessRole: "member",
+      });
+      await store.replaceProviderAccessBindings({
+        providerId: "oidc",
+        userId: user.id,
+        bindings: [{ namespaceId: "team-a", accessRole: "agent-manager" }],
+      });
+      expect(
+        new Set((await store.resolveAccess({ subject, namespaceId: "team-a" })).accessRoles),
+      ).toEqual(new Set(["member", "agent-manager"]));
+      await store.replaceProviderAccessBindings({
+        providerId: "oidc",
+        userId: user.id,
+        bindings: [{ namespaceId: "team-a", accessRole: "auditor" }],
+      });
+      expect(
+        new Set((await store.resolveAccess({ subject, namespaceId: "team-a" })).accessRoles),
+      ).toEqual(new Set(["member", "auditor"]));
+
+      const now = await store.currentTimeMs();
+      const session: SecuritySession = {
+        tokenHash: `provider-session-${crypto.randomUUID()}`,
+        principal: subject,
+        createdAt: now,
+        expiresAt: now + 60_000,
+        authMethod: "oidc",
+        providerIdentity: {
+          providerId: "oidc",
+          issuer: "https://identity.test",
+          subject: "provider-role-user",
+          validatedAt: now,
+        },
+      };
+      await store.putSession(session);
+      expect(await store.getSessionRecord(session.tokenHash)).toEqual(session);
+      await store.markSessionProviderValidated({
+        tokenHash: session.tokenHash,
+        validatedAt: now + 1_000,
+      });
+      expect(await store.getSessionRecord(session.tokenHash)).toMatchObject({
+        providerIdentity: { validatedAt: now + 1_000 },
+      });
     });
 
     it("requires existing collision-safe principals for every privilege-bearing edge", async () => {
@@ -571,6 +623,11 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
       const store = await factory.create();
       const user = await createUser(store, "break-glass-user");
       const principal = { kind: "user", id: user.id } as const;
+      await store.putSubjectBinding({
+        subject: principal,
+        namespaceId: ORG_WIDE_NAMESPACE,
+        accessRole: "admin",
+      });
       const grant: BreakGlassGrant = {
         id: "grant-1",
         principal,
@@ -1013,6 +1070,43 @@ export function securityStoreTestSuite(name: string, factory: SecurityStoreTestF
       expect(await store.getDenialBucket("fractional-denial")).toBeUndefined();
     });
   });
+
+  it("binds first-admin audit metadata to the provider mutation", async () => {
+    const identity = {
+      providerId: "oidc",
+      issuer: "https://identity.example.test",
+      subject: "first-admin-subject",
+    };
+    const email = "first-admin@example.com";
+    const cases = [
+      { metadata: { issuer: "https://other.example.test" }, label: "issuer" },
+      { metadata: { subject: "other-subject" }, label: "subject" },
+      { metadata: { email: "other@example.com" }, label: "email" },
+      { metadata: { createdBy: "other-operator" }, label: "creator" },
+      { metadata: { reason: "" }, label: "reason" },
+    ] as const;
+    for (const [index, testCase] of cases.entries()) {
+      const store = await factory.create();
+      const audit = bootstrapAdminAudit({
+        id: `bootstrap-${index}`,
+        userId: "first-admin",
+        identity,
+        email,
+        metadata: testCase.metadata,
+      });
+      await expect(
+        store.bootstrapProviderAdmin({
+          userId: "first-admin",
+          identity,
+          email,
+          audit,
+        }),
+      ).rejects.toThrow("bootstrap-admin audit");
+      expect(await store.getUser("first-admin"), testCase.label).toBeUndefined();
+      expect(await store.getProviderIdentity(identity), testCase.label).toBeUndefined();
+      expect((await store.listAuditRecords({ namespaceId: "org" })).items).toEqual([]);
+    }
+  });
 }
 
 async function createUser(store: SecurityStore, subject: string) {
@@ -1079,6 +1173,41 @@ function breakGlassAudit(params: {
       previousHash: params.previousHash,
     }),
     hash: params.hash,
+    keyId: "audit-key",
+  };
+}
+
+function bootstrapAdminAudit(params: {
+  readonly id: string;
+  readonly userId: string;
+  readonly identity: {
+    readonly providerId: string;
+    readonly issuer: string;
+    readonly subject: string;
+  };
+  readonly email: string;
+  readonly metadata: Readonly<Record<string, string>>;
+}): SecurityAuditRecord {
+  return {
+    id: params.id,
+    namespaceId: "org",
+    sequence: 1,
+    occurredAt: 1,
+    recordedAt: 1,
+    event: "identity.bootstrap-admin",
+    actor: { kind: "operator", id: "host-operator" },
+    effective: { kind: "user", id: params.userId },
+    decision: { allowed: true, reason: "operator_allow" },
+    metadata: {
+      providerId: params.identity.providerId,
+      issuer: params.identity.issuer,
+      subject: params.identity.subject,
+      email: params.email,
+      createdBy: "host-operator",
+      reason: "initial deployment",
+      ...params.metadata,
+    },
+    hash: `hash-${params.id}`,
     keyId: "audit-key",
   };
 }

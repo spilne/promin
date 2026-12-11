@@ -2,7 +2,12 @@ import type * as preact from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useFetch } from "../../hooks/use-fetch.ts";
 import { useNamespace } from "../../hooks/use-namespace.ts";
-import { api, instancesApi, type AgentInstanceDto } from "../../api/client.ts";
+import {
+  api,
+  instancesApi,
+  type AgentInstanceDto,
+  type GuardrailStatus,
+} from "../../api/client.ts";
 import type {
   Message,
   RegisteredAgent,
@@ -11,6 +16,7 @@ import type {
 import { Page } from "../ui/page.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 import { formatRelative } from "../../lib/format.ts";
+import { appendGuardrailStatus, guardrailStatusLabel } from "../../lib/guardrail-status.ts";
 import { toast } from "../../lib/dialogs.ts";
 import { Markdown } from "../../lib/markdown.tsx";
 import { MemoryInspector } from "./memory-inspector.tsx";
@@ -652,6 +658,7 @@ function ThreadSidebar({
 interface PendingAssistant {
   text: string;
   done: boolean;
+  guardrails?: Array<GuardrailStatus>;
   error?: string;
   usage?: {
     inputTokens: number;
@@ -701,6 +708,9 @@ export function ChatPane({
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<PendingAssistant | null>(null);
+  // Keep the last completed turn's policy decisions visible after its
+  // transient streaming bubble is replaced by persisted messages.
+  const [recentGuardrails, setRecentGuardrails] = useState<GuardrailStatus[]>([]);
   // Optimistic user-message bubble — rendered the moment the user hits
   // Send, BEFORE the gateway has persisted it. Cleared as soon as the
   // refreshed history shows the same content as the last user message
@@ -802,6 +812,12 @@ export function ChatPane({
       const text = streamedDeltasRef.current.map((delta) => delta.text).join("");
       setPending((p) => (p ? { ...p, text } : p));
     },
+    onGuardrailChecked: (status) => {
+      setRecentGuardrails((current) => appendGuardrailStatus(current, status));
+      setPending((p) =>
+        p ? { ...p, guardrails: appendGuardrailStatus(p.guardrails ?? [], status) } : p,
+      );
+    },
     onApprovalRequested: (info) => {
       setPendingApproval(info);
       // Mark the assistant bubble as "done" so the typing indicator
@@ -858,6 +874,7 @@ export function ChatPane({
       attachments.length === 0 ? text : [...(text ? [textPart(text)] : []), ...attachments];
     setDraft("");
     setAttachments([]);
+    setRecentGuardrails([]);
     streamedDeltasRef.current = [];
     setPendingUser(task);
     setPending({ text: "", done: false });
@@ -1039,7 +1056,19 @@ export function ChatPane({
             done={pending.done}
             error={pending.error}
             usage={pending.usage}
+            guardrails={pending.guardrails}
           />
+        )}
+
+        {!pending && recentGuardrails.length > 0 && (
+          <div class="chat chat-start">
+            {recentGuardrails.map((status, index) => (
+              <GuardrailStatusRow
+                key={`${status.guardrailId}-${status.stage}-${index}`}
+                status={status}
+              />
+            ))}
+          </div>
         )}
 
         {pendingApproval && (
@@ -1527,11 +1556,13 @@ function PendingBubble({
   done,
   error,
   usage,
+  guardrails,
 }: {
   text: string;
   done: boolean;
   error?: string;
   usage?: PendingAssistant["usage"];
+  guardrails?: PendingAssistant["guardrails"];
 }) {
   return (
     <div class="chat chat-start">
@@ -1542,8 +1573,28 @@ function PendingBubble({
         {text ? <Markdown text={text} /> : <span class="opacity-50">…</span>}
         {!done && <span class="ml-1 opacity-50 animate-pulse">▍</span>}
       </div>
+      {guardrails?.map((status, index) => (
+        <GuardrailStatusRow
+          key={`${status.guardrailId}-${status.stage}-${index}`}
+          status={status}
+        />
+      ))}
       {error && <div class="chat-footer text-error text-xs mt-1">{error}</div>}
       {usage && <UsageFooter usage={usage} />}
+    </div>
+  );
+}
+
+function GuardrailStatusRow({ status }: { status: GuardrailStatus }) {
+  const tone =
+    status.action === "block" || (status.action === "error" && status.errorMode !== "allow")
+      ? "text-error border-error/30"
+      : status.action === "transform"
+        ? "text-warning border-warning/30"
+        : "text-base-content/60 border-base-content/20";
+  return (
+    <div class={`chat-footer mt-1 rounded border px-2 py-1 text-[10px] ${tone}`}>
+      <span class="font-mono">{guardrailStatusLabel(status)}</span>
     </div>
   );
 }

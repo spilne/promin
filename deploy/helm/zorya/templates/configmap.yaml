@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "zorya.fullname" . }}
+  labels:
+    {{- include "zorya.labels" . | nindent 4 }}
+data:
+  ZORYA_PUBLIC_BASE_URL: {{ required "config.publicBaseUrl is required" .Values.config.publicBaseUrl | quote }}
+  ZORYA_OIDC_PROVIDER: {{ .Values.config.oidcProvider | quote }}
+  ZORYA_OIDC_ISSUER: {{ .Values.config.oidcIssuer | quote }}
+  ZORYA_ALLOWED_DOMAINS: {{ required "config.allowedDomains is required" .Values.config.allowedDomains | quote }}
+  ZORYA_ADMIN_EMAILS: {{ .Values.config.adminEmails | quote }}
+  ZORYA_AUDIT_KEY_ID: {{ .Values.config.auditKeyId | quote }}
+  PG_POOL_MAX: {{ .Values.config.poolMax | quote }}
+  PG_STATEMENT_TIMEOUT_MS: {{ .Values.config.statementTimeoutMs | quote }}
+  ZORYA_RATE_LIMIT_PER_MINUTE: {{ .Values.config.rateLimitPerMinute | quote }}
+  ZORYA_SOURCE_QUOTA_PER_DAY: {{ .Values.config.sourceQuotaPerDay | quote }}
+  ZORYA_TRUST_PROXY_HEADERS: {{ .Values.config.trustProxyHeaders | quote }}
+  ZORYA_ENABLE_PGVECTOR: {{ .Values.config.enablePgvector | quote }}
+  OTEL_SERVICE_NAME: {{ .Values.config.otelServiceName | quote }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.config.otelExporterOtlpEndpoint | quote }}

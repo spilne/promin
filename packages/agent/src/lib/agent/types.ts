@@ -34,6 +34,12 @@ import type { CompactThreadOptions, DistillThreadOptions } from "../memory/conso
 import type { EpisodicRecord } from "../memory/types.ts";
 import type { TurnFence } from "../lease/agent-turn-gate.ts";
 import type { RunSecurityContext } from "@promin/workflow";
+import type {
+  GuardrailErrorMode,
+  GuardrailObservationAction,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "../guardrails/types.ts";
 
 /** Streaming + resolved view of one agent run. */
 export interface AgentRunOutput<Output = unknown> {
@@ -127,6 +133,17 @@ export type FinishReason =
  */
 export type AgentEvent =
   | { readonly type: "text-delta"; readonly delta: string }
+  | {
+      readonly type: "guardrail-checked";
+      readonly guardrailId: string;
+      readonly stage: GuardrailStage;
+      readonly action: GuardrailObservationAction;
+      readonly startedAt: number;
+      readonly durationMs: number;
+      readonly reason?: string;
+      readonly metadata: SafeGuardrailMetadata;
+      readonly errorMode?: GuardrailErrorMode;
+    }
   | { readonly type: "tool-call"; readonly call: ToolCall }
   | { readonly type: "tool-result"; readonly result: ToolResult }
   | {

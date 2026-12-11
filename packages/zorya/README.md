@@ -25,6 +25,7 @@ For running it in production, see [DEPLOYMENT.md](./DEPLOYMENT.md).
 - [Quick start](#quick-start)
 - [Architecture](#architecture)
 - [Auth planes and keys](#auth-planes-and-keys)
+- [Framework adapters and OpenAPI](#framework-adapters-and-openapi)
 - [Configuration reference](#configuration-reference)
 - [Observability](#observability)
 - [HTTP API overview](#http-api-overview)
@@ -263,19 +264,35 @@ constant time.
 | Plane          | Paths                                                                                                              | Credential                                                                                                                    |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
 | Operator       | `/api/*`, and the dashboard's API calls                                                                            | `apiKeys`                                                                                                                     |
-| Worker         | `/ws/worker`, `/rpc/worker`, `/api/advertisements`, `/api/worker-protocol/*`                                       | `remoteWorkers.apiKeys`                                                                                                       |
-| Worker storage | `/rpc/storage`                                                                                                     | Worker keys can call only the methods a runner needs (`RUNNER_STORAGE_METHODS`). Operator keys get the full storage contract. |
+| Worker         | `/ws/worker`, `/rpc/worker`, `/api/advertisements`, `/api/worker-protocol/*`                                       | `remoteWorkers.credentials` (legacy unscoped keys: `remoteWorkers.apiKeys`)                                                   |
+| Worker storage | `/rpc/storage`                                                                                                     | Worker credentials can call only runner methods, within their declared namespaces and capabilities. Operator keys are denied. |
 | Public         | `GET /api/health`, `GET /api/ready`, `GET /api/signal-tokens/:id/describe`, `POST /api/signal-tokens/:id/complete` | None. The signal-token routes check the token bearer themselves.                                                              |
 | Webhooks       | `POST /webhooks/:source/:agentId`                                                                                  | Per-source HMAC signature (`zorya-v1`)                                                                                        |
 
 The constructor throws `ZoryaInsecureConfigError` when `apiKeys` is empty,
-or when `remoteWorkers` is set without `remoteWorkers.apiKeys`. The only way
+or when `remoteWorkers` has neither credentials nor legacy API keys. The only way
 to run a plane open is `insecure: true` (`ZORYA_INSECURE=1` for the demo),
 which logs a warning. Never expose an insecure server.
 
 Use different keys for the two planes: a worker key cannot read or change
 runs through `/api`, and cannot reach storage methods beyond what a runner
-needs.
+needs. Prefer scoped credentials; duplicate entries with the same `workerId`
+allow zero-downtime key rotation:
+
+```ts
+remoteWorkers: {
+  credentials: [{
+    key: process.env.ZORYA_WORKER_API_KEY!,
+    workerId: "worker-1",
+    namespaces: ["acme"],
+    capabilities: ["storage", "registry", "starts"],
+  }],
+}
+```
+
+Scoped mutations must carry the lock's fence token. The authenticated worker
+id is also enforced on registration, advertisements, starts and WebSocket
+identification; worker calls are written to the security audit sink.
 
 ### Enterprise security builder
 
@@ -308,11 +325,20 @@ const security = createZoryaSecurity({
       issuer: process.env.OIDC_ISSUER!,
       clientId: process.env.OIDC_CLIENT_ID!,
       clientSecret: process.env.OIDC_CLIENT_SECRET!,
+      groupsClaim: "groups",
+      revalidateIdentity: async (identity) => directoryClient.isActive(identity.subject),
     }),
   ],
   publicBaseUrl: "https://agents.example.com",
   allowedDomains: ["example.com"],
   adminEmails: ["platform-admin@example.com"],
+  providerGroupRoleMappings: {
+    oidc: {
+      engineering: [{ namespaceId: "org", accessRole: "agent-manager" }],
+    },
+  },
+  sessionRefreshIntervalMs: 5 * 60_000,
+  linkedIdentities: channelStateStore,
   auditSink: audit,
   secret: process.env.ZORYA_SESSION_SECRET!,
 });
@@ -325,10 +351,48 @@ const server = ZoryaServer.builder()
   .build();
 ```
 
+Use `googleLoginProvider(...)` for the Google OpenID Connect preset. Google does
+not include Workspace groups in its ID token, so assign its roles in Zorya (or
+provide a directory-backed `revalidateIdentity`). Generic providers can name a
+string-array `groupsClaim`; only groups explicitly present in
+`providerGroupRoleMappings` become provider-owned roles. Those roles are
+replaced at every login without touching roles assigned by an administrator.
+When `sessionRefreshIntervalMs` is configured, every provider must implement
+`revalidateIdentity`; provider rejection or an unavailable provider fails
+closed. Disabling a user invalidates its sessions and calls
+`linkedIdentities.unlinkAllForUser` before the administration request succeeds.
+`defaultAccessRole`, when set, can only be `member`; administrator access must
+come from an explicit email, provider-group mapping, manual assignment, or the
+host-local bootstrap below.
+
+On the first deployment, create the first provider-backed administrator from a
+trusted host before the identity provider is reachable. The command writes the
+user, provider identity, org-wide administrator role, and signed audit record in
+one PostgreSQL transaction. It makes no identity-provider network call; copy the
+provider subject from its trusted directory or administration console:
+
+```bash
+export ZORYA_SECURITY_DATABASE_URL='postgres://...'
+export ZORYA_AUDIT_KEY_ID='2026-11'
+export ZORYA_AUDIT_HMAC_KEY='at-least-32-bytes-of-secret-key-material'
+
+zorya-security bootstrap-admin \
+  --provider-id oidc \
+  --issuer 'https://identity.example.com' \
+  --subject 'immutable-provider-subject' \
+  --email platform-admin@example.com \
+  --created-by on-call@example.com \
+  --reason 'initial deployment'
+```
+
 For an identity-provider outage, the package also ships a host-local command.
 It requires an existing active principal with the org-wide `admin` access role;
-there is no HTTP mint endpoint. The plaintext credential and CSRF token are
-shown once, while PostgreSQL stores only their hashes:
+there is no HTTP mint endpoint. Install the PostgreSQL security peers alongside
+the package (`postgres`, `drizzle-orm`, and `@spilne/perfect-postgres`) before
+using the command. Choose one output mode: `bearer` prints only an Authorization
+header; `browser` prints only the session and CSRF `Set-Cookie` headers. Capture
+the single JSON response in an approved temporary secret channel. PostgreSQL
+stores only hashes:
 
 ```bash
 export ZORYA_SECURITY_DATABASE_URL='postgres://...'
@@ -337,6 +401,7 @@ export ZORYA_AUDIT_KEY_ID='2026-11'
 export ZORYA_AUDIT_HMAC_KEY='at-least-32-bytes-of-secret-key-material'
 
 zorya-break-glass issue \
+  --mode bearer \
   --principal-kind user \
   --principal-id emergency-admin \
   --reason 'identity provider outage INC-1234' \
@@ -347,6 +412,35 @@ zorya-break-glass revoke \
   --grant-id GRANT_ID \
   --revoked-by on-call@example.com
 ```
+
+## Framework adapters and OpenAPI
+
+Zorya's route core uses standard Web `Request` and `Response` objects. Use
+`server.handle(request)` only when the host already enforces request limits and
+shutdown accounting. For normal embedding, use the transport-safe adapter:
+
+```ts
+import { createZoryaFetchHandler, createZoryaNodeHandler } from "@promin/zorya";
+
+const fetchZorya = createZoryaFetchHandler(server);
+// Hono:   app.all("/api/*", (c) => fetchZorya(c.req.raw))
+// Elysia: app.all("/api/*", ({ request }) => fetchZorya(request))
+
+nodeHttpServer.on("request", createZoryaNodeHandler(server)); // Node 22+
+server.start();
+```
+
+Both adapters preserve the same operator, worker, signal-token and signed
+webhook authentication boundaries as `listen()`, apply route-specific body
+limits, use the injected logger for crash-barrier errors, and participate in
+graceful shutdown. The Node adapter covers HTTP; the remote-worker WebSocket
+upgrade remains transport-owned, so use `listen()` or forward that upgrade in
+the host when remote workers are enabled.
+
+`server.openApiDocument({ serverUrl })` returns OpenAPI 3.1 generated from the
+exact routes mounted in that configured instance, including path parameters
+and each route's auth plane. Optional services therefore appear only when they
+are actually mounted.
 
 ## Configuration reference
 
@@ -375,7 +469,7 @@ const server = ZoryaServer.builder()
 | `apiKeys`             | none                    | Operator keys for `/api`. Required unless `insecure`.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `security`            | none                    | Pluggable operator authentication, authorization and audit policy. Replaces `apiKeys`; use `createZoryaSecurity()` for OIDC/RBAC/service-account enterprise security.                                                                                                                                                                                                                                                                                        |
 | `insecure`            | `false`                 | Allow planes without keys. Local development only.                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `remoteWorkers`       | not mounted             | Mounts the worker plane. `apiKeys`: worker keys. `workerRegistry`: the registry workers register into (default: the queued layer's, else in-memory). `wakeups`: "work available" messages to connected workers (`false` off; `{ coalesceMs, followUpMs }`, defaults 20 and 250).                                                                                                                                                                             |
+| `remoteWorkers`       | not mounted             | Mounts the worker plane. `credentials`: worker-bound keys with namespace and capability scopes; duplicate a worker id during rotation. `apiKeys`: legacy unscoped worker keys. `workerRegistry`: the registry workers register into (default: the queued layer's, else in-memory). `wakeups`: "work available" messages to connected workers (`false` off; `{ coalesceMs, followUpMs }`, defaults 20 and 250).                                               |
 | `scheduler`           | none                    | `ZoryaScheduler`: schedule CRUD, tick loop, emit-now. Without it `GET /api/schedules` answers `configured: false`.                                                                                                                                                                                                                                                                                                                                           |
 | `agents`              | none                    | `ZoryaAgents`: the agent gateway, plus memory, instances and roles when their stores are set.                                                                                                                                                                                                                                                                                                                                                                |
 | `skills`, `fragments` | none                    | Registry services with CRUD routes.                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -648,7 +742,9 @@ false` turns it off. Scheduled and recovered turns take the same gate.
 - **Streams.** A turn stream sends a `thread` frame (thread and turn ids),
   unnamed `{ delta }` text frames, `tool-call` (`toolCallId`, `toolName`,
   `input`) and `tool-result` (`content` as the model saw it, `failed`)
-  frames, `step-end`, `approval-requested`, `retriever-failed` and `reset`,
+  frames, `step-end`, `guardrail-checked` (policy id, stage, action, safe
+  reason and bounded scalar metadata—never inspected content),
+  `approval-requested`, `retriever-failed` and `reset`,
   and ends with `finish` (text, finish reason, usage), `suspended` (waiting
   for approvals) or `error`. Every event carries `id: <turnId>:<seq>`;
   `turnId` is the turn's workflow id (also in the `thread` frame and the
@@ -1007,6 +1103,8 @@ const mcp = new ZoryaMcpServers({
   servers: parseMcpServersConfig(JSON.parse(await Bun.file("mcp-servers.json").text())),
   recipeHttpServers: false, // default; true lets recipes name public http endpoints
   secrets, // allowlisted servers' credentialRefs resolve here, per tenant
+  resolveOAuthProvider: async ({ providerRef, namespaceId, resourceId }) =>
+    oauthProviders.forScope({ providerRef, namespaceId, resourceId }),
 });
 const agents = new ZoryaAgents({
   registry,
@@ -1039,6 +1137,22 @@ pinned DNS, capped responses). Clients are pooled per server config, tenant
 namespace and credential, replaced when they die, and closed on `stop()`.
 `loadTools` refuses a call without a scope and gives up after `loadTimeoutMs`
 (default 30 s).
+
+Allowlisted HTTP entries may use `oauthProviderRef` instead of
+`credentialRef`. The host's `resolveOAuthProvider` callback returns an MCP SDK
+OAuth provider for the complete caller scope, keeping tokens isolated between
+namespaces and resources. `await mcp.serverHandle({ server, scope })` returns
+the allowlisted, credential-resolved handle for non-tool use. It supports
+`listResources`, `listResourceTemplates`, `readResource`, `listPrompts`, and
+`getPrompt`; all use the same scoped connection, deadline, concurrency limit,
+and outbound policy as tool calls.
+After an interactive provider redirects back, call
+`mcp.completeOAuth({ server, scope, authorizationCode })` with the exact scope
+that began authorization, then retry the request. Zorya resolves the same
+scoped provider and exchanges the code without exposing the transport.
+The callback must validate OAuth `state` for that session before calling this
+method. Exchange requests use the MCP outbound policy, response cap and load
+timeout; pass `signal` to cancel a closing request.
 
 `GET /api/agents/_catalog/tools` lists the allowlisted servers' tools (source,
 MCP tool name, transport, approval, idempotency) and reports servers it could
@@ -1556,7 +1670,16 @@ const workflows = new QueuedWorkflows({
 const server = new ZoryaServer({
   workflows,
   apiKeys: [process.env.ZORYA_API_KEY!],
-  remoteWorkers: { apiKeys: [process.env.ZORYA_WORKER_API_KEY!] },
+  remoteWorkers: {
+    credentials: [
+      {
+        key: process.env.ZORYA_WORKER_API_KEY!,
+        workerId: "worker-1",
+        namespaces: ["acme"],
+        capabilities: ["storage", "registry", "starts"],
+      },
+    ],
+  },
 });
 ```
 
@@ -1678,6 +1801,21 @@ Zorya (no queue, no advertisement), use `ZoryaRunner` instead. See
 `examples/user-app.ts`. A worker can also serve query handlers and agent
 streams over the `/ws/worker` control socket (`WorkerControlSocket`,
 `runAgentTask`).
+
+`runAgentTask` also batches its structured session events into the shared
+workflow store. `GET /api/runs/:id/agent-stream` therefore replays and follows
+the stream through any Zorya replica, even when that replica does not own the
+worker socket. Event ids are `<workflowId>:<chunkIndex>:<eventIndex>`;
+`Last-Event-ID` resumes after that event, while
+`?from=<chunkIndex>:<eventIndex>` is inclusive. A disconnect only detaches the
+viewer. Each model-call attempt starts with `stream.reset`; consumers clear
+token text collected since the prior reset before applying later `token.delta`
+events, so a recovered pending call replaces its partial attempt. Events are
+fenced against stale workers, each event is capped at 64 KiB,
+and serialized event JSON at 4 MiB per run (excluding small batch/storage
+framing overhead); truncation is explicit in the stream. Run retention
+removes the log with the run. Older or custom workers that did not negotiate
+the durable protocol keep the process-local WebSocket relay.
 
 ## Source layout
 

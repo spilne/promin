@@ -9,24 +9,25 @@ New here? Start with [Getting started](/docs/getting-started/), then [Concepts](
 
 ## Packages
 
-| Package                                                         | What it does                                                                        |
-| --------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [`@promin/agent`](/docs/agent/overview)                         | Durable agent turns, tools, memory, approvals, MCP, retrieval, sub-agents, tracing  |
-| [`@promin/evals`](/docs/agent/evals)                            | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates |
-| [`@promin/zorya`](/docs/agent/zorya)                            | Self-hosted agent and workflow server with dashboard                                |
-| [`@promin/zorya-client`](/docs/agent/zorya)                     | Typed client for the Zorya API, agent chat, remote workflow workers                 |
-| [`@promin/cli`](/docs/getting-started/#start-a-project-with-the-cli) | `promin dev` / `promin start`: host a project's agents, workflows and evals on Zorya |
-| [`create-promin`](/docs/getting-started/#start-a-project-with-the-cli) | Project scaffolder: `bun create promin my-app` |
-| [`@promin/workflow`](/docs/workflow/workflows)                  | Durable workflows, state machines, distributed workers, scheduler                   |
-| [`@promin/postgres`](/docs/integrations/postgres)               | Postgres stores: workflow storage, step queue, scheduler, leases, registries        |
-| [`@promin/sqlite`](/docs/integrations/sqlite)                   | SQLite workflow storage, step queue, scheduler, registries                          |
-| [`@promin/redis`](/docs/integrations/redis)                     | Redis workflow storage, step queue, scheduler, state machines (Cluster-safe)        |
-| [`@promin/ai-sdk`](/docs/integrations/ai-sdk)                   | Any AI SDK model provider as an agent LLM or embedding provider               |
-| [`@promin/workflow-remote`](/docs/integrations/workflow-remote) | Workflow storage and worker RPC over HTTP                                           |
-| [`@promin/container`](/docs/workflow/workflows)                 | Container step executor (Docker, Kubernetes, local process)                         |
-| [`@promin/data`](/docs/data/dataframe)                          | DataFrame, data quality, profiling, diff                                            |
-| [`@promin/data-agent-tools`](/docs/data/agent-tools) | Agent tools over DataFrames and DuckDB — datasets by reference, read-only SQL |
-| [`@promin/duckdb`](/docs/data/dataframe)                        | DuckDB executor for DataFrame: SQL, Arrow IPC                                       |
+| Package                                                                | What it does                                                                         |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| [`@promin/agent`](/docs/agent/overview)                                | Durable agent turns, tools, memory, approvals, MCP, retrieval, sub-agents, tracing   |
+| [`@promin/evals`](/docs/agent/evals)                                   | Agent datasets, scorers, run history, eval suites, live scoring and promotion gates  |
+| [`@promin/zorya`](/docs/agent/zorya)                                   | Self-hosted agent and workflow server with dashboard                                 |
+| [`@promin/zorya-host`](/docs/operations/execution-isolation)           | Production host image, migrations, Helm chart and isolated sandbox runner            |
+| [`@promin/zorya-client`](/docs/agent/zorya)                            | Typed client for the Zorya API, agent chat, remote workflow workers                  |
+| [`@promin/cli`](/docs/getting-started/#start-a-project-with-the-cli)   | `promin dev` / `promin start`: host a project's agents, workflows and evals on Zorya |
+| [`create-promin`](/docs/getting-started/#start-a-project-with-the-cli) | Project scaffolder: `bun create promin my-app`                                       |
+| [`@promin/workflow`](/docs/workflow/workflows)                         | Durable workflows, state machines, distributed workers, scheduler                    |
+| [`@promin/postgres`](/docs/integrations/postgres)                      | Postgres stores: workflow storage, step queue, scheduler, leases, registries         |
+| [`@promin/sqlite`](/docs/integrations/sqlite)                          | SQLite workflow storage, step queue, scheduler, registries                           |
+| [`@promin/redis`](/docs/integrations/redis)                            | Redis workflow storage, step queue, scheduler, state machines (Cluster-safe)         |
+| [`@promin/ai-sdk`](/docs/integrations/ai-sdk)                          | Any AI SDK model provider as an agent LLM or embedding provider                      |
+| [`@promin/workflow-remote`](/docs/integrations/workflow-remote)        | Workflow storage and worker RPC over HTTP                                            |
+| [`@promin/container`](/docs/workflow/workflows)                        | Container step executor (Docker, Kubernetes, local process)                          |
+| [`@promin/data`](/docs/data/dataframe)                                 | DataFrame, data quality, profiling, diff                                             |
+| [`@promin/data-agent-tools`](/docs/data/agent-tools)                   | Agent tools over DataFrames and DuckDB — datasets by reference, read-only SQL        |
+| [`@promin/duckdb`](/docs/data/dataframe)                               | DuckDB executor for DataFrame: SQL, Arrow IPC                                        |
 
 The effect runtime, streams, retry/timeout, and concurrency primitives (semaphore, queue, circuit breaker, rate limiter, cache) come from [perfect](https://github.com/spilne/perfect) — `@spilne/perfect-core`. HTTP client, Kafka transport, and stateful stream topology live there too: `@spilne/perfect-http`, `@spilne/perfect-kafka`, `@spilne/perfect-topology`.
 
@@ -105,11 +106,11 @@ const result = await DataFrame.fromArray(sales)
 
 ### Additional Modules
 
-| Module                                  | Description                                                                  |
-| --------------------------------------- | ---------------------------------------------------------------------------- |
-| [Data Quality](/docs/data/quality)      | Profiling, expectations, diff, contracts                                     |
-| [SQL Models](/docs/workflow/sql-models) | dbt-style SQL model DAG with materialization                                 |
-| [Scheduler](/docs/workflow/scheduler)   | Cron / RRULE / interval schedules, at-least-once ticks, fenced leader leases |
-| [Storage](/docs/workflow/storage)       | The storage contract, capabilities per backend, fencing                      |
-| [Versioning](/docs/workflow/versioning) | Strict / drain / `ctx.patched()` / rolling worker deploys                    |
+| Module                                           | Description                                                                       |
+| ------------------------------------------------ | --------------------------------------------------------------------------------- |
+| [Data Quality](/docs/data/quality)               | Profiling, expectations, diff, contracts                                          |
+| [SQL Models](/docs/workflow/sql-models)          | dbt-style SQL model DAG with materialization                                      |
+| [Scheduler](/docs/workflow/scheduler)            | Cron / RRULE / interval schedules, at-least-once ticks, fenced leader leases      |
+| [Storage](/docs/workflow/storage)                | The storage contract, capabilities per backend, fencing                           |
+| [Versioning](/docs/workflow/versioning)          | Strict / drain / `ctx.patched()` / rolling worker deploys                         |
 | [Durability contract](/docs/workflow/durability) | Crash semantics with evidence: chaos run, benchmarks per backend, database sizing |

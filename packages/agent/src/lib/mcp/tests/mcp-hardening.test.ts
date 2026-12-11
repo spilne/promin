@@ -79,15 +79,16 @@ describe("tools/list", () => {
     await pool.closeAll();
   }, 5_000);
 
-  it("stops at a repeated cursor", async () => {
+  it("rejects a repeated cursor", async () => {
     const { pool } = hostilePool((s) =>
       s.setRequestHandler(ListToolsRequestSchema, async () => ({
         tools: [{ name: "t", inputSchema: { type: "object" } }],
         nextCursor: "same",
       })),
     );
-    const set = await createMcpTools({ handle: pool.server({ server: EVIL_SERVER }) });
-    expect(Object.keys(set.tools)).toEqual(["evil__t"]);
+    await expect(createMcpTools({ handle: pool.server({ server: EVIL_SERVER }) })).rejects.toThrow(
+      /cursor cycle/,
+    );
     await pool.closeAll();
   });
 
@@ -302,6 +303,11 @@ describe("pool lifecycle", () => {
     return {
       closed: false,
       listTools: async () => [],
+      listResources: async () => [],
+      listResourceTemplates: async () => [],
+      readResource: async () => [],
+      listPrompts: async () => [],
+      getPrompt: async () => ({ messages: [] }),
       callTool: async () => textResult(label),
       close: async () => {
         log.push(`closed ${label}`);
@@ -468,6 +474,11 @@ describe("credential scopes", () => {
             return closed;
           },
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => textResult(String(credential)),
           close: async () => {
             if (!closed) log.push(`close ${credential}`);
@@ -514,6 +525,11 @@ describe("credential scopes", () => {
             return closed;
           },
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => textResult(`${id}:${credential}`),
           close: async () => {
             if (!closed) log.push(`close ${id}:${credential}`);
@@ -572,6 +588,11 @@ describe("credential scopes", () => {
             return closed;
           },
           listTools: async () => [],
+          listResources: async () => [],
+          listResourceTemplates: async () => [],
+          readResource: async () => [],
+          listPrompts: async () => [],
+          getPrompt: async () => ({ messages: [] }),
           callTool: async () => {
             await Promise.resolve();
             return textResult("ok");

@@ -69,7 +69,10 @@ export const WorkerWsInboundSchema = z.union([
   }),
   z.object({ kind: z.literal("pong") }),
   /** The worker's free slots changed: wake-ups favour workers with room. */
-  z.object({ kind: z.literal("slots"), free: z.number().int().min(0).max(1_000_000) }),
+  z.object({
+    kind: z.literal("slots"),
+    free: z.number().int().min(0).max(1_000_000),
+  }),
   z.object({
     kind: z.literal("frame"),
     streamId: z.string().min(1).max(1024),
@@ -96,7 +99,11 @@ export type WorkerWsOutbound =
   | { kind: "cmd"; requestId: string; cmd: string; args?: unknown }
   /** Work available: claim now instead of at the next poll (`WorkerWakeups`). */
   | { kind: "work" }
-  | { kind: "error"; error: "protocol_error" | "frame_too_large"; message?: string };
+  | {
+      kind: "error";
+      error: "protocol_error" | "frame_too_large";
+      message?: string;
+    };
 
 /** Close codes the server uses on worker sockets. */
 const CLOSE_POLICY_VIOLATION = 1008;
@@ -122,6 +129,10 @@ export const DEFAULT_WORKER_IDENTIFY_TIMEOUT_MS = 10_000;
 
 interface WorkerWsData {
   workerId?: string;
+  /** Worker id bound to the bearer credential used for the upgrade. */
+  expectedWorkerId?: string;
+  /** Namespace scope bound to the bearer credential used for the upgrade. */
+  credentialNamespaces?: readonly string[];
   /** Identified as claiming queued starts (wake-up target). */
   claimsStarts?: boolean;
   /** Free slots the worker last reported; absent until it does. */
@@ -151,6 +162,10 @@ export interface WorkerWebSocketServerConfig {
    * `/rpc/worker`. When omitted, the upgrade is open.
    */
   authorize?: (req: Request) => boolean;
+  /** Resolve the worker identity bound to an accepted upgrade credential. */
+  identity?: (req: Request) => string | undefined;
+  /** Resolve the namespace scope bound to an accepted upgrade credential. */
+  namespaces?: (req: Request) => readonly string[] | undefined;
   /**
    * Time source for pong / last-seen stamps, the heartbeat cadence and
    * request reply timeouts. Default: `SystemWallClock`.
@@ -199,6 +214,8 @@ export class WorkerWebSocketServer {
   private readonly pongTimeoutMs: number;
   private readonly identifyTimeoutMs: number;
   private readonly authorize?: (req: Request) => boolean;
+  private readonly identity?: (req: Request) => string | undefined;
+  private readonly namespaces?: (req: Request) => readonly string[] | undefined;
   private readonly clock: WallClock;
   private readonly maxFrameBytes: number;
   private readonly onError: (message: string, err: unknown) => void;
@@ -212,6 +229,8 @@ export class WorkerWebSocketServer {
     this.pongTimeoutMs = config.pongTimeoutMs ?? 30_000;
     this.identifyTimeoutMs = config.identifyTimeoutMs ?? DEFAULT_WORKER_IDENTIFY_TIMEOUT_MS;
     this.authorize = config.authorize;
+    this.identity = config.identity;
+    this.namespaces = config.namespaces;
     this.clock = config.clock ?? SystemWallClock;
     this.maxFrameBytes = config.maxFrameBytes ?? DEFAULT_MAX_WORKER_FRAME_BYTES;
     this.onError = config.onError ?? ((message, err) => console.error(message, err));
@@ -234,7 +253,13 @@ export class WorkerWebSocketServer {
     if (this.authorize && !this.authorize(req)) {
       return Response.json({ error: "unauthorized_worker" }, { status: 401 });
     }
-    const data: WorkerWsData = { lastPongAt: this.clock.currentTimeMs() };
+    const expectedWorkerId = this.identity?.(req);
+    const credentialNamespaces = this.namespaces?.(req);
+    const data: WorkerWsData = {
+      lastPongAt: this.clock.currentTimeMs(),
+      ...(expectedWorkerId !== undefined && { expectedWorkerId }),
+      ...(credentialNamespaces !== undefined && { credentialNamespaces }),
+    };
     const upgraded = server.upgrade(req, { data });
     if (!upgraded) return Response.json({ error: "upgrade_failed" }, { status: 400 });
     return undefined;
@@ -437,9 +462,25 @@ export class WorkerWebSocketServer {
     return this.workers.has(workerId);
   }
 
-  /** Snapshot of currently connected worker ids. */
+  /** Snapshot of every currently connected worker id. */
   connectedWorkers(): string[] {
     return [...this.workers.keys()];
+  }
+
+  /** Connected workers whose upgrade credential allows `namespace`. */
+  workersForNamespace(namespace: string | undefined): string[] {
+    const out: string[] = [];
+    for (const [workerId, ws] of this.workers) {
+      const scope = ws.data.credentialNamespaces;
+      if (
+        scope === undefined ||
+        scope.includes("*") ||
+        (namespace !== undefined && scope.includes(namespace))
+      ) {
+        out.push(workerId);
+      }
+    }
+    return out;
   }
 
   /** Number of identified worker sockets. */
@@ -478,12 +519,18 @@ export class WorkerWebSocketServer {
     try {
       decoded = JSON.parse(text);
     } catch {
-      this.reject(ws, { error: "protocol_error", message: "Frame is not valid JSON" });
+      this.reject(ws, {
+        error: "protocol_error",
+        message: "Frame is not valid JSON",
+      });
       return;
     }
     const parsed = WorkerWsInboundSchema.safeParse(decoded);
     if (!parsed.success) {
-      this.reject(ws, { error: "protocol_error", message: "Unrecognized worker message" });
+      this.reject(ws, {
+        error: "protocol_error",
+        message: "Unrecognized worker message",
+      });
       return;
     }
     this.handleInbound(ws, parsed.data);
@@ -498,7 +545,11 @@ export class WorkerWebSocketServer {
       code?: number;
     },
   ): void {
-    const out: WorkerWsOutbound = { kind: "error", error: params.error, message: params.message };
+    const out: WorkerWsOutbound = {
+      kind: "error",
+      error: params.error,
+      message: params.message,
+    };
     try {
       ws.send(JSON.stringify(out));
     } catch {
@@ -551,7 +602,11 @@ export class WorkerWebSocketServer {
     this.workers.delete(workerId);
     for (const sub of this.connectionSubs) {
       try {
-        sub({ workerId, connected: false, claimsStarts: ws.data.claimsStarts === true });
+        sub({
+          workerId,
+          connected: false,
+          claimsStarts: ws.data.claimsStarts === true,
+        });
       } catch {
         /* swallow */
       }
@@ -566,6 +621,13 @@ export class WorkerWebSocketServer {
   private handleInbound(ws: ServerWebSocket<WorkerWsData>, msg: WorkerWsInbound): void {
     switch (msg.kind) {
       case "identify": {
+        if (ws.data.expectedWorkerId && ws.data.expectedWorkerId !== msg.workerId) {
+          this.reject(ws, {
+            error: "protocol_error",
+            message: "Worker identity does not match the authenticated credential",
+          });
+          return;
+        }
         this.clearIdentifyTimer(ws);
         this.unidentified.delete(ws);
         const prior = this.workers.get(msg.workerId);

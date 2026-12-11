@@ -54,6 +54,8 @@ export type ChannelEventClaimResult = "claimed" | "in_progress" | "duplicate";
 /** Durable identity-link and delivery ledger implemented by the deployment store. */
 export interface ChannelStateStore {
   resolveLinkedUser(key: ChannelIdentityKey): Promise<PrincipalRef | undefined>;
+  /** Remove every external identity owned by a disabled local user. */
+  unlinkAllForUser?(userId: string): Promise<void> | void;
   /** Atomically acquires or reclaims an event lease while distinguishing active work from completion. */
   claimEvent(input: {
     readonly channelId: string;
@@ -387,6 +389,12 @@ export class InMemoryChannelStateStore implements ChannelStateStore {
 
   unlinkIdentity(key: ChannelIdentityKey): void {
     this.links.delete(identityKey(normalizeIdentityKey(key)));
+  }
+
+  unlinkAllForUser(userId: string): void {
+    for (const [key, principal] of this.links) {
+      if (principal.kind === "user" && principal.id === userId) this.links.delete(key);
+    }
   }
 
   async resolveLinkedUser(key: ChannelIdentityKey): Promise<PrincipalRef | undefined> {

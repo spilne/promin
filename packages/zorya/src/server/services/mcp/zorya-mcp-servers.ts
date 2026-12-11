@@ -15,14 +15,18 @@
 // ---------------------------------------------------------------------------
 
 import {
+  completeMcpOAuth,
   listMcpToolCatalog,
   loadMcpToolsFromRecipe,
   McpClientPool,
   MCP_RECIPE_SERVER_NAME,
   mcpRecipeProblems,
+  resolveMcpCredential,
   type AgentBackend,
   type AgentTool,
   type McpCallerScope,
+  type McpOAuthProviderFactory,
+  type McpServerHandle,
   type McpServerConfig,
   type OutboundPolicy,
   type RegisteredAgent,
@@ -57,6 +61,8 @@ export interface ZoryaMcpServersConfig {
   secrets?: SecretsStorage;
   /** Open MCP clients kept at most. Default 64. */
   maxClients?: number;
+  /** Cap on each MCP and OAuth HTTP response. Default 8 MiB. */
+  maxResponseBytes?: number;
   /** Bound on loading one recipe's MCP tools, and on listing the catalog. Default `DEFAULT_MCP_LOAD_TIMEOUT_MS`. */
   loadTimeoutMs?: number;
   /** Server-side log for MCP server stderr and catalog failures. Default: console. */
@@ -65,6 +71,8 @@ export interface ZoryaMcpServersConfig {
   clock?: WallClock;
   /** Replace the client pool (tests connect in-memory servers). */
   pool?: McpClientPool;
+  /** Resolve host-defined OAuth sessions; called separately for every caller scope. */
+  resolveOAuthProvider?: McpOAuthProviderFactory;
 }
 
 /**
@@ -97,6 +105,9 @@ export class ZoryaMcpServers {
   private readonly loadTimeoutMs: number;
   private readonly log: (line: string, detail?: unknown) => void;
   private readonly clock: WallClock;
+  private readonly outboundPolicy: OutboundPolicy | undefined;
+  private readonly resolveOAuthProvider: McpOAuthProviderFactory | undefined;
+  private readonly maxResponseBytes: number | undefined;
 
   constructor(config: ZoryaMcpServersConfig) {
     const seen = new Set<string>();
@@ -117,12 +128,21 @@ export class ZoryaMcpServers {
     this.loadTimeoutMs = config.loadTimeoutMs ?? DEFAULT_MCP_LOAD_TIMEOUT_MS;
     this.log = config.log ?? ((line, detail) => console.warn(line, ...(detail ? [detail] : [])));
     this.clock = config.clock ?? SystemWallClock;
+    this.outboundPolicy = config.outboundPolicy;
+    this.resolveOAuthProvider = config.resolveOAuthProvider;
+    this.maxResponseBytes = config.maxResponseBytes;
     this.pool =
       config.pool ??
       new McpClientPool({
         ...(config.outboundPolicy !== undefined && { outboundPolicy: config.outboundPolicy }),
         ...(config.maxClients !== undefined && { maxClients: config.maxClients }),
+        ...(config.maxResponseBytes !== undefined && {
+          maxResponseBytes: config.maxResponseBytes,
+        }),
         ...(config.clock !== undefined && { clock: config.clock }),
+        ...(config.resolveOAuthProvider !== undefined && {
+          resolveOAuthProvider: config.resolveOAuthProvider,
+        }),
         onServerLog: (line) => this.log(line),
       });
   }
@@ -175,10 +195,79 @@ export class ZoryaMcpServers {
   }
 
   /**
+   * Open one allowlisted server for resource, prompt or direct tool access.
+   * Credentials and OAuth sessions resolve at the complete caller scope, just
+   * as they do for recipe-attached tools.
+   */
+  async serverHandle(params: {
+    readonly server: string;
+    readonly scope: McpCallerScope | undefined;
+  }): Promise<McpServerHandle> {
+    if (params.scope === undefined) {
+      throw new Error(`MCP server '${params.server}' access needs the caller's scope.`);
+    }
+    const server = this.servers.find((candidate) => candidate.name === params.server);
+    if (server === undefined) {
+      throw new Error(`MCP server '${params.server}' is not allowlisted.`);
+    }
+    const resolved = await resolveMcpCredential({
+      server,
+      ...(this.secrets !== undefined && { secrets: this.secrets }),
+      scope: params.scope,
+    });
+    return this.pool.server({
+      server,
+      ...(params.scope.namespaceId !== undefined && { namespaceId: params.scope.namespaceId }),
+      ...(params.scope.resourceId !== undefined && { resourceId: params.scope.resourceId }),
+      ...(resolved !== undefined && {
+        credential: resolved.value,
+        credentialScope: resolved.scope,
+      }),
+    });
+  }
+
+  /** Exchange an interactive OAuth callback code for this exact caller scope. */
+  async completeOAuth(params: {
+    readonly server: string;
+    readonly scope: McpCallerScope | undefined;
+    readonly authorizationCode: string;
+    readonly signal?: AbortSignal;
+  }): Promise<void> {
+    if (params.scope === undefined) {
+      throw new Error(`MCP server '${params.server}' OAuth completion needs the caller's scope.`);
+    }
+    const server = this.servers.find((candidate) => candidate.name === params.server);
+    if (server === undefined) throw new Error(`MCP server '${params.server}' is not allowlisted.`);
+    if (server.transport !== "http" || server.oauthProviderRef === undefined) {
+      throw new Error(`MCP server '${params.server}' is not configured for OAuth.`);
+    }
+    if (this.resolveOAuthProvider === undefined) {
+      throw new Error(
+        `MCP server '${params.server}' requires OAuth provider '${server.oauthProviderRef}', but no resolver is configured.`,
+      );
+    }
+    const authProvider = await this.resolveOAuthProvider({
+      providerRef: server.oauthProviderRef,
+      server,
+      ...(params.scope.namespaceId !== undefined && { namespaceId: params.scope.namespaceId }),
+      ...(params.scope.resourceId !== undefined && { resourceId: params.scope.resourceId }),
+    });
+    await completeMcpOAuth({
+      server,
+      authProvider,
+      authorizationCode: params.authorizationCode,
+      timeoutMs: this.loadTimeoutMs,
+      ...(this.maxResponseBytes !== undefined && { maxResponseBytes: this.maxResponseBytes }),
+      ...(params.signal !== undefined && { signal: params.signal }),
+      ...(this.outboundPolicy !== undefined && { policy: this.outboundPolicy }),
+    });
+  }
+
+  /**
    * The allowlisted servers' tools, with an error per server that could not
    * be listed. Gives up after `loadTimeoutMs` overall.
    */
-  catalog(): Promise<ToolCatalogListing> {
+  catalog(scope?: McpCallerScope): Promise<ToolCatalogListing> {
     return this.withDeadline({
       what: "MCP catalog was not listed",
       run: () =>
@@ -186,6 +275,7 @@ export class ZoryaMcpServers {
           pool: this.pool,
           servers: this.servers,
           ...(this.secrets !== undefined && { secrets: this.secrets }),
+          ...(scope !== undefined && { scope }),
           onError: ({ server, error }) => this.log(`[mcp:${server}] catalog listing failed`, error),
         }),
     });

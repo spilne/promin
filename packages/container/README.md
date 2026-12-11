@@ -10,6 +10,11 @@ Three runtimes, same interface:
 | `DockerRuntime`       | Staging, single machine | Docker Engine       |
 | `K8sRuntime`          | Production, multi-node  | Kubernetes cluster  |
 
+`LocalProcessRuntime` and `DockerRuntime` are convenience boundaries for
+trusted hosts. `SandboxRunner` refuses them by default. Production untrusted
+execution requires `K8sRuntime`, a gVisor/Kata `RuntimeClass`, and a dedicated
+sandbox node pool.
+
 ## Quick Start
 
 ```typescript
@@ -138,8 +143,8 @@ import { MapStepRegistry } from "@promin/workflow/distributed";
 
 const runtime = new K8sRuntime({
   namespace: "ml-workflows",
+  runtimeClassName: "gvisor",
   nodeSelector: { "nvidia.com/gpu": "true" },
-  serviceAccount: "workflow-runner",
   imagePullSecrets: ["registry-creds"],
   ttlAfterFinished: 3600,
 });
@@ -153,6 +158,7 @@ const handler = containerStep({
     command: ["python", "train.py"],
     memoryLimit: "16Gi",
     cpuLimit: "8",
+    ephemeralStorageLimit: "20Gi",
     gpu: true,
     timeoutMs: 3600_000,
   },
@@ -203,7 +209,10 @@ const runner = createWorkflowRunner({
 
 // GPU worker runs the container step.
 const handler = containerStep({
-  spec: { image: "openai/whisper:latest", command: ["python", "-m", "whisper"] },
+  spec: {
+    image: "openai/whisper:latest",
+    command: ["python", "-m", "whisper"],
+  },
   runtime: new DockerRuntime(),
 });
 const gpuRegistry = new MapStepRegistry();
@@ -215,5 +224,28 @@ const gpuWorker = createWorker({
 });
 void gpuWorker.start();
 
-await runner.run({ workflow: processVideo, workflowId: "video-1", input: { videoId: "abc" } });
+await runner.run({
+  workflow: processVideo,
+  workflowId: "video-1",
+  input: { videoId: "abc" },
+});
 ```
+
+## Untrusted sandboxes
+
+Sandbox jobs require CPU, memory, ephemeral-storage, and wall-clock limits.
+They run non-root with a read-only filesystem, no service-account token, no
+host namespaces, and all capabilities dropped. Each session gets a
+default-deny `NetworkPolicy`; an optional `sessionEndpoint` selector opens one
+TCP destination. Cancellation deletes the Job with zero grace, terminating the
+pod's complete process tree.
+
+`SandboxRunner` adds digest-pinned images, bounded duplicate suppression,
+per-namespace quotas, TTLs, session credential injection, and credential-free
+lifecycle audit. It uses an in-memory coordinator by default for local and
+single-process use. Production hosts should provide a durable
+`SandboxCoordinator`; the reference host uses Postgres so session IDs and
+namespace quotas are shared across restarts and replicas. Session IDs are
+rejected for the configured replay window and are not authorization keys.
+`createSandboxRunnerFetchHandler` is the narrow authenticated boundary used by
+the separately deployed runner service.

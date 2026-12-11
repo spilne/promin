@@ -1,0 +1,25 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "files": [],
+  "include": [],
+  "references": [
+    {
+      "path": "../zorya"
+    },
+    {
+      "path": "../workflow"
+    },
+    {
+      "path": "../postgres"
+    },
+    {
+      "path": "../container"
+    },
+    {
+      "path": "./tsconfig.lib.json"
+    },
+    {
+      "path": "./tsconfig.spec.json"
+    }
+  ]
+}

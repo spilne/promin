@@ -80,6 +80,38 @@ describe("dispatchAgentStreamMessage", () => {
       ["reset", 7],
     ]);
   });
+
+  it("dispatches safe guardrail status without inventing inspected content", () => {
+    const seen: Array<unknown> = [];
+    dispatchAgentStreamMessage({
+      message: {
+        event: "guardrail-checked",
+        id: "turn-1:8",
+        data: JSON.stringify({
+          guardrailId: "prompt-injection",
+          stage: "input",
+          action: "block",
+          reason: "Instruction override pattern detected",
+          metadata: { patternCount: 1 },
+        }),
+      },
+      handlers: {
+        onDelta: () => {},
+        onGuardrailChecked: (status) => seen.push(status),
+      },
+    });
+
+    expect(seen).toEqual([
+      {
+        guardrailId: "prompt-injection",
+        stage: "input",
+        action: "block",
+        reason: "Instruction override pattern detected",
+        metadata: { patternCount: 1 },
+      },
+    ]);
+    expect(JSON.stringify(seen)).not.toContain("content");
+  });
 });
 
 describe("api", () => {

@@ -30,7 +30,7 @@ import type {
 } from "@promin/workflow";
 import { SystemWallClock } from "@promin/workflow";
 import { InMemoryWorkerRegistry, type WorkerRegistry } from "@promin/workflow/distributed";
-import { Router, jsonError } from "./router.ts";
+import { Router, errorResponse, jsonError } from "./router.ts";
 import { RunEventBus } from "./run-event-bus.ts";
 import { RunWatcherPool } from "./run-poll-watcher.ts";
 import {
@@ -39,8 +39,18 @@ import {
   ZoryaInsecureConfigError,
   type ListenOptions,
   type Logger,
+  type ZoryaFetchOptions,
   type ZoryaServerConfig,
 } from "./server-config.ts";
+import {
+  DEFAULT_MAX_AGENT_TASK_BODY_BYTES,
+  DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+  DEFAULT_MAX_REQUEST_BODY_BYTES,
+  DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+  bodyLimitFor,
+  limitRequestBody,
+} from "./request-limits.ts";
+import { createZoryaOpenApiDocument, type ZoryaOpenApiOptions } from "./openapi.ts";
 import { ServiceLifecycle, type ServiceStatus } from "./service-lifecycle.ts";
 import { StorageMetricsProvider } from "./routes/metrics.ts";
 import type { RemoteDeploymentSweeper } from "./routes/remote-deployments.ts";
@@ -131,6 +141,7 @@ import {
 
 export class ZoryaServer {
   readonly workflows: ZoryaWorkflows;
+  private readonly requestAdmission?: ZoryaServerConfig["requestAdmission"];
   readonly scheduler?: ZoryaScheduler;
   readonly agents?: ZoryaAgents;
   readonly retainedSubagents?: RetainedSubagents;
@@ -224,6 +235,7 @@ export class ZoryaServer {
   }
 
   constructor(config: ZoryaServerConfig) {
+    this.requestAdmission = config.requestAdmission;
     if (
       config.agents &&
       config.insecure !== true &&
@@ -302,7 +314,9 @@ export class ZoryaServer {
         ...(this.observability.agentTraceExporter && {
           traceExporter: this.observability.agentTraceExporter,
         }),
-        ...(this.observability.agentMetrics && { metrics: this.observability.agentMetrics }),
+        ...(this.observability.agentMetrics && {
+          metrics: this.observability.agentMetrics,
+        }),
       });
     }
     if (config.security && config.apiKeys !== undefined) {
@@ -313,6 +327,9 @@ export class ZoryaServer {
     this.planes = new AuthPlanes({
       apiKeys: config.apiKeys,
       workerApiKeys: config.remoteWorkers?.apiKeys,
+      ...(config.remoteWorkers?.credentials !== undefined && {
+        workerCredentials: config.remoteWorkers.credentials,
+      }),
       operatorSecurity: config.security !== undefined,
     });
     this.security =
@@ -364,6 +381,8 @@ export class ZoryaServer {
     this.shutdownTimeoutMs = config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     this.workerWs = new WorkerWebSocketServer({
       authorize: (req) => this.planes.worker.check(req),
+      identity: (req) => this.planes.workerScope(req)?.workerId,
+      namespaces: (req) => this.planes.workerScope(req)?.namespaces,
       clock,
       onError: (message, err) => this.logger.error(message, err),
     });
@@ -422,7 +441,9 @@ export class ZoryaServer {
     if (config.retention) {
       this.retention = new RunRetention({
         storage,
-        ...(config.evals?.live !== undefined && { liveScores: config.evals.live.store }),
+        ...(config.evals?.live !== undefined && {
+          liveScores: config.evals.live.store,
+        }),
         config: config.retention,
         cluster,
         clock,
@@ -764,6 +785,8 @@ export class ZoryaServer {
         workflowStarts: queued?.workflowStarts,
         ...(queued && {
           authorizeWorkerStart: (workflowId: string) => queued.authorizeWorkerStart(workflowId),
+          canWorkerClaim: (workflowId: string, workerId: string | undefined) =>
+            queued.canWorkerClaim(workflowId, workerId),
           startWorkerRun: (start: Parameters<QueuedWorkflows["startForWorker"]>[0]) =>
             queued.startForWorker(start),
           authorizeWorkerLock: (workflowId: string) => queued.authorizeWorkerLock(workflowId),
@@ -771,6 +794,34 @@ export class ZoryaServer {
             queued.authorizeWorkerChild(child),
         }),
         storageCaller: (req) => this.planes.storageCaller(req),
+        workerScope: (req) => this.planes.workerScope(req),
+        auditWorkerCall: async ({ workerId, namespace, surface, method, allowed }) => {
+          const principal = {
+            kind: "worker" as const,
+            id: workerId,
+            accessRoles: {},
+            canActFor: false,
+          };
+          await this.security.recordAudit({
+            event: "worker.rpc",
+            occurredAt: clock.now().toISOString(),
+            context: {
+              actor: principal,
+              effective: { kind: "worker", id: workerId },
+            },
+            namespaceId: namespace ?? "org",
+            resource: {
+              kind: "worker",
+              namespaceId: namespace ?? "org",
+              id: workerId,
+            },
+            permission: { resource: "worker", action: "read" },
+            decision: allowed
+              ? { allowed: true, reason: "worker_run_allow" }
+              : { allowed: false, reason: "namespace_denied" },
+            metadata: { surface, method },
+          });
+        },
         ...(this.workerWakeups && {
           onStartsClaimed: (starts: ReadonlyArray<{ readonly workflowId: string }>) =>
             this.workerWakeups?.claimed(starts),
@@ -795,8 +846,39 @@ export class ZoryaServer {
    */
   async handle(req: Request): Promise<Response> {
     const observability = this.observability;
-    if (!observability) return this.handleRequest(req);
-    return observability.traceRequest({ request: req, handle: () => this.handleRequest(req) });
+    const handle = async () => (await this.requestAdmission?.(req)) ?? this.handleRequest(req);
+    if (!observability) return handle();
+    return observability.traceRequest({ request: req, handle });
+  }
+
+  /** Transport-safe Fetch handler with body limits and shutdown accounting. */
+  async fetch(req: Request, options: ZoryaFetchOptions = {}): Promise<Response> {
+    this.inFlight.enter();
+    try {
+      const path = new URL(req.url).pathname;
+      const limited = await limitRequestBody({
+        req,
+        maxBytes: bodyLimitFor({
+          method: req.method,
+          path,
+          maxRequestBodySize: options.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_BYTES,
+          maxWebhookBodySize: options.maxWebhookBodySize ?? DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+          maxAgentTaskBodySize: options.maxAgentTaskBodySize ?? DEFAULT_MAX_AGENT_TASK_BODY_BYTES,
+          maxBlobUploadBytes: options.maxBlobUploadBytes ?? DEFAULT_MAX_BLOB_UPLOAD_BYTES,
+        }),
+      });
+      if (limited instanceof Response) return limited;
+      return await this.handle(limited);
+    } catch (err) {
+      return errorResponse({ err, req, logger: this.logger });
+    } finally {
+      this.inFlight.leave();
+    }
+  }
+
+  /** OpenAPI 3.1 for exactly the routes mounted by this configured instance. */
+  openApiDocument(options: ZoryaOpenApiOptions = {}): Record<string, unknown> {
+    return createZoryaOpenApiDocument(this.router.manifest(), options);
   }
 
   private async handleRequest(req: Request): Promise<Response> {
@@ -858,8 +940,7 @@ export class ZoryaServer {
     const srv = serveListener({
       options: opts,
       workerWs: this.workerWs,
-      inFlight: this.inFlight,
-      handle: (req) => this.handle(req),
+      fetch: (req) => this.fetch(req, opts),
       logger: this.logger,
     });
     this.bunServer = srv;

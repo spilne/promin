@@ -7,17 +7,14 @@
 import { errorResponse } from "../router.ts";
 import {
   DEFAULT_IDLE_TIMEOUT_SECONDS,
-  DEFAULT_MAX_REQUEST_BODY_BYTES,
-  DEFAULT_MAX_WEBHOOK_BODY_BYTES,
   DEFAULT_MAX_AGENT_TASK_BODY_BYTES,
   DEFAULT_MAX_BLOB_UPLOAD_BYTES,
-  bodyLimitFor,
-  limitRequestBody,
+  DEFAULT_MAX_REQUEST_BODY_BYTES,
+  DEFAULT_MAX_WEBHOOK_BODY_BYTES,
 } from "../request-limits.ts";
 import type { ListenOptions, Logger } from "../server-config.ts";
 import type { WorkerWebSocketServer } from "../services/worker-ws-server.ts";
 import { isWorkerWebSocketPath } from "../worker-plane.ts";
-import type { InFlightRequests } from "./mount-lifecycle.ts";
 
 /** The parts of a Bun server the ZoryaServer keeps. */
 export interface ListeningServer {
@@ -29,11 +26,10 @@ export interface ListeningServer {
 export function serveListener(params: {
   readonly options: ListenOptions;
   readonly workerWs: WorkerWebSocketServer;
-  readonly inFlight: InFlightRequests;
-  readonly handle: (req: Request) => Promise<Response>;
+  readonly fetch: (req: Request) => Promise<Response>;
   readonly logger: Logger;
 }): ListeningServer {
-  const { options, workerWs, inFlight, handle, logger } = params;
+  const { options, workerWs, fetch, logger } = params;
   const port = options.port ?? 4000;
   const hostname = options.hostname ?? "0.0.0.0";
   const BunGlobal = (globalThis as { Bun?: { serve: typeof Bun.serve } }).Bun;
@@ -55,29 +51,14 @@ export function serveListener(params: {
       2 *
       Math.max(maxRequestBodySize, maxWebhookBodySize, maxAgentTaskBodySize, maxBlobUploadBytes),
     fetch: async (req, server) => {
-      inFlight.enter();
       try {
         const upgradeResult = workerWs.upgradeIfWorkerWs({ req, server });
         if (upgradeResult !== undefined) return upgradeResult;
         const url = new URL(req.url);
         if (isWorkerWebSocketPath(url.pathname)) return undefined;
-        const limited = await limitRequestBody({
-          req,
-          maxBytes: bodyLimitFor({
-            method: req.method,
-            path: url.pathname,
-            maxRequestBodySize,
-            maxWebhookBodySize,
-            maxAgentTaskBodySize,
-            maxBlobUploadBytes,
-          }),
-        });
-        if (limited instanceof Response) return limited;
-        return await handle(limited);
+        return await fetch(req);
       } catch (err) {
         return errorResponse({ err, req, logger });
-      } finally {
-        inFlight.leave();
       }
     },
     error: (err) => errorResponse({ err, logger }),

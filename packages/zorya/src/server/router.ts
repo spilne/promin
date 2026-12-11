@@ -107,6 +107,13 @@ export interface RouteDefinition {
   readonly handler: DeclaredRouteHandler;
 }
 
+/** Handler-free route contract used by adapters and OpenAPI generation. */
+export interface RouteManifestEntry {
+  readonly method: string;
+  readonly path: string;
+  readonly access: RouteAccess;
+}
+
 export interface RouteAccessGuardRequest {
   readonly request: Request;
   readonly params: Readonly<Record<string, string>>;
@@ -202,6 +209,15 @@ export class Router {
   hasRoute(method: string, pattern: string): boolean {
     const normalized = method.toUpperCase();
     return this.routes.some((route) => route.method === normalized && route.pattern === pattern);
+  }
+
+  /** Snapshot the declared mounted routes without exposing handler closures. */
+  manifest(): ReadonlyArray<RouteManifestEntry> {
+    return this.routes
+      .filter(
+        (route): route is CompiledRoute & { access: RouteAccess } => route.access !== undefined,
+      )
+      .map((route) => ({ method: route.method, path: route.pattern, access: route.access }));
   }
 
   /**

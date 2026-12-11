@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { AGENT_STREAM_PROTOCOL_CAPABILITY } from "@promin/agent";
 import {
   InMemoryWorkflowStorage,
   SystemWallClock,
@@ -234,7 +235,7 @@ describe("durable execution security paths", () => {
   });
 
   describe("worker-plane start (worker.run)", () => {
-    async function setup(policy: { allowed: boolean }) {
+    async function setup(policy: { allowed: boolean }, durableWorker = false) {
       const storage = new InMemoryWorkflowStorage();
       const starts = new InMemoryWorkflowStartQueue();
       const advertisements = new InMemoryWorkflowAdvertisementRegistry();
@@ -248,6 +249,11 @@ describe("durable execution security paths", () => {
         advertisements,
         maintenance: false,
         wakeups: { sleepScanIntervalMs: 0, signalScanIntervalMs: 0 },
+      });
+      await queued.workerRegistry.register({
+        workerId: "worker-1",
+        capabilities: durableWorker ? [AGENT_STREAM_PROTOCOL_CAPABILITY] : [],
+        concurrency: 1,
       });
       queued.configureExecutionSecurity({
         security: mutableSecurity(policy),
@@ -265,11 +271,11 @@ describe("durable execution security paths", () => {
         // The router answers a thrown `HttpError` with its status.
         return route(req).catch((err: unknown) => errorResponse({ err, logger: quietLogger }));
       };
-      return { storage, starts, post };
+      return { storage, starts, post, queued };
     }
 
     it("creates the run with the worker as its actor, queues no start, and is idempotent", async () => {
-      const { storage, starts, post } = await setup({ allowed: true });
+      const { storage, starts, post } = await setup({ allowed: true }, true);
       const body = {
         workerId: "worker-1",
         workflowName: "local",
@@ -290,6 +296,10 @@ describe("durable execution security paths", () => {
         namespace: "team",
         runSource: "agent",
         runSourceId: "worker-1",
+        metadata: {
+          "promin.agentStreamProtocol": 1,
+          "promin.agentStreamBytes": 0,
+        },
         securityContext: runContext,
       });
       // The worker drives it at once; orphan recovery covers a crash.
@@ -297,6 +307,59 @@ describe("durable execution security paths", () => {
 
       const again = await post(body);
       expect(await again.json()).toEqual({ workflowId: "local-1", existing: true });
+    });
+
+    it("keeps an agent run legacy when the starting worker lacks the durable stream capability", async () => {
+      const { storage, post } = await setup({ allowed: true });
+      const response = await post({
+        workerId: "worker-1",
+        workflowName: "local",
+        version: "2",
+        workflowId: "legacy-local-1",
+        runSource: "agent",
+      });
+      expect(response.status).toBe(200);
+      expect((await storage.loadWorkflow("legacy-local-1"))?.metadata).toBeUndefined();
+    });
+
+    it("releases a durable agent recovery start until a capable worker claims it", async () => {
+      const { storage, starts, queued } = await setup({ allowed: true });
+      await storage.createWorkflow({
+        workflowId: "durable-recovery",
+        workflowName: "local",
+        input: null,
+        runSource: "agent",
+        metadata: {
+          "promin.agentStreamProtocol": 1,
+          "promin.agentStreamBytes": 0,
+        },
+      });
+      await starts.enqueue({ workflowId: "durable-recovery", workflowName: "local", version: "2" });
+      const claim = claimWorkflowStarts(starts, undefined, undefined, (start, workerId) =>
+        queued.canWorkerClaim(start.workflowId, workerId),
+      );
+      const request = (workerId: string) =>
+        new Request("http://zorya.test/api/worker-protocol/claim-starts", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            workflowSpecs: [{ name: "local", versions: ["2"] }],
+            workerId,
+            limit: 1,
+          }),
+        });
+
+      const oldWorker = await claim(request("worker-1"));
+      expect((await oldWorker.json()).starts).toEqual([]);
+      await queued.workerRegistry.register({
+        workerId: "worker-2",
+        capabilities: [AGENT_STREAM_PROTOCOL_CAPABILITY],
+        concurrency: 1,
+      });
+      const newWorker = await claim(request("worker-2"));
+      expect((await newWorker.json()).starts).toEqual([
+        expect.objectContaining({ workflowId: "durable-recovery" }),
+      ]);
     });
 
     it("refuses a workflow or version no worker advertises, creating nothing", async () => {

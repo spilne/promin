@@ -20,6 +20,7 @@ import type { McpClientPool } from "./mcp/mcp-client-pool.ts";
 import { createMcpTools, displayToolName, type McpSkipCode } from "./mcp/mcp-tools.ts";
 import {
   resolveMcpCredential,
+  type McpCallerScope,
   type ResolvedMcpCredential,
 } from "./mcp/load-mcp-tools-from-recipe.ts";
 import type { McpServerConfig } from "./mcp/types.ts";
@@ -79,7 +80,11 @@ export type ToolCatalogSource =
     };
 
 /** Why a catalog source (or one of its tools) could not be listed. */
-export type ToolCatalogErrorCode = "unreachable" | "credential_missing" | McpSkipCode;
+export type ToolCatalogErrorCode =
+  | "unreachable"
+  | "credential_missing"
+  | "oauth_required"
+  | McpSkipCode;
 
 /**
  * A source the catalog could not (fully) list. `message` is a fixed text
@@ -114,6 +119,8 @@ export interface McpCatalogSource {
    * whose credential only exists per tenant report an error instead.
    */
   readonly secrets?: SecretsStorage;
+  /** Caller scope for tenant-specific credentials and OAuth. */
+  readonly scope?: McpCallerScope;
   /** Receives the detail behind each `errors` entry, for server-side logs. */
   readonly onError?: (params: { readonly server: string; readonly error: unknown }) => void;
 }
@@ -184,11 +191,22 @@ export async function listMcpToolCatalog(source: McpCatalogSource): Promise<Tool
   const results = await Promise.all(
     source.servers.map(async (server): Promise<ToolCatalogListing> => {
       try {
+        if (server.transport === "http" && server.oauthProviderRef && !source.scope) {
+          const error = new Error(
+            `MCP server '${server.name}' needs a caller scope for OAuth catalog discovery.`,
+          );
+          source.onError?.({ server: server.name, error });
+          return {
+            tools: [],
+            errors: [mcpError({ server: server.name, code: "oauth_required" })],
+          };
+        }
         let credential: ResolvedMcpCredential | undefined;
         try {
           credential = await resolveMcpCredential({
             server,
             ...(source.secrets !== undefined && { secrets: source.secrets }),
+            ...(source.scope !== undefined && { scope: source.scope }),
           });
         } catch (err) {
           source.onError?.({ server: server.name, error: err });
@@ -199,6 +217,10 @@ export async function listMcpToolCatalog(source: McpCatalogSource): Promise<Tool
         }
         const handle = source.pool.server({
           server,
+          ...(source.scope?.namespaceId !== undefined && {
+            namespaceId: source.scope.namespaceId,
+          }),
+          ...(source.scope?.resourceId !== undefined && { resourceId: source.scope.resourceId }),
           ...(credential !== undefined && {
             credential: credential.value,
             credentialScope: credential.scope,
@@ -232,7 +254,8 @@ export async function listMcpToolCatalog(source: McpCatalogSource): Promise<Tool
 
 const MCP_ERROR_MESSAGES: Record<ToolCatalogErrorCode, string> = {
   unreachable: "The server could not be reached or listed.",
-  credential_missing: "The server's credential is not set at global scope.",
+  credential_missing: "The server's credential is not set at the requested scope.",
+  oauth_required: "The server requires OAuth discovery at a caller scope.",
   invalid_name: "The tool's name is not a valid MCP tool name.",
   schema_too_large: "The tool's input schema is too large.",
   schema_unusable: "The tool's input schema does not describe an object.",

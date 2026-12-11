@@ -18,6 +18,7 @@ import { ZoryaInsecureConfigError, type Logger, type ZoryaServerConfig } from ".
 import { readSse, SseHttpError, type SseMessage } from "../../ui/api/sse.ts";
 import { Auth } from "../auth.ts";
 import { createApiKeySecurity } from "../security/index.ts";
+import { RUNNER_STORAGE_METHODS, type StorageMethod } from "@promin/workflow-remote";
 
 const OPERATOR_KEY = "operator-key-0123456789";
 const WORKER_KEY = "worker-key-0123456789";
@@ -87,7 +88,10 @@ function bearer(key: string): Record<string, string> {
 function rpc(params: { path: string; method: string; body?: unknown; key?: string }) {
   return new Request(`http://zorya${params.path}`, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(params.key ? bearer(params.key) : {}) },
+    headers: {
+      "content-type": "application/json",
+      ...(params.key ? bearer(params.key) : {}),
+    },
     body: JSON.stringify({ method: params.method, params: params.body ?? {} }),
   });
 }
@@ -128,7 +132,7 @@ describe("secure by default", () => {
           remoteWorkers: {},
           logger: quietLogger,
         }),
-    ).toThrow(/remoteWorkers\.apiKeys/);
+    ).toThrow(/remoteWorkers\.credentials/);
   });
 
   it("starts without keys only with insecure, and warns loudly", () => {
@@ -164,22 +168,38 @@ describe("every plane is authenticated", () => {
   const cases: Array<{ name: string; req: (key?: string) => Request }> = [
     {
       name: "/api/runs",
-      req: (key) => new Request("http://zorya/api/runs", { headers: key ? bearer(key) : {} }),
+      req: (key) =>
+        new Request("http://zorya/api/runs", {
+          headers: key ? bearer(key) : {},
+        }),
     },
     {
       name: "/api/advertisements",
       req: (key) =>
-        new Request("http://zorya/api/advertisements", { headers: key ? bearer(key) : {} }),
+        new Request("http://zorya/api/advertisements", {
+          headers: key ? bearer(key) : {},
+        }),
     },
-    { name: "/rpc/worker", req: (key) => rpc({ path: "/rpc/worker", method: "listWorkers", key }) },
+    {
+      name: "/rpc/worker",
+      req: (key) => rpc({ path: "/rpc/worker", method: "listWorkers", key }),
+    },
     {
       name: "/rpc/storage",
       req: (key) =>
-        rpc({ path: "/rpc/storage", method: "loadWorkflow", body: { workflowId: "x" }, key }),
+        rpc({
+          path: "/rpc/storage",
+          method: "loadWorkflow",
+          body: { workflowId: "x" },
+          key,
+        }),
     },
     {
       name: "/ws/worker listener classification",
-      req: (key) => new Request("http://zorya/ws/worker", { headers: key ? bearer(key) : {} }),
+      req: (key) =>
+        new Request("http://zorya/ws/worker", {
+          headers: key ? bearer(key) : {},
+        }),
     },
   ];
 
@@ -200,12 +220,17 @@ describe("every plane is authenticated", () => {
     expect((await server.handle(cases[0]!.req(OPERATOR_KEY))).status).toBe(200);
     expect((await server.handle(cases[2]!.req(OPERATOR_KEY))).status).toBe(401);
     expect((await server.handle(cases[2]!.req(WORKER_KEY))).status).toBe(200);
+    expect((await server.handle(cases[3]!.req(OPERATOR_KEY))).status).toBe(401);
   });
 
   it("rejects a worker WebSocket upgrade without the worker key", async () => {
     const base = listen(keyedServer());
     const res = await fetch(`${base}/ws/worker`, {
-      headers: { upgrade: "websocket", connection: "Upgrade", ...bearer(OPERATOR_KEY) },
+      headers: {
+        upgrade: "websocket",
+        connection: "Upgrade",
+        ...bearer(OPERATOR_KEY),
+      },
     });
     expect(res.status).toBe(401);
     const anonymous = await fetch(`${base}/ws/worker?apiKey=${WORKER_KEY}`, {
@@ -244,9 +269,13 @@ describe("/rpc/storage scoping", () => {
     }
   });
 
-  it("never hands a token bearer to a worker key; operators get the full contract", async () => {
+  it("never hands a token bearer to a worker key or exposes raw storage to operators", async () => {
     const storage = new InMemoryWorkflowStorage();
-    await storage.createWorkflow({ workflowId: "wf-1", workflowName: "demo", input: {} });
+    await storage.createWorkflow({
+      workflowId: "wf-1",
+      workflowName: "demo",
+      input: {},
+    });
     await storage.createSignalToken({
       tokenId: "tok-1",
       workflowId: "wf-1",
@@ -266,15 +295,273 @@ describe("/rpc/storage scoping", () => {
       { tokenId: "tok-1" },
       OPERATOR_KEY,
     );
-    expect(asOperator.status).toBe(200);
+    expect(asOperator.status).toBe(401);
+  });
+
+  it("denies cross-namespace access for every runner storage method", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "own-run",
+      workflowName: "demo",
+      namespace: "team-a",
+      input: {},
+    });
+    await storage.createWorkflow({
+      workflowId: "other-run",
+      workflowName: "demo",
+      namespace: "team-b",
+      input: {},
+    });
+    const scopedKey = "scoped-worker-key-a";
+    const server = keyedServer({
+      workflows: queued(storage),
+      remoteWorkers: {
+        credentials: [
+          {
+            key: scopedKey,
+            workerId: "worker-a",
+            namespaces: ["team-a"],
+            capabilities: ["storage", "registry", "starts"],
+          },
+        ],
+      },
+    });
+    expect((await call(server, "loadWorkflow", { workflowId: "own-run" }, scopedKey)).status).toBe(
+      200,
+    );
+    for (const method of RUNNER_STORAGE_METHODS) {
+      const res = await call(server, method, crossNamespaceParams(method), scopedKey);
+      expect({ method, status: res.status }).toEqual({ method, status: 403 });
+    }
+  });
+
+  it("keeps start claims, claim tokens and namespace-less starts outside scoped credentials", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    for (const [workflowId, namespace] of [
+      ["run-a", "team-a"],
+      ["run-b", "team-b"],
+      ["run-none", undefined],
+    ] as const) {
+      await storage.createWorkflow({
+        workflowId,
+        workflowName: "demo",
+        input: {},
+        ...(namespace !== undefined && { namespace }),
+      });
+    }
+    const workflows = queued(storage);
+    await workflows.workflowStarts.enqueue({
+      workflowId: "run-a",
+      workflowName: "demo",
+      namespace: "team-a",
+    });
+    await workflows.workflowStarts.enqueue({
+      workflowId: "run-b",
+      workflowName: "demo",
+      namespace: "team-b",
+    });
+    await workflows.workflowStarts.enqueue({
+      workflowId: "run-none",
+      workflowName: "demo",
+    });
+    const key = "start-scope-key";
+    const peerKey = "start-scope-peer-key";
+    const server = keyedServer({
+      workflows,
+      remoteWorkers: {
+        credentials: [
+          {
+            key,
+            workerId: "worker-a",
+            namespaces: ["team-a"],
+            capabilities: ["starts"],
+          },
+          {
+            key: peerKey,
+            workerId: "worker-b",
+            namespaces: ["team-a"],
+            capabilities: ["starts"],
+          },
+        ],
+      },
+    });
+    const post = (path: string, body: unknown) =>
+      server.handle(
+        new Request(`http://zorya${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...bearer(key) },
+          body: JSON.stringify(body),
+        }),
+      );
+    const missingWorkerId = await post("/api/worker-protocol/claim-starts", {
+      workflowSpecs: [{ name: "demo", versions: [] }],
+      limit: 10,
+    });
+    expect(missingWorkerId.status).toBe(403);
+    const claimed = await post("/api/worker-protocol/claim-starts", {
+      workerId: "worker-a",
+      workflowSpecs: [{ name: "demo", versions: [] }],
+      limit: 10,
+    });
+    expect(claimed.status).toBe(200);
+    const [ownClaim] = (
+      (await claimed.json()) as {
+        starts: Array<{ id: string; workflowId: string; claimToken: string }>;
+      }
+    ).starts;
+    expect(ownClaim).toEqual(expect.objectContaining({ workflowId: "run-a" }));
+
+    const [other] = await workflows.workflowStarts.claim({
+      workflowSpecs: [{ name: "demo", versions: [] }],
+      namespaces: ["team-b"],
+      limit: 1,
+    });
+    const heartbeat = await post(`/api/worker-protocol/heartbeat-start/${other!.id}`, {
+      claimToken: other!.claimToken,
+    });
+    expect(await heartbeat.json()).toEqual({ ok: false });
+
+    const listed = await server.handle(
+      new Request("http://zorya/api/worker-protocol/starts", {
+        headers: bearer(key),
+      }),
+    );
+    const listedStarts = (
+      (await listed.json()) as {
+        starts: Array<{ workflowId: string; claimToken?: string }>;
+      }
+    ).starts;
+    expect(listedStarts.map((start) => start.workflowId)).toEqual(["run-a"]);
+    expect(listedStarts[0]?.claimToken).toBeUndefined();
+
+    const peerMutation = await server.handle(
+      new Request(`http://zorya/api/worker-protocol/complete-start/${ownClaim!.id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...bearer(peerKey) },
+        body: JSON.stringify({ claimToken: ownClaim!.claimToken }),
+      }),
+    );
+    expect(await peerMutation.json()).toEqual({ ok: false });
+
+    const missingNamespace = await post("/api/worker-protocol/start-run", {
+      workerId: "worker-a",
+      workflowId: "run-new",
+      workflowName: "demo",
+      input: {},
+    });
+    expect(missingNamespace.status).toBe(403);
+  });
+
+  it("rotates scoped worker credentials without downtime and binds worker identity", async () => {
+    const credentials = ["rotating-worker-old", "rotating-worker-new"].map((key) => ({
+      key,
+      workerId: "worker-a",
+      namespaces: ["team-a"],
+      capabilities: ["registry" as const],
+    }));
+    const server = keyedServer({ remoteWorkers: { credentials } });
+    for (const key of credentials.map((entry) => entry.key)) {
+      const own = await callWorkerRpc(server, key, "registerWorker", {
+        workerId: "worker-a",
+        capabilities: [],
+        concurrency: 1,
+      });
+      expect(own.status).toBe(200);
+      const forged = await callWorkerRpc(server, key, "registerWorker", {
+        workerId: "worker-b",
+        capabilities: [],
+        concurrency: 1,
+      });
+      expect(forged.status).toBe(403);
+    }
+  });
+
+  it("requires a fence token on scoped worker mutations", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "fenced-run",
+      workflowName: "demo",
+      namespace: "team-a",
+      input: {},
+    });
+    const lock = await storage.tryLock({
+      workflowId: "fenced-run",
+      lockDurationMs: 60_000,
+    });
+    expect(lock.token).toBeDefined();
+    const key = "fenced-worker-key";
+    const server = keyedServer({
+      workflows: queued(storage),
+      remoteWorkers: {
+        credentials: [
+          {
+            key,
+            workerId: "worker-a",
+            namespaces: ["team-a"],
+            capabilities: ["storage"],
+          },
+        ],
+      },
+    });
+    expect((await call(server, "releaseLock", { workflowId: "fenced-run" }, key)).status).toBe(403);
+    expect(
+      (
+        await call(
+          server,
+          "releaseLock",
+          { workflowId: "fenced-run", guard: { fenceToken: lock.token } },
+          key,
+        )
+      ).status,
+    ).toBe(200);
   });
 });
+
+function crossNamespaceParams(method: StorageMethod): Record<string, unknown> {
+  if (method === "listWorkflows") return { namespace: "team-b" };
+  if (method === "createWorkflow") {
+    return {
+      workflowId: "new-other-run",
+      workflowName: "demo",
+      namespace: "team-b",
+      parentWorkflowId: "other-run",
+    };
+  }
+  if (method === "findWorkflowByIdempotencyKey") {
+    return {
+      workflowName: "demo",
+      namespace: "team-b",
+      idempotencyKey: "other",
+      now: new Date(),
+    };
+  }
+  if (method === "batchSaveStepResults") {
+    return { records: [{ workflowId: "other-run" }] };
+  }
+  if (method === "serverTimeMs" || method === "listDueTimers" || method === "findDueSleeps") {
+    return {};
+  }
+  return { workflowId: "other-run" };
+}
+
+function callWorkerRpc(
+  server: ZoryaServer,
+  key: string,
+  method: string,
+  body: Record<string, unknown>,
+): Promise<Response> {
+  return server.handle(rpc({ path: "/rpc/worker", method, body, key }));
+}
 
 describe("worker WebSocket auth", () => {
   it("connects a worker that sends its key", async () => {
     const server = keyedServer();
     const base = listen(server);
-    const socket = new WorkerControlSocket({ url: base, workerId: "w-keyed", apiKey: WORKER_KEY });
+    const socket = new WorkerControlSocket({
+      url: base,
+      workerId: "w-keyed",
+      apiKey: WORKER_KEY,
+    });
     socket.start();
     try {
       await until(() => server.workerWs.isConnected("w-keyed"));
@@ -299,6 +586,70 @@ describe("worker WebSocket auth", () => {
       await until(() => states.filter((s) => s === "reconnecting").length >= 2);
       expect(server.workerWs.isConnected("w-bad")).toBe(false);
       expect(server.workerWs.openSocketCount()).toBe(0);
+    } finally {
+      await socket.stop();
+    }
+  });
+
+  it("binds a scoped credential to its worker id", async () => {
+    const key = "scoped-socket-key";
+    const server = keyedServer({
+      remoteWorkers: {
+        credentials: [
+          {
+            key,
+            workerId: "bound-worker",
+            namespaces: ["team-a"],
+            capabilities: ["starts"],
+          },
+        ],
+      },
+    });
+    const base = listen(server);
+    const states: string[] = [];
+    const socket = new WorkerControlSocket({
+      url: base,
+      workerId: "impersonated-worker",
+      apiKey: key,
+      reconnectDelayMs: 5,
+      onConnectionChange: (state) => states.push(state),
+    });
+    socket.start();
+    try {
+      await until(() => states.filter((state) => state === "reconnecting").length >= 2);
+      expect(server.workerWs.connectedWorkers()).toEqual([]);
+    } finally {
+      await socket.stop();
+    }
+  });
+
+  it("binds a scoped credential's namespaces to its worker socket", async () => {
+    const key = "scoped-socket-namespace-key";
+    const server = keyedServer({
+      remoteWorkers: {
+        credentials: [
+          {
+            key,
+            workerId: "team-a-worker",
+            namespaces: ["team-a"],
+            capabilities: ["starts"],
+          },
+        ],
+      },
+    });
+    const socket = new WorkerControlSocket({
+      url: listen(server),
+      workerId: "team-a-worker",
+      apiKey: key,
+      reconnectDelayMs: 5,
+    });
+    socket.start();
+    try {
+      await until(() => server.workerWs.isConnected("team-a-worker"));
+      expect(server.workerWs.workersForNamespace("team-a")).toEqual(["team-a-worker"]);
+      expect(server.workerWs.workersForNamespace("team-b")).toEqual([]);
+      expect(server.workerWs.workersForNamespace(undefined)).toEqual([]);
+      expect(server.workerWs.connectedWorkers()).toEqual(["team-a-worker"]);
     } finally {
       await socket.stop();
     }
@@ -339,10 +690,18 @@ describe("readiness", () => {
     await until(() => server.serviceStatuses()[0]!.state === "retrying");
     const down = await server.handle(new Request("http://zorya/api/ready"));
     expect(down.status).toBe(503);
-    const downBody = (await down.json()) as { storage: { ok: boolean }; services: unknown[] };
+    const downBody = (await down.json()) as {
+      storage: { ok: boolean };
+      services: unknown[];
+    };
     expect(downBody.storage.ok).toBe(false);
     expect(downBody.services).toEqual([
-      { name: "workflows", state: "retrying", attempts: 1, lastError: "connection refused" },
+      {
+        name: "workflows",
+        state: "retrying",
+        attempts: 1,
+        lastError: "connection refused",
+      },
     ]);
 
     // Still down at the first retry: backoff doubles.
@@ -392,7 +751,11 @@ describe("readiness", () => {
 describe("browser auth", () => {
   it("passes authenticated SSE responses through the security response hook", async () => {
     const storage = new InMemoryWorkflowStorage();
-    await storage.createWorkflow({ workflowId: "wf-hook", workflowName: "demo", input: {} });
+    await storage.createWorkflow({
+      workflowId: "wf-hook",
+      workflowName: "demo",
+      input: {},
+    });
     const baseSecurity = createApiKeySecurity({
       operatorAuth: new Auth({ apiKeys: [OPERATOR_KEY] }),
       workerAuth: new Auth({ apiKeys: [] }),
@@ -415,7 +778,9 @@ describe("browser auth", () => {
       logger: quietLogger,
     });
     const response = await server.handle(
-      new Request("http://zorya/api/runs/wf-hook/events", { headers: bearer(OPERATOR_KEY) }),
+      new Request("http://zorya/api/runs/wf-hook/events", {
+        headers: bearer(OPERATOR_KEY),
+      }),
     );
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     expect(response.headers.get("x-security-response-hook")).toBe("applied");
@@ -424,7 +789,11 @@ describe("browser auth", () => {
 
   it("streams run events over fetch-based SSE with an API key", async () => {
     const storage = new InMemoryWorkflowStorage();
-    await storage.createWorkflow({ workflowId: "wf-sse", workflowName: "demo", input: {} });
+    await storage.createWorkflow({
+      workflowId: "wf-sse",
+      workflowName: "demo",
+      input: {},
+    });
     const server = new ZoryaServer({
       workflows: new ProbeWorkflows(storage),
       apiKeys: [OPERATOR_KEY],
@@ -454,7 +823,11 @@ describe("browser auth", () => {
 
   it("serves the public signal page with the token bearer alone", async () => {
     const storage = new InMemoryWorkflowStorage();
-    await storage.createWorkflow({ workflowId: "wf-sig", workflowName: "demo", input: {} });
+    await storage.createWorkflow({
+      workflowId: "wf-sig",
+      workflowName: "demo",
+      input: {},
+    });
     const server = new ZoryaServer({
       workflows: new ProbeWorkflows(storage),
       apiKeys: [OPERATOR_KEY],
@@ -463,7 +836,10 @@ describe("browser auth", () => {
     const minted = await server.handle(
       new Request("http://zorya/api/runs/wf-sig/signals/approve/token", {
         method: "POST",
-        headers: { "content-type": "application/json", ...bearer(OPERATOR_KEY) },
+        headers: {
+          "content-type": "application/json",
+          ...bearer(OPERATOR_KEY),
+        },
         body: JSON.stringify({ expiresInMs: 60_000 }),
       }),
     );
@@ -475,7 +851,9 @@ describe("browser auth", () => {
 
     const describe = (key: string) =>
       server.handle(
-        new Request(`http://zorya/api/signal-tokens/${tokenId}/describe`, { headers: bearer(key) }),
+        new Request(`http://zorya/api/signal-tokens/${tokenId}/describe`, {
+          headers: bearer(key),
+        }),
       );
     expect((await describe(tokenBearer)).status).toBe(200);
     // The operator key is not a token bearer.
@@ -496,7 +874,11 @@ describe("graceful stop", () => {
   it("leaves no timers, sockets or open streams", async () => {
     const clock = FakeWallClock.create(0);
     const storage = new InMemoryWorkflowStorage();
-    await storage.createWorkflow({ workflowId: "wf-open", workflowName: "demo", input: {} });
+    await storage.createWorkflow({
+      workflowId: "wf-open",
+      workflowName: "demo",
+      input: {},
+    });
     const workflows = new ProbeWorkflows(storage);
     const server = new ZoryaServer({
       workflows,
@@ -539,7 +921,11 @@ describe("graceful stop", () => {
     const workflows = new ProbeWorkflows(storage);
     let release!: () => void;
     workflows.hold = new Promise<void>((r) => (release = r));
-    const server = new ZoryaServer({ workflows, apiKeys: [OPERATOR_KEY], logger: quietLogger });
+    const server = new ZoryaServer({
+      workflows,
+      apiKeys: [OPERATOR_KEY],
+      logger: quietLogger,
+    });
     const handle = server.listen({ port: 0, hostname: "127.0.0.1" });
     const base = `http://127.0.0.1:${handle.port}`;
     await server.ready();
@@ -557,8 +943,13 @@ describe("graceful stop", () => {
     });
     // New requests are refused while draining; probes still answer.
     expect(
-      (await server.handle(new Request("http://zorya/api/runs", { headers: bearer(OPERATOR_KEY) })))
-        .status,
+      (
+        await server.handle(
+          new Request("http://zorya/api/runs", {
+            headers: bearer(OPERATOR_KEY),
+          }),
+        )
+      ).status,
     ).toBe(503);
     await new Promise((r) => setTimeout(r, 10));
     expect(stopped).toBe(false);

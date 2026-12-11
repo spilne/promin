@@ -75,6 +75,10 @@ function manualRun() {
   };
   return {
     out,
+    pushEvent(event: AgentEvent) {
+      events.push(event);
+      poke();
+    },
     push(delta: string) {
       events.push({ type: "text-delta", delta });
       poke();
@@ -92,6 +96,47 @@ function manualRun() {
     cancelled: () => cancelled,
   };
 }
+
+describe("TurnStreamHub — guardrail events", () => {
+  it("streams only the safe guardrail observation fields", async () => {
+    const hub = new TurnStreamHub();
+    const run = manualRun();
+    const stream = hub.start({
+      id: "turn-guardrail",
+      owner,
+      out: run.out,
+      meta: { threadId: owner.threadId },
+      announce: false,
+    });
+    const response = hub.respond({ stream, fromSeq: 0, onDisconnect: "detach" });
+    const reader = frameReader(response);
+
+    run.pushEvent({
+      type: "guardrail-checked",
+      guardrailId: "pii",
+      stage: "input",
+      action: "block",
+      startedAt: 1,
+      durationMs: 2,
+      reason: "PII detected",
+      metadata: { categories: "email", matchCount: 1 },
+    });
+    await settle();
+    run.finish("safe answer");
+
+    const frames = await reader.rest();
+    expect(frames.find((frame) => frame.event === "guardrail-checked")?.data).toEqual({
+      guardrailId: "pii",
+      stage: "input",
+      action: "block",
+      reason: "PII detected",
+      metadata: { categories: "email", matchCount: 1 },
+    });
+    expect(
+      JSON.stringify(frames.find((frame) => frame.event === "guardrail-checked")),
+    ).not.toContain("content");
+  });
+});
 
 interface Frame {
   id?: string;

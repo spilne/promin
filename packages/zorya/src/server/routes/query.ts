@@ -8,7 +8,8 @@
 // Response (504): "timeout" — no worker replied within the timeout
 // Response (500): handler-throw "{ ok: false, error }" surfaced as 500
 //
-// The route broadcasts a `query` command to every connected worker.
+// The route broadcasts a `query` command to every connected worker whose
+// credential covers the run namespace.
 // Workers without handlers for the run reply `{ hosted: false }`; a worker
 // with handlers answers with them, saying whether it holds the run now
 // (`live`) or keeps a suspended run's handlers, and when its execution
@@ -37,11 +38,8 @@ const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
 
 export interface QueryRouteDeps {
   readonly workerWs: WorkerWebSocketServer;
-  /**
-   * Run status, checked before answering from a suspended run's handlers.
-   * Without it, the latest suspended host answers.
-   */
-  readonly storage?: Pick<WorkflowStorage, "loadWorkflowStatus">;
+  /** Run identity and status, used for namespace routing and suspended handlers. */
+  readonly storage: WorkflowStorage;
   /** Time source for the overall query timeout. Default: `SystemWallClock`. */
   readonly clock?: WallClock;
 }
@@ -65,7 +63,8 @@ export function queryRun(deps: QueryRouteDeps) {
     const body = await parseBody({ req, schema: QueryRunRequestSchema });
     const timeoutMs = body.timeoutMs ?? DEFAULT_QUERY_TIMEOUT_MS;
 
-    const workers = workerWs.connectedWorkers();
+    const state = await storage.loadWorkflow(workflowId);
+    const workers = workerWs.workersForNamespace(state?.namespace);
     if (workers.length === 0) {
       return jsonError(
         404,

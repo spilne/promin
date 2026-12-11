@@ -9,8 +9,19 @@ export {
   STEP_LIMIT_ANSWER,
   StructuredOutputParseError,
 } from "./agent-action.ts";
+export {
+  AGENT_STREAM_BYTES_METADATA_KEY,
+  AGENT_STREAM_PROTOCOL_CAPABILITY,
+  AGENT_STREAM_PROTOCOL_METADATA_KEY,
+  AGENT_STREAM_PROTOCOL_VERSION,
+  AGENT_STREAM_STATE_METADATA_KEY,
+  reconstructDurableAgentText,
+  WORKER_AGENT_EVENTS_STREAM,
+  type DurableAgentEventBatch,
+} from "./durable-agent-events.ts";
 export type {
   AgentActionConfig,
+  AgentGuardrailsConfig,
   AgentEngineConfig,
   AgentFinishReason,
   AgentInput,
@@ -23,6 +34,47 @@ export type {
   TurnTranscript,
   TurnUsageRecorder,
 } from "./agent-action.ts";
+
+// Guardrails — provider-neutral input, stream, and output policy boundaries.
+export {
+  executeGuardrails,
+  GuardrailBlockedError,
+  GuardrailExecutionError,
+  normalizeGuardrailMetadata,
+} from "./guardrails/execute-guardrails.ts";
+export type { ExecuteGuardrailsParams } from "./guardrails/execute-guardrails.ts";
+export type {
+  Guardrail,
+  GuardrailAction,
+  GuardrailContext,
+  GuardrailDecision,
+  GuardrailErrorMode,
+  GuardrailMetadata,
+  GuardrailMetadataValue,
+  GuardrailObservation,
+  GuardrailObservationAction,
+  GuardrailObservationRecorder,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "./guardrails/types.ts";
+export { piiGuardrail } from "./guardrails/pii-guardrail.ts";
+export type {
+  PiiCategory,
+  PiiGuardrailAction,
+  PiiGuardrailOptions,
+  PiiInputGuardrailOptions,
+  PiiOutputGuardrailOptions,
+  PiiStreamGuardrailOptions,
+} from "./guardrails/pii-guardrail.ts";
+export { promptInjectionGuardrail } from "./guardrails/prompt-injection-guardrail.ts";
+export type {
+  PromptInjectionGuardrailOptions,
+  PromptInjectionInputOptions,
+  PromptInjectionOutputOptions,
+  PromptInjectionStreamOptions,
+} from "./guardrails/prompt-injection-guardrail.ts";
+export { moderationGuardrail } from "./guardrails/moderation-guardrail.ts";
+export type { ModerationGuardrailOptions } from "./guardrails/moderation-guardrail.ts";
 
 // Budgets — per-turn, call-tree, thread and namespace spend limits.
 export {
@@ -693,6 +745,15 @@ export type {
   McpClient,
   McpContentBlock,
   McpHttpServerRecipe,
+  McpOAuthProvider,
+  McpOAuthProviderFactory,
+  McpPromptArgument,
+  McpPromptDefinition,
+  McpPromptMessage,
+  McpPromptResult,
+  McpResourceContent,
+  McpResourceDefinition,
+  McpResourceTemplateDefinition,
   McpServerConfig,
   McpServerRecipe,
   McpServerRefRecipe,
@@ -723,10 +784,13 @@ export {
 } from "./mcp/mcp-tools.ts";
 export { mcpToolName, PROVIDER_TOOL_NAME } from "./mcp/mcp-tool-name.ts";
 export {
+  completeMcpOAuth,
   connectMcpClient,
   createMcpTransport,
   DEFAULT_MCP_MAX_RESPONSE_BYTES,
+  MAX_LISTED_MCP_ITEMS,
   MAX_LISTED_TOOLS,
+  MAX_MCP_LIST_PAGES,
   MAX_TOOL_LIST_PAGES,
   McpResponseTooLargeError,
 } from "./mcp/mcp-client.ts";
@@ -737,6 +801,7 @@ export {
 } from "./mcp/mcp-stdio-transport.ts";
 export { McpInputValidators, sanitizeValidationSchema } from "./mcp/mcp-schema-validator.ts";
 export {
+  McpCapabilityUnsupportedError,
   McpClientPool,
   McpCredentialRotatedError,
   McpPoolClosedError,

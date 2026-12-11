@@ -202,6 +202,117 @@ export class PostgresSecurityStore implements SecurityStore {
     );
   }
 
+  async replaceProviderAccessBindings(params: {
+    readonly providerId: string;
+    readonly userId: string;
+    readonly bindings: ReadonlyArray<{ readonly namespaceId: string; readonly accessRole: string }>;
+  }): Promise<void> {
+    const providerId = requiredString(params.providerId, "provider id");
+    const userId = requiredString(params.userId, "user id");
+    const bindings = normalizeInitialBindings(params.bindings);
+    await this.db.transaction(async (rawTx) => {
+      const tx = rawTx as unknown as DrizzleDb;
+      await this.assertActiveSubject(tx, { kind: "user", id: userId }, "Unknown or disabled user");
+      await execRaw(
+        tx,
+        sql`DELETE FROM zorya_security_data.zsec_provider_access_binding WHERE provider_id=${providerId} AND user_id=${userId}`,
+      );
+      for (const binding of bindings) {
+        await execRaw(
+          tx,
+          sql`INSERT INTO zorya_security_data.zsec_provider_access_binding(provider_id,user_id,namespace_id,access_role) VALUES (${providerId},${userId},${binding.namespaceId},${binding.accessRole})`,
+        );
+      }
+    });
+  }
+
+  async listProviderAccessBindings(userId: string): Promise<ReadonlyArray<SubjectAccessBinding>> {
+    const id = requiredString(userId, "user id");
+    const rows = await execRaw(
+      this.db,
+      sql`SELECT namespace_id,access_role FROM zorya_security_data.zsec_provider_access_binding WHERE user_id=${id} ORDER BY namespace_id,access_role`,
+    );
+    return rows.map((row) =>
+      freeze({
+        subject: freeze({ kind: "user" as const, id }),
+        namespaceId: row.namespace_id as string,
+        accessRole: row.access_role as string,
+      }),
+    );
+  }
+
+  async bootstrapProviderAdmin(params: {
+    readonly userId: string;
+    readonly identity: Omit<ProviderIdentity, "userId">;
+    readonly email: string;
+    readonly audit: SecurityAuditRecord;
+    readonly outbox?: { readonly nextAttemptAt: number };
+  }): Promise<{ user: SecurityUser; identity: ProviderIdentity; created: boolean }> {
+    const userId = requiredString(params.userId, "user id");
+    const identity = freeze({ ...normalizeProviderIdentity(params.identity), userId });
+    const email = normalizeEmail(params.email);
+    const audit = normalizeAuditRecord(params.audit);
+    validateBootstrapAdminAudit(audit, identity, email);
+    const outbox = params.outbox && pendingAuditOutbox(audit.id, params.outbox.nextAttemptAt);
+    return this.db.transaction(async (rawTx) => {
+      const tx = rawTx as unknown as DrizzleDb;
+      await lock(tx, `provider:${identity.providerId}:${identity.issuer}:${identity.subject}`);
+      await lock(tx, `subject:user:${userId}`);
+      const [providerRow] = await execRaw(
+        tx,
+        sql`SELECT p.user_id,u.email,s.status FROM zorya_security_data.zsec_provider_identity p JOIN zorya_security_data.zsec_user u ON u.id=p.user_id JOIN zorya_security_data.zsec_subject s ON s.kind='user' AND s.id=u.id WHERE p.provider_id=${identity.providerId} AND p.issuer=${identity.issuer} AND p.subject=${identity.subject}`,
+      );
+      if (providerRow && providerRow.user_id !== userId) {
+        throw new Error("Provider identity belongs to another user");
+      }
+      const [userRow] = await execRaw(
+        tx,
+        sql`SELECT u.id,u.email,s.status FROM zorya_security_data.zsec_user u JOIN zorya_security_data.zsec_subject s ON s.kind='user' AND s.id=u.id WHERE u.id=${userId}`,
+      );
+      if (userRow?.status === "disabled" || providerRow?.status === "disabled") {
+        throw new Error("Bootstrap user is disabled");
+      }
+      const created = userRow === undefined;
+      if (created) {
+        const now = await this.now(tx);
+        await execRaw(
+          tx,
+          sql`INSERT INTO zorya_security_data.zsec_subject(kind,id,status,created_at,updated_at) VALUES ('user',${userId},'active',${now},${now})`,
+        );
+        await execRaw(
+          tx,
+          sql`INSERT INTO zorya_security_data.zsec_user(subject_kind,id,email) VALUES ('user',${userId},${email})`,
+        );
+      } else {
+        await execRaw(
+          tx,
+          sql`UPDATE zorya_security_data.zsec_user SET email=${email} WHERE id=${userId}`,
+        );
+      }
+      if (!providerRow) {
+        const [sameProvider] = await execRaw(
+          tx,
+          sql`SELECT 1 FROM zorya_security_data.zsec_provider_identity WHERE provider_id=${identity.providerId} AND user_id=${userId}`,
+        );
+        if (sameProvider) throw new Error("User already has another identity for this provider");
+        await execRaw(
+          tx,
+          sql`INSERT INTO zorya_security_data.zsec_provider_identity(provider_id,issuer,subject,user_id) VALUES (${identity.providerId},${identity.issuer},${identity.subject},${userId})`,
+        );
+      }
+      await execRaw(
+        tx,
+        sql`INSERT INTO zorya_security_data.zsec_access_binding(subject_kind,subject_id,namespace_id,access_role) VALUES ('user',${userId},${ORG_WIDE_NAMESPACE},'admin') ON CONFLICT DO NOTHING`,
+      );
+      await this.appendAuditInTx(tx, audit, outbox);
+      return {
+        user: freeze({ id: userId, email, status: "active" as const }),
+        identity,
+        created,
+      };
+    });
+  }
+
   async putGroup(value: AccessGroup): Promise<void> {
     const group = normalizeGroup(value);
     await this.db.transaction(async (rawTx) => {
@@ -332,14 +443,23 @@ export class PostgresSecurityStore implements SecurityStore {
           ) AS groups,
           COALESCE(
             (
-              SELECT pg_catalog.array_agg(DISTINCT b.access_role ORDER BY b.access_role)
-              FROM zorya_security_data.zsec_access_binding b
+              SELECT pg_catalog.array_agg(DISTINCT roles.access_role ORDER BY roles.access_role)
+              FROM (
+                SELECT b.access_role
+                FROM zorya_security_data.zsec_access_binding b
+                WHERE b.namespace_id IN (${namespaceId},${ORG_WIDE_NAMESPACE})
+                  AND (
+                    (b.subject_kind=${subject.kind} AND b.subject_id=${subject.id})
+                    OR (b.subject_kind='group' AND b.subject_id IN (SELECT group_id FROM active_groups))
+                  )
+                UNION ALL
+                SELECT p.access_role
+                FROM zorya_security_data.zsec_provider_access_binding p
+                WHERE ${subject.kind}='user'
+                  AND p.user_id=${subject.id}
+                  AND p.namespace_id IN (${namespaceId},${ORG_WIDE_NAMESPACE})
+              ) roles
               WHERE EXISTS (SELECT 1 FROM active_subject)
-                AND b.namespace_id IN (${namespaceId},${ORG_WIDE_NAMESPACE})
-                AND (
-                  (b.subject_kind=${subject.kind} AND b.subject_id=${subject.id})
-                  OR (b.subject_kind='group' AND b.subject_id IN (SELECT group_id FROM active_groups))
-                )
             ),
             ARRAY[]::pg_catalog.text[]
           ) AS access_roles
@@ -564,7 +684,7 @@ export class PostgresSecurityStore implements SecurityStore {
       }
       await execRaw(
         tx,
-        sql`INSERT INTO zorya_security_data.zsec_session(token_hash,principal_kind,principal_id,created_at,expires_at,csrf_token_hash,revoked_at,auth_method) VALUES (${session.tokenHash},${session.principal.kind},${session.principal.id},${session.createdAt},${session.expiresAt},${session.csrfTokenHash ?? null},${session.revokedAt ?? null},${session.authMethod})`,
+        sql`INSERT INTO zorya_security_data.zsec_session(token_hash,principal_kind,principal_id,created_at,expires_at,csrf_token_hash,revoked_at,auth_method,provider_id,provider_issuer,provider_subject,provider_validated_at) VALUES (${session.tokenHash},${session.principal.kind},${session.principal.id},${session.createdAt},${session.expiresAt},${session.csrfTokenHash ?? null},${session.revokedAt ?? null},${session.authMethod},${session.providerIdentity?.providerId ?? null},${session.providerIdentity?.issuer ?? null},${session.providerIdentity?.subject ?? null},${session.providerIdentity?.validatedAt ?? null})`,
       );
     });
   }
@@ -577,6 +697,22 @@ export class PostgresSecurityStore implements SecurityStore {
       sql`SELECT x.* FROM zorya_security_data.zsec_session x JOIN zorya_security_data.zsec_subject s ON s.kind=x.principal_kind AND s.id=x.principal_id AND s.status='active' WHERE x.token_hash=${hash} AND x.revoked_at IS NULL AND x.invalidated_at IS NULL AND x.expires_at>${now}`,
     );
     return row && sessionFromRow(row);
+  }
+
+  async markSessionProviderValidated(params: {
+    readonly tokenHash: string;
+    readonly validatedAt: number;
+  }): Promise<void> {
+    const tokenHash = requiredString(
+      params.tokenHash,
+      "session token hash",
+      SECURITY_STORE_LIMITS.hash,
+    );
+    const validatedAt = integerMs(params.validatedAt, "provider validation time");
+    await execRaw(
+      this.db,
+      sql`UPDATE zorya_security_data.zsec_session SET provider_validated_at=${validatedAt} WHERE token_hash=${tokenHash} AND auth_method='oidc' AND provider_id IS NOT NULL`,
+    );
   }
 
   async revokeSession(params: {
@@ -931,60 +1067,108 @@ export class PostgresSecurityStore implements SecurityStore {
     const audit = normalizeAuditRecord(params.audit);
     validateBreakGlassAudit(audit, grant, "break-glass.created");
     const outbox = params.outbox && pendingAuditOutbox(audit.id, params.outbox.nextAttemptAt);
-    return this.db.transaction(async (rawTx) => {
-      const tx = rawTx as unknown as DrizzleDb;
-      await lock(tx, `break-glass:${grant.id}`);
-      await lock(tx, `break-glass-token:${grant.tokenHash}`);
-      await lock(tx, `session:${grant.tokenHash}`);
-      await this.assertActiveSubject(
-        tx,
-        grant.principal,
-        `Unknown or disabled ${grant.principal.kind}`,
-      );
-      const [tokenGrant] = await execRaw(
-        tx,
-        sql`SELECT id FROM zorya_security_data.zsec_break_glass_grant WHERE token_hash=${grant.tokenHash}`,
-      );
-      if (tokenGrant && tokenGrant.id !== grant.id)
-        throw new Error(
-          `Break-glass token hash is already used by grant: ${tokenGrant.id as string}`,
+    const create = () =>
+      this.db.transaction(async (rawTx) => {
+        const tx = rawTx as unknown as DrizzleDb;
+        // Effective admin access participates in this transaction. Serializable
+        // isolation makes a concurrent binding or membership removal abort one
+        // side instead of minting a latent credential from a stale snapshot.
+        await execRaw(tx, sql`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`);
+        await lock(tx, `break-glass:${grant.id}`);
+        await lock(tx, `break-glass-token:${grant.tokenHash}`);
+        await lock(tx, `session:${grant.tokenHash}`);
+        await this.assertActiveSubject(
+          tx,
+          grant.principal,
+          `Unknown or disabled ${grant.principal.kind}`,
         );
-      const [existingGrant] = await execRaw(
-        tx,
-        sql`SELECT * FROM zorya_security_data.zsec_break_glass_grant WHERE id=${grant.id}`,
-      );
-      const [existingSession] = await execRaw(
-        tx,
-        sql`SELECT * FROM zorya_security_data.zsec_session WHERE token_hash=${session.tokenHash}`,
-      );
-      const [existingAudit] = await execRaw(
-        tx,
-        sql`SELECT * FROM zorya_security_data.zsec_audit_record WHERE id=${audit.id}`,
-      );
-      if (existingGrant || existingSession || existingAudit) {
-        if (
-          existingGrant &&
-          existingSession &&
-          existingAudit &&
-          recordsEqual(grantFromRow(existingGrant), grant) &&
-          recordsEqual(sessionFromRow(existingSession), session) &&
-          recordsEqual(auditFromRow(existingAudit), audit) &&
-          (await this.existingOutboxMatches(tx, audit.id, outbox))
-        )
-          return "already-exists";
-        throw new Error("Conflicting or incomplete break-glass transaction");
+        const [adminAccess] = await execRaw(
+          tx,
+          sql`SELECT 1
+            WHERE EXISTS (
+              SELECT 1
+              FROM zorya_security_data.zsec_access_binding b
+              WHERE b.namespace_id=${ORG_WIDE_NAMESPACE}
+                AND b.access_role='admin'
+                AND (
+                  (b.subject_kind=${grant.principal.kind} AND b.subject_id=${grant.principal.id})
+                  OR (
+                    b.subject_kind='group'
+                    AND EXISTS (
+                      SELECT 1
+                      FROM zorya_security_data.zsec_group_membership m
+                      JOIN zorya_security_data.zsec_subject g
+                        ON g.kind='group' AND g.id=m.group_id AND g.status='active'
+                      WHERE m.group_id=b.subject_id
+                        AND m.subject_kind=${grant.principal.kind}
+                        AND m.subject_id=${grant.principal.id}
+                    )
+                  )
+                )
+            ) OR EXISTS (
+              SELECT 1
+              FROM zorya_security_data.zsec_provider_access_binding p
+              WHERE ${grant.principal.kind}='user'
+                AND p.user_id=${grant.principal.id}
+                AND p.namespace_id=${ORG_WIDE_NAMESPACE}
+                AND p.access_role='admin'
+            )`,
+        );
+        if (!adminAccess) {
+          throw new Error("Break-glass principal must hold org-wide admin access");
+        }
+        const [tokenGrant] = await execRaw(
+          tx,
+          sql`SELECT id FROM zorya_security_data.zsec_break_glass_grant WHERE token_hash=${grant.tokenHash}`,
+        );
+        if (tokenGrant && tokenGrant.id !== grant.id)
+          throw new Error(
+            `Break-glass token hash is already used by grant: ${tokenGrant.id as string}`,
+          );
+        const [existingGrant] = await execRaw(
+          tx,
+          sql`SELECT * FROM zorya_security_data.zsec_break_glass_grant WHERE id=${grant.id}`,
+        );
+        const [existingSession] = await execRaw(
+          tx,
+          sql`SELECT * FROM zorya_security_data.zsec_session WHERE token_hash=${session.tokenHash}`,
+        );
+        const [existingAudit] = await execRaw(
+          tx,
+          sql`SELECT * FROM zorya_security_data.zsec_audit_record WHERE id=${audit.id}`,
+        );
+        if (existingGrant || existingSession || existingAudit) {
+          if (
+            existingGrant &&
+            existingSession &&
+            existingAudit &&
+            recordsEqual(grantFromRow(existingGrant), grant) &&
+            recordsEqual(sessionFromRow(existingSession), session) &&
+            recordsEqual(auditFromRow(existingAudit), audit) &&
+            (await this.existingOutboxMatches(tx, audit.id, outbox))
+          )
+            return "already-exists";
+          throw new Error("Conflicting or incomplete break-glass transaction");
+        }
+        await execRaw(
+          tx,
+          sql`INSERT INTO zorya_security_data.zsec_break_glass_grant(id,principal_kind,principal_id,token_hash,reason,created_by,created_at,expires_at,revoked_at) VALUES (${grant.id},${grant.principal.kind},${grant.principal.id},${grant.tokenHash},${grant.reason},${grant.createdBy},${grant.createdAt},${grant.expiresAt},NULL)`,
+        );
+        await execRaw(
+          tx,
+          sql`INSERT INTO zorya_security_data.zsec_session(token_hash,principal_kind,principal_id,created_at,expires_at,csrf_token_hash,revoked_at,auth_method) VALUES (${session.tokenHash},${session.principal.kind},${session.principal.id},${session.createdAt},${session.expiresAt},${session.csrfTokenHash ?? null},NULL,'break-glass')`,
+        );
+        await this.appendAuditInTx(tx, audit, outbox);
+        return "created";
+      });
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await create();
+      } catch (error) {
+        if (!isSerializationFailure(error) || attempt === 2) throw error;
       }
-      await execRaw(
-        tx,
-        sql`INSERT INTO zorya_security_data.zsec_break_glass_grant(id,principal_kind,principal_id,token_hash,reason,created_by,created_at,expires_at,revoked_at) VALUES (${grant.id},${grant.principal.kind},${grant.principal.id},${grant.tokenHash},${grant.reason},${grant.createdBy},${grant.createdAt},${grant.expiresAt},NULL)`,
-      );
-      await execRaw(
-        tx,
-        sql`INSERT INTO zorya_security_data.zsec_session(token_hash,principal_kind,principal_id,created_at,expires_at,csrf_token_hash,revoked_at,auth_method) VALUES (${session.tokenHash},${session.principal.kind},${session.principal.id},${session.createdAt},${session.expiresAt},${session.csrfTokenHash ?? null},NULL,'break-glass')`,
-      );
-      await this.appendAuditInTx(tx, audit, outbox);
-      return "created";
-    });
+    }
+    throw new Error("Break-glass issuance retry exhausted");
   }
 
   async getBreakGlassGrant(id: string): Promise<BreakGlassGrant | undefined> {
@@ -1204,6 +1388,15 @@ function sessionFromRow(row: DbRow): SecuritySession {
     ...(row.revoked_at !== null &&
       row.revoked_at !== undefined && { revokedAt: Number(row.revoked_at) }),
     authMethod: row.auth_method as SecuritySession["authMethod"],
+    ...(row.provider_id !== null &&
+      row.provider_id !== undefined && {
+        providerIdentity: freeze({
+          providerId: row.provider_id as string,
+          issuer: row.provider_issuer as string,
+          subject: row.provider_subject as string,
+          validatedAt: Number(row.provider_validated_at),
+        }),
+      }),
   });
 }
 
@@ -1623,6 +1816,7 @@ function normalizeSession(value: SecuritySession): SecuritySession {
   const authMethod = source.authMethod;
   const csrf = source.csrfTokenHash;
   const revoked = source.revokedAt;
+  const providerIdentity = source.providerIdentity;
   if (authMethod !== "oidc" && authMethod !== "service-account" && authMethod !== "break-glass")
     throw new TypeError("invalid session auth method");
   const row: SecuritySession = freeze({
@@ -1637,9 +1831,28 @@ function normalizeSession(value: SecuritySession): SecuritySession {
       revokedAt: integerMs(revoked, "session revoked at"),
     }),
     authMethod,
+    ...(providerIdentity !== undefined && {
+      providerIdentity: normalizeSessionProviderIdentity(providerIdentity),
+    }),
   });
+  if (authMethod !== "oidc" && row.providerIdentity !== undefined)
+    throw new TypeError("Only OIDC sessions may carry provider identity");
   if (row.expiresAt <= row.createdAt) throw new TypeError("session expiry must follow creation");
   return row;
+}
+
+function normalizeSessionProviderIdentity(
+  value: unknown,
+): NonNullable<SecuritySession["providerIdentity"]> {
+  if (!value || typeof value !== "object")
+    throw new TypeError("provider identity must be an object");
+  const source = value as Record<string, unknown>;
+  return freeze({
+    providerId: requiredString(source.providerId, "provider id"),
+    issuer: requiredString(source.issuer, "provider issuer", SECURITY_STORE_LIMITS.issuer),
+    subject: requiredString(source.subject, "provider subject"),
+    validatedAt: integerMs(source.validatedAt, "provider validation time"),
+  });
 }
 
 function normalizeAuditRecord(value: SecurityAuditRecord): SecurityAuditRecord {
@@ -1878,6 +2091,46 @@ function validateBreakGlassAudit(
     throw new TypeError("break-glass audit does not identify the grant and principal");
 }
 
+function validateBootstrapAdminAudit(
+  audit: SecurityAuditRecord,
+  identity: ProviderIdentity,
+  email: string,
+): void {
+  const metadata = audit.metadata;
+  if (
+    audit.event !== "identity.bootstrap-admin" ||
+    audit.namespaceId !== ORG_WIDE_NAMESPACE ||
+    audit.actor?.kind !== "operator" ||
+    audit.effective?.kind !== "user" ||
+    audit.effective.id !== identity.userId ||
+    audit.decision?.allowed !== true ||
+    metadata?.providerId !== identity.providerId ||
+    metadata.issuer !== identity.issuer ||
+    metadata.subject !== identity.subject ||
+    !bootstrapEmailMatches(metadata.email, email) ||
+    metadata.createdBy !== audit.actor.id ||
+    !isBootstrapReason(metadata.reason)
+  )
+    throw new TypeError("bootstrap-admin audit does not identify the provider user");
+}
+
+function bootstrapEmailMatches(value: unknown, email: string): boolean {
+  try {
+    return normalizeEmail(value) === email;
+  } catch {
+    return false;
+  }
+}
+
+function isBootstrapReason(value: unknown): boolean {
+  try {
+    requiredString(value, "bootstrap reason", SECURITY_STORE_LIMITS.reason);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function samePrincipal(a: SecurityPrincipalRef, b: SecurityPrincipalRef): boolean {
   return a.kind === b.kind && a.id === b.id;
 }
@@ -1921,4 +2174,13 @@ function isNumericOverflow(error: unknown): boolean {
     ((error as { code?: unknown }).code === "22003" ||
       (error as { code?: unknown }).code === "23514")
   );
+}
+
+function isSerializationFailure(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth += 1) {
+    if ((current as { code?: unknown }).code === "40001") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }

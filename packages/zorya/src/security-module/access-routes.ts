@@ -64,6 +64,7 @@ export function mountAccessRoutes(params: {
   readonly store: SecurityStore;
   readonly credentialPepper: string;
   readonly clock: WallClock;
+  readonly linkedIdentities?: { unlinkAllForUser(userId: string): Promise<void> | void };
 }): void {
   const user = orgTarget({ kind: "user", idParam: "id" });
   const serviceAccount = orgTarget({ kind: "service-account", idParam: "id" });
@@ -119,6 +120,7 @@ export function mountAccessRoutes(params: {
     }),
     handler: async (_req, route) => {
       await params.store.setUserStatus({ id: route.id!, status: "disabled" });
+      await params.linkedIdentities?.unlinkAllForUser(route.id!);
       return noContent();
     },
   });

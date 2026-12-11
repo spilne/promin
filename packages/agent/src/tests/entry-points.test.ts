@@ -11,6 +11,12 @@ import { describe, it, expect } from "bun:test";
 import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
+import type { AgentGuardrailsConfig, Guardrail, GuardrailObservation } from "../index.ts";
+import type {
+  AgentGuardrailsConfig as BrowserAgentGuardrailsConfig,
+  Guardrail as BrowserGuardrail,
+  GuardrailObservation as BrowserGuardrailObservation,
+} from "../browser.ts";
 
 const SRC = resolve(import.meta.dir, "..");
 const PACKAGE = resolve(SRC, "..");
@@ -87,6 +93,28 @@ function externalImports(entry: string): string[] {
 }
 
 describe("entry points", () => {
+  it("exports the guardrail runtime and types from the root and browser entries", async () => {
+    const root = await import("../index.ts");
+    const browser = await import("../browser.ts");
+    for (const entry of [root, browser]) {
+      expect(entry).toHaveProperty("executeGuardrails");
+      expect(entry).toHaveProperty("normalizeGuardrailMetadata");
+      expect(entry).toHaveProperty("GuardrailBlockedError");
+      expect(entry).toHaveProperty("GuardrailExecutionError");
+      expect(entry).toHaveProperty("piiGuardrail");
+      expect(entry).toHaveProperty("promptInjectionGuardrail");
+      expect(entry).toHaveProperty("moderationGuardrail");
+    }
+
+    const rootTypes: [AgentGuardrailsConfig?, Guardrail<string>?, GuardrailObservation?] = [];
+    const browserTypes: [
+      BrowserAgentGuardrailsConfig?,
+      BrowserGuardrail<string>?,
+      BrowserGuardrailObservation?,
+    ] = [];
+    expect(rootTypes).toEqual(browserTypes);
+  });
+
   it("./browser loads no Node or Bun built-in", () => {
     const runtime = externalImports(ENTRIES["./browser"]!).filter((line) =>
       isRuntimeModule(line.split(" -> ")[1]!),

@@ -262,6 +262,38 @@ describe("agent trace export — GenAI semantic conventions", () => {
     });
   });
 
+  it("exports content-free guardrail spans with bounded decision metadata", () => {
+    const { exporter, named } = sdkExporter();
+    exporter.exportTurn({
+      trace: {
+        ...SAMPLE_TRACE,
+        spans: [
+          {
+            kind: "guardrail",
+            step: 0,
+            guardrailId: "input-policy",
+            stage: "input",
+            action: "transform",
+            startedAt: 101,
+            durationMs: 2,
+            reason: "normalized",
+            metadata: { classifier: "local" },
+          },
+        ],
+      },
+      context: SAMPLE_CONTEXT,
+    });
+
+    const attrs = attrsOf(named("promin.guardrail input-policy")[0]);
+    expect(attrs).toMatchObject({
+      "promin.guardrail.id": "input-policy",
+      "promin.guardrail.stage": "input",
+      "promin.guardrail.action": "transform",
+      "promin.guardrail.reason": "normalized",
+      "promin.guardrail.metadata": JSON.stringify({ classifier: "local" }),
+    });
+  });
+
   it("applies the attribute filter and hashes identifiers unless asked for raw ones", () => {
     const filtered = sdkExporter({
       filterAttribute: (key, value) => (key === "promin.resource.id" ? undefined : value),

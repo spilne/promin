@@ -5,11 +5,16 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
+import { InMemoryWorkflowStorage } from "@promin/workflow";
 import type { AgentStreamHub, StreamSink } from "../../services/agent-stream-hub.ts";
 import { streamAgentEvents } from "../agent-stream.ts";
 
 /** A hub double that hands back the subscribed sink. */
-function fakeHub(): { hub: AgentStreamHub; sink: () => StreamSink; unsubscribed: () => number } {
+function fakeHub(): {
+  hub: AgentStreamHub;
+  sink: () => StreamSink;
+  unsubscribed: () => number;
+} {
   let sink: StreamSink | undefined;
   let unsubscribed = 0;
   const hub = {
@@ -30,7 +35,10 @@ async function readAll(res: Response): Promise<Array<{ event: string; data: stri
     .filter((r) => r.length > 0)
     .map((record) => {
       const [eventLine = "", dataLine = ""] = record.split("\n");
-      return { event: eventLine.slice("event: ".length), data: dataLine.slice("data: ".length) };
+      return {
+        event: eventLine.slice("event: ".length),
+        data: dataLine.slice("data: ".length),
+      };
     });
 }
 
@@ -41,18 +49,26 @@ function get(): Request {
 describe("streamAgentEvents — bounded per-client queue", () => {
   it("cuts a client that falls behind with an overflow event", async () => {
     const { hub, sink, unsubscribed } = fakeHub();
-    const res = await streamAgentEvents(hub, { maxQueueBytes: 1_024 })(get(), { id: "wf-1" });
+    const res = await streamAgentEvents(hub, { maxQueueBytes: 1_024 })(get(), {
+      id: "wf-1",
+    });
 
     // Nobody reads the body: events pile up until the bound.
     const delta = "x".repeat(200);
     for (let i = 0; i < 20; i++) {
-      sink().push({ type: "agent-event", data: { type: "token.delta", delta } });
+      sink().push({
+        type: "agent-event",
+        data: { type: "token.delta", delta },
+      });
     }
     expect(unsubscribed()).toBe(1);
 
     const events = await readAll(res);
     expect(events[0]!.event).toBe("ready");
-    expect(events.at(-1)).toEqual({ event: "overflow", data: '{"workflowId":"wf-1"}' });
+    expect(events.at(-1)).toEqual({
+      event: "overflow",
+      data: '{"workflowId":"wf-1"}',
+    });
     const delivered = events.filter((e) => e.event === "agent-event").length;
     expect(delivered).toBeGreaterThan(0);
     expect(delivered).toBeLessThan(20);
@@ -65,13 +81,18 @@ describe("streamAgentEvents — bounded per-client queue", () => {
 
   it("delivers everything to a client that keeps up", async () => {
     const { hub, sink, unsubscribed } = fakeHub();
-    const res = await streamAgentEvents(hub, { maxQueueBytes: 1_024 })(get(), { id: "wf-1" });
+    const res = await streamAgentEvents(hub, { maxQueueBytes: 1_024 })(get(), {
+      id: "wf-1",
+    });
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
     let text = dec.decode((await reader.read()).value); // ready
     const delta = "x".repeat(200);
     for (let i = 0; i < 20; i++) {
-      sink().push({ type: "agent-event", data: { type: "token.delta", delta } });
+      sink().push({
+        type: "agent-event",
+        data: { type: "token.delta", delta },
+      });
       text += dec.decode((await reader.read()).value);
     }
     sink().close();
@@ -88,5 +109,39 @@ describe("streamAgentEvents — bounded per-client queue", () => {
     expect(() => sink().push({ type: "agent-event", data: {} })).not.toThrow();
     const events = await readAll(res);
     expect(events.map((e) => e.event)).toEqual(["ready"]);
+  });
+
+  it("cuts a durable replay that outpaces its client", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    await storage.createWorkflow({
+      workflowId: "wf-1",
+      workflowName: "agent",
+      input: {},
+      metadata: { "promin.agentStreamProtocol": 1 },
+    });
+    await storage.appendStreamChunk({
+      workflowId: "wf-1",
+      streamId: "worker-agent-events",
+      appendedBy: "external",
+      payload: {
+        protocol: 1,
+        events: Array.from({ length: 20 }, () => ({
+          type: "token.delta",
+          delta: "x".repeat(200),
+        })),
+        bytes: 4_000,
+      },
+    });
+    await storage.completeWorkflow({ workflowId: "wf-1", result: {} });
+    const { hub } = fakeHub();
+
+    const res = await streamAgentEvents({ hub, storage, maxQueueBytes: 1_024 })(get(), {
+      id: "wf-1",
+    });
+    const text = await res.text();
+
+    expect(text).toContain("event: ready");
+    expect(text).toContain('event: overflow\ndata: {"workflowId":"wf-1"}');
+    expect(text.split("event: agent-event").length - 1).toBeLessThan(20);
   });
 });

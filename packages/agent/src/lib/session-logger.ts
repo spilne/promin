@@ -1,5 +1,11 @@
 import type { BudgetDimension } from "./budget/budget.ts";
 import type { ClientEffect } from "./tool.ts";
+import type {
+  GuardrailErrorMode,
+  GuardrailObservationAction,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "./guardrails/types.ts";
 
 export type LogUsage = {
   inputTokens: number;
@@ -41,6 +47,20 @@ type SessionEventBody =
       delayMs: number;
       errorClass: string;
       error: string;
+    }
+  | {
+      /** A content-free policy decision made around one model call. */
+      type: "guardrail.checked";
+      turn: number;
+      step: number;
+      guardrailId: string;
+      stage: GuardrailStage;
+      action: GuardrailObservationAction;
+      startedAt: number;
+      durationMs: number;
+      reason?: string;
+      metadata: SafeGuardrailMetadata;
+      errorMode?: GuardrailErrorMode;
     }
   | {
       type: "tool.start";
@@ -157,6 +177,17 @@ type SessionEventBody =
   // ---- High-frequency / streaming events (transient by default) -------------
   | {
       /**
+       * Starts one model-call attempt. Consumers must clear token deltas
+       * accumulated since the previous reset: a worker crash can restart a
+       * pending idempotent call, and only the newest attempt is coherent.
+       */
+      type: "stream.reset";
+      turn: number;
+      segment: string;
+      attempt: string;
+    }
+  | {
+      /**
        * One token delta from the LLM stream — the text an agent's
        * `textStream` yields, on the structured channel so cross-process
        * forwarders can carry tokens and structured events on one wire.
@@ -192,8 +223,19 @@ type SessionEventBody =
  */
 export type SessionEvent = SessionEventBody & { ts: number; transient?: boolean };
 
+export type SessionEventInput = SessionEventBody & { ts?: number; transient?: boolean };
+
 function isTransientByDefault(type: SessionEventBody["type"]): boolean {
   return type === "token.delta" || type === "tool.progress";
+}
+
+export function finalizeSessionEvent(event: SessionEventInput): SessionEvent {
+  const transient = event.transient === true || isTransientByDefault(event.type);
+  return {
+    ...event,
+    ts: event.ts ?? Date.now(),
+    transient,
+  } as SessionEvent;
 }
 
 /**
@@ -216,13 +258,8 @@ export class SessionEventBus {
     };
   }
 
-  emit(event: SessionEventBody & { ts?: number; transient?: boolean }): void {
-    const transient = event.transient === true || isTransientByDefault(event.type);
-    const finalised: SessionEvent = {
-      ...event,
-      ts: event.ts ?? Date.now(),
-      transient,
-    } as SessionEvent;
+  emit(event: SessionEventInput): SessionEvent {
+    const finalised = finalizeSessionEvent(event);
     for (const fn of this.subscribers) {
       try {
         fn(finalised);
@@ -233,6 +270,7 @@ export class SessionEventBus {
         this.subscribers.delete(fn);
       }
     }
+    return finalised;
   }
 
   /** For tests / shutdown. */

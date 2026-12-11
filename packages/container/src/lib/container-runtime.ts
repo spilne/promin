@@ -19,6 +19,10 @@ export interface ContainerSpec {
   memoryLimit?: string;
   /** CPU limit (e.g. "0.5", "2"). */
   cpuLimit?: string;
+  /** Process limit. Required by the production sandbox profile. */
+  pidsLimit?: number;
+  /** Writable scratch-space limit (e.g. "1Gi"). */
+  ephemeralStorageLimit?: string;
   /** Timeout in ms. Container is killed after this. */
   timeoutMs?: number;
   /** GPU request (for K8s runtime). */
@@ -39,6 +43,8 @@ export interface ContainerResult {
 }
 
 export interface ContainerRuntime {
+  /** Security boundary provided by this runtime. */
+  readonly isolation?: "none" | "container" | "sandbox";
   /**
    * Run a container with the given spec and input.
    *
@@ -54,5 +60,7 @@ export interface ContainerRuntime {
     input: string; // JSON-serialized input
     stepName: string;
     workflowId: string;
+    /** Cancels the complete container or pod, not only the CLI client. */
+    signal?: AbortSignal;
   }): Promise<ContainerResult>;
 }

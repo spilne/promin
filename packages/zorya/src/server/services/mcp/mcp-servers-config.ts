@@ -43,8 +43,23 @@ export const McpServerConfigSchema = z.discriminatedUnion("transport", [
       url: z.url({ protocol: /^https?$/ }),
       headers: z.record(z.string(), z.string()).optional(),
       allowPrivateNetwork: z.boolean().optional(),
+      oauthProviderRef: NonEmpty.optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine((server, ctx) => {
+      if (server.credentialRef && server.oauthProviderRef) {
+        ctx.addIssue({
+          code: "custom",
+          message: "credentialRef and oauthProviderRef cannot both be set",
+        });
+      }
+      if (server.oauthProviderRef && server.headers && Object.keys(server.headers).length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          message: "headers and oauthProviderRef cannot both be set",
+        });
+      }
+    }),
 ]);
 
 /** The operator's MCP allowlist file: an array of server configs. */

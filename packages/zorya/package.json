@@ -21,7 +21,8 @@
     "directory": "packages/zorya"
   },
   "bin": {
-    "zorya-break-glass": "./dist/security-break-glass-cli.js"
+    "zorya-break-glass": "./dist/security-break-glass-cli.js",
+    "zorya-security": "./dist/security-break-glass-cli.js"
   },
   "files": [
     "dist",

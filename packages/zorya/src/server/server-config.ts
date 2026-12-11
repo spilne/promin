@@ -54,6 +54,13 @@ export interface RemoteWorkersConfig {
    * `/api/worker-protocol/*`. Required unless the server is `insecure`.
    */
   apiKeys?: ReadonlyArray<string>;
+  /** Scoped credentials; duplicate worker ids allow zero-downtime rotation. */
+  credentials?: ReadonlyArray<{
+    readonly key: string;
+    readonly workerId: string;
+    readonly namespaces?: ReadonlyArray<string>;
+    readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts">;
+  }>;
   /**
    * The worker registry `/rpc/worker` writes and the Workers page reads.
    * Default: the chain's `QueuedWorkflows.workerRegistry`, else an
@@ -89,7 +96,17 @@ export const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
 /** Default bound on waiting for in-flight requests during `stop()` (ms). */
 export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 
+/** Per-request limits applied by framework-neutral and Node adapters. */
+export interface ZoryaFetchOptions {
+  readonly maxRequestBodySize?: number;
+  readonly maxWebhookBodySize?: number;
+  readonly maxAgentTaskBodySize?: number;
+  readonly maxBlobUploadBytes?: number;
+}
+
 export interface ZoryaServerConfig extends AuthConfig {
+  /** Host-level admission (for example durable rate limits and quotas) before routing. */
+  requestAdmission?: (request: Request) => Response | undefined | Promise<Response | undefined>;
   /**
    * Replace operator API keys with a pluggable authenticator and access
    * policy. Mutually exclusive with `apiKeys`; worker credentials remain on

@@ -96,6 +96,31 @@ export const securityProviderIdentities = securityData.table(
   ],
 );
 
+export const securityProviderAccessBindings = securityData.table(
+  "zsec_provider_access_binding",
+  {
+    providerId: text("provider_id").notNull(),
+    userId: text("user_id").notNull(),
+    namespaceId: text("namespace_id").notNull(),
+    accessRole: text("access_role").notNull(),
+  },
+  (t) => [
+    primaryKey({
+      name: "zsec_provider_access_binding_pkey",
+      columns: [t.providerId, t.userId, t.namespaceId, t.accessRole],
+    }),
+    foreignKey({
+      columns: [t.userId],
+      foreignColumns: [securityUsers.id],
+      name: "zsec_provider_access_binding_user_id_fkey",
+    }).onDelete("cascade"),
+    check("zsec_provider_access_binding_provider_ck", textBoundary(t.providerId, 256, 512)),
+    check("zsec_provider_access_binding_namespace_ck", textBoundary(t.namespaceId, 256, 512)),
+    check("zsec_provider_access_binding_role_ck", textBoundary(t.accessRole, 256, 512)),
+    index("zsec_provider_access_binding_user_idx").on(t.userId),
+  ],
+);
+
 export const securityServiceAccounts = securityData.table(
   "zsec_service_account",
   {
@@ -254,6 +279,10 @@ export const securitySessions = securityData.table(
     revokedAt: time("revoked_at"),
     invalidatedAt: time("invalidated_at"),
     authMethod: text("auth_method").notNull(),
+    providerId: text("provider_id"),
+    providerIssuer: text("provider_issuer"),
+    providerSubject: text("provider_subject"),
+    providerValidatedAt: time("provider_validated_at"),
   },
   (t) => [
     primaryKey({ name: "zsec_session_pkey", columns: [t.tokenHash] }),
@@ -275,6 +304,14 @@ export const securitySessions = securityData.table(
     check("zsec_session_revoked_at_ck", safeInteger(t.revokedAt)),
     check("zsec_session_invalidated_at_ck", safeInteger(t.invalidatedAt)),
     check("zsec_session_expiry_ck", sql`${t.expiresAt} > ${t.createdAt}`),
+    check(
+      "zsec_session_provider_identity_ck",
+      sql`(${t.providerId} IS NULL AND ${t.providerIssuer} IS NULL AND ${t.providerSubject} IS NULL AND ${t.providerValidatedAt} IS NULL) OR (${t.authMethod}='oidc' AND ${t.providerId} IS NOT NULL AND ${t.providerIssuer} IS NOT NULL AND ${t.providerSubject} IS NOT NULL AND ${t.providerValidatedAt} IS NOT NULL)`,
+    ),
+    check("zsec_session_provider_id_ck", textBoundary(t.providerId, 256, 512)),
+    check("zsec_session_provider_issuer_ck", textBoundary(t.providerIssuer, 2048, 4096)),
+    check("zsec_session_provider_subject_ck", textBoundary(t.providerSubject, 256, 512)),
+    check("zsec_session_provider_validated_at_ck", safeInteger(t.providerValidatedAt)),
     index("zsec_session_principal_idx").on(t.principalKind, t.principalId),
     index("zsec_session_expiry_idx").on(t.expiresAt),
   ],
@@ -522,6 +559,7 @@ export const SECURITY_POSTGRES_SCHEMA = Object.freeze({
   securitySubjects,
   securityUsers,
   securityProviderIdentities,
+  securityProviderAccessBindings,
   securityServiceAccounts,
   securityServiceAccountCredentials,
   securityGroups,

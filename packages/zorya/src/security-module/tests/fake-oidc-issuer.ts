@@ -29,6 +29,7 @@ export interface FakeOidcIssuer {
 export interface FakeOidcIssuerOptions {
   readonly trailingSlash?: boolean;
   readonly discoveryIssuerTrailingSlashMismatch?: boolean;
+  readonly tokenIssuer?: string;
 }
 
 /** Small authorization-code issuer used to exercise discovery, PKCE and JWT verification. */
@@ -110,13 +111,19 @@ export async function startFakeOidcIssuer(
         }
         authorizations.delete(code);
         const now = Math.floor(Date.now() / 1_000);
-        const tokenIssuer = authorization.mode === "wrong-issuer" ? `${origin}/wrong` : issuer;
+        const tokenIssuer =
+          authorization.mode === "wrong-issuer"
+            ? `${origin}/wrong`
+            : (options.tokenIssuer ?? issuer);
         const audience = authorization.mode === "wrong-audience" ? "another-client" : clientId;
         const expiresAt = authorization.mode === "expired" ? now - 60 : now + 300;
         const wrongKey = authorization.mode === "wrong-key";
         let token = new SignJWT({
           email: authorization.identity.email,
           email_verified: authorization.identity.emailVerified,
+          ...(authorization.identity.groups !== undefined && {
+            groups: authorization.identity.groups,
+          }),
         })
           .setProtectedHeader({
             alg: "RS256",
@@ -147,6 +154,7 @@ export async function startFakeOidcIssuer(
         subject: identity.subject ?? identity.email.toLowerCase(),
         email: identity.email,
         emailVerified: identity.emailVerified ?? true,
+        ...(identity.groups !== undefined && { groups: identity.groups }),
       };
     },
     signWith(mode) {

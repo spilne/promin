@@ -385,6 +385,8 @@ function spanLabel(span: TurnSpanDto): string {
   switch (span.kind) {
     case "think":
       return `think · step ${span.step + 1}`;
+    case "guardrail":
+      return `guardrail ${span.guardrailId} · ${span.stage} · ${span.action}`;
     case "tool":
       return `tool ${span.name}${span.delegated ? " (sub-agent)" : ""}`;
     case "approval":
@@ -407,7 +409,10 @@ function TurnTimingView({ timing }: { timing: TurnTimingDto }) {
         </span>
       </div>
       {timing.spans.map((span) => {
-        const failed = span.kind === "tool" && span.failed;
+        const failed =
+          (span.kind === "tool" && span.failed) ||
+          (span.kind === "guardrail" &&
+            (span.action === "block" || (span.action === "error" && span.errorMode !== "allow")));
         const left =
           span.startedAt !== undefined
             ? ((span.startedAt - timing.startedAt) / total) * 100
@@ -422,7 +427,12 @@ function TurnTimingView({ timing }: { timing: TurnTimingDto }) {
               {left !== undefined && width !== undefined && (
                 <div
                   class={`absolute h-2 rounded ${
-                    failed ? "bg-error" : span.kind === "approval" ? "bg-warning" : "bg-primary"
+                    failed
+                      ? "bg-error"
+                      : span.kind === "approval" ||
+                          (span.kind === "guardrail" && span.action === "transform")
+                        ? "bg-warning"
+                        : "bg-primary"
                   }`}
                   style={{ left: `${left}%`, width: `${Math.max(0.5, width)}%` }}
                 />

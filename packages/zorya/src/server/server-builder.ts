@@ -218,6 +218,11 @@ export class ZoryaServerBuilder {
     return this.set({ observability });
   }
 
+  /** Host-level admission such as durable request rate limits and quotas. */
+  requestAdmission(admission: NonNullable<ZoryaServerConfig["requestAdmission"]>): this {
+    return this.set({ requestAdmission: admission });
+  }
+
   /** Serve the compiled dashboard UI from this directory. */
   uiDir(uiDir: string): this {
     return this.set({ uiDir });

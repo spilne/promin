@@ -16,6 +16,7 @@ export interface LocalProcessRuntimeConfig {
 }
 
 export class LocalProcessRuntime implements ContainerRuntime {
+  readonly isolation = "none" as const;
   private readonly tmpDir: string;
 
   constructor(config?: LocalProcessRuntimeConfig) {
@@ -27,6 +28,7 @@ export class LocalProcessRuntime implements ContainerRuntime {
     input: string;
     stepName: string;
     workflowId: string;
+    signal?: AbortSignal;
   }): Promise<ContainerResult> {
     const { spec, input, stepName, workflowId } = params;
     const startTime = Date.now();
@@ -55,30 +57,42 @@ export class LocalProcessRuntime implements ContainerRuntime {
         env: { ...process.env, ...env },
         stdout: "pipe",
         stderr: "pipe",
+        detached: true,
       });
 
       // Handle timeout
       let timedOut = false;
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const killTree = () => {
+        try {
+          process.kill(-proc.pid, "SIGKILL");
+        } catch {
+          proc.kill("SIGKILL");
+        }
+      };
+      const onAbort = () => killTree();
+      params.signal?.addEventListener("abort", onAbort, { once: true });
+      if (params.signal?.aborted) onAbort();
       if (spec.timeoutMs) {
         timeoutHandle = setTimeout(() => {
           timedOut = true;
-          proc.kill();
+          killTree();
         }, spec.timeoutMs);
       }
 
       // Wait for completion
       const exitCode = await proc.exited;
       if (timeoutHandle) clearTimeout(timeoutHandle);
+      params.signal?.removeEventListener("abort", onAbort);
 
       const stdout = await new Response(proc.stdout).text();
       const stderr = await new Response(proc.stderr).text();
 
-      if (timedOut) {
+      if (timedOut || params.signal?.aborted) {
         return {
           exitCode: -1,
           stdout,
-          stderr: `Timed out after ${spec.timeoutMs}ms`,
+          stderr: timedOut ? `Timed out after ${spec.timeoutMs}ms` : "Execution cancelled",
           durationMs: Date.now() - startTime,
         };
       }

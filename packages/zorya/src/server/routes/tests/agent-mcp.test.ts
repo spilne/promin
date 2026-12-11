@@ -52,6 +52,11 @@ function fakeMcp(opts: { readonly recipeHttpServers?: boolean } = {}) {
             inputSchema: { type: "object", properties: { q: { type: "string" } } },
           },
         ],
+        listResources: async () => [],
+        listResourceTemplates: async () => [],
+        readResource: async () => [],
+        listPrompts: async () => [],
+        getPrompt: async () => ({ messages: [] }),
         callTool: async () => {
           state.calls += 1;
           return { content: [{ type: "text", text: "issue #1" }] };

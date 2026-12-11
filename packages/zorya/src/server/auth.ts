@@ -36,14 +36,20 @@ export class Auth {
 
   /** Whether `key` is one of the configured keys. Always false when auth is disabled. */
   matches(key: string | undefined): boolean {
-    if (key === undefined || key.length === 0) return false;
+    return this.matchIndex(key) !== undefined;
+  }
+
+  /** Matching key index after comparing every digest; useful for scoped key metadata. */
+  matchIndex(key: string | undefined): number | undefined {
+    if (key === undefined || key.length === 0) return undefined;
     const presented = digest(key);
-    let ok = false;
-    for (const d of this.digests) {
+    let match: number | undefined;
+    for (let index = 0; index < this.digests.length; index += 1) {
+      const d = this.digests[index]!;
       // Non-short-circuiting OR: every configured key is compared.
-      ok = timingSafeEqual(presented, d) || ok;
+      if (timingSafeEqual(presented, d)) match = index;
     }
-    return ok;
+    return match;
   }
 
   /** Returns true if the request carries a valid bearer key, or auth is disabled. */

@@ -207,6 +207,53 @@ export class DurableSecurityAudit implements SecurityAuditSink {
     );
   }
 
+  /** Atomically bootstrap the first provider-backed org admin and its audit row. */
+  async bootstrapProviderAdmin(params: {
+    readonly userId: string;
+    readonly providerId: string;
+    readonly issuer: string;
+    readonly subject: string;
+    readonly email: string;
+    readonly createdBy: string;
+    readonly reason: string;
+    readonly occurredAt: number;
+  }): Promise<{
+    readonly user: import("./security-store.ts").SecurityUser;
+    readonly identity: import("./security-store.ts").ProviderIdentity;
+    readonly created: boolean;
+  }> {
+    return this.appendAtomically(
+      {
+        namespaceId: "org",
+        occurredAt: params.occurredAt,
+        event: "identity.bootstrap-admin",
+        actor: { kind: "operator", id: params.createdBy },
+        effective: { kind: "user", id: params.userId },
+        decision: { allowed: true, reason: "operator_allow" },
+        metadata: {
+          providerId: params.providerId,
+          issuer: params.issuer,
+          subject: params.subject,
+          email: params.email,
+          createdBy: params.createdBy,
+          reason: params.reason,
+        },
+      },
+      ({ record, outbox }) =>
+        this.store.bootstrapProviderAdmin({
+          userId: params.userId,
+          identity: {
+            providerId: params.providerId,
+            issuer: params.issuer,
+            subject: params.subject,
+          },
+          email: params.email,
+          audit: record,
+          ...(outbox !== undefined && { outbox }),
+        }),
+    );
+  }
+
   /** Atomically creates the grant, session and first audit-chain row. */
   async createBreakGlassAccess(params: {
     readonly grant: BreakGlassGrant;

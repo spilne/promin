@@ -191,6 +191,10 @@ describe.skipIf(NODE === null)("entry points — load under Node", () => {
       join(outDir, "register.mjs"),
       'import { register } from "node:module";\nregister("./hooks.mjs", import.meta.url);\n',
     );
+    // The temporary graph contains ESM syntax in `.js` files. Declare its
+    // module type explicitly so the smoke test does not depend on a parent
+    // package.json outside the temporary directory.
+    await writeFile(join(outDir, "package.json"), '{"type":"module"}\n');
     // Transpiling the portable graph can exceed Bun's default five seconds
     // while CI runs all package suites in parallel.
   }, 30_000);

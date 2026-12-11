@@ -18,6 +18,12 @@
 import type { BudgetOverrun, BudgetUsage, TurnBudget } from "./budget/budget.ts";
 import type { Message, ToolCall } from "./message.ts";
 import type { MessageContent } from "./content-part.ts";
+import type {
+  GuardrailErrorMode,
+  GuardrailObservationAction,
+  GuardrailStage,
+  SafeGuardrailMetadata,
+} from "./guardrails/types.ts";
 
 export type TraceNode =
   | TraceTurnNode
@@ -76,6 +82,19 @@ export type TurnSpan =
       readonly usage?: TurnTraceUsage;
       /** The provider's finish reason (`stop`, `tool_calls`, `length`, `error`). */
       readonly finishReason?: string;
+    }
+  | {
+      /** A content-free policy decision around a model call. */
+      readonly kind: "guardrail";
+      readonly step: number;
+      readonly guardrailId: string;
+      readonly stage: GuardrailStage;
+      readonly action: GuardrailObservationAction;
+      readonly startedAt: number;
+      readonly durationMs: number;
+      readonly reason?: string;
+      readonly metadata: SafeGuardrailMetadata;
+      readonly errorMode?: GuardrailErrorMode;
     }
   | {
       /**

@@ -116,6 +116,12 @@ export interface SecuritySession {
   readonly csrfTokenHash?: string;
   readonly revokedAt?: number;
   readonly authMethod: "oidc" | "service-account" | "break-glass";
+  readonly providerIdentity?: {
+    readonly providerId: string;
+    readonly issuer: string;
+    readonly subject: string;
+    readonly validatedAt: number;
+  };
 }
 
 export type SecurityAuditScalar = string | number | boolean | null;
@@ -212,6 +218,28 @@ export interface SecurityStore {
     readonly issuer: string;
     readonly subject: string;
   }): Promise<ProviderIdentity | undefined>;
+  /** Replace only the roles derived from one provider's group claims. */
+  replaceProviderAccessBindings(params: {
+    readonly providerId: string;
+    readonly userId: string;
+    readonly bindings: ReadonlyArray<{
+      readonly namespaceId: string;
+      readonly accessRole: string;
+    }>;
+  }): Promise<void>;
+  listProviderAccessBindings(userId: string): Promise<ReadonlyArray<SubjectAccessBinding>>;
+  /** Atomically create/find the first provider user, grant org admin and append its audit row. */
+  bootstrapProviderAdmin(params: {
+    readonly userId: string;
+    readonly identity: Omit<ProviderIdentity, "userId">;
+    readonly email: string;
+    readonly audit: SecurityAuditRecord;
+    readonly outbox?: { readonly nextAttemptAt: number };
+  }): Promise<{
+    readonly user: SecurityUser;
+    readonly identity: ProviderIdentity;
+    readonly created: boolean;
+  }>;
 
   putGroup(group: AccessGroup): Promise<void>;
   getGroup(id: string): Promise<AccessGroup | undefined>;
@@ -259,6 +287,10 @@ export interface SecurityStore {
    */
   putSession(session: SecuritySession): Promise<void>;
   getSessionRecord(tokenHash: string): Promise<SecuritySession | undefined>;
+  markSessionProviderValidated(params: {
+    readonly tokenHash: string;
+    readonly validatedAt: number;
+  }): Promise<void>;
   revokeSession(params: { readonly tokenHash: string; readonly revokedAt: number }): Promise<void>;
 
   /**

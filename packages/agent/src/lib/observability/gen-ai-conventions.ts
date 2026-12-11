@@ -66,8 +66,9 @@ export const GEN_AI_SPAN_NAMES = {
   executeTool: (toolName: string): string => `${GEN_AI_OPERATIONS.executeTool} ${toolName}`,
 } as const;
 
-/** Spans with no GenAI operation: a tool approval wait and a compaction without an LLM call. */
+/** Spans with no GenAI operation: policy checks, approvals, and digest compaction. */
 export const PROMIN_AGENT_SPAN_NAMES = {
+  guardrail: (guardrailId: string): string => `promin.guardrail ${guardrailId}`,
   approval: (toolName: string): string => `promin.approval ${toolName}`,
   compaction: "promin.compaction",
 } as const;
@@ -88,6 +89,12 @@ export const PROMIN_AGENT_ATTRIBUTES = {
   toolFailed: "promin.tool.failed",
   toolDelegated: "promin.tool.delegated",
   approvalApproved: "promin.approval.approved",
+  guardrailId: "promin.guardrail.id",
+  guardrailStage: "promin.guardrail.stage",
+  guardrailAction: "promin.guardrail.action",
+  guardrailReason: "promin.guardrail.reason",
+  guardrailErrorMode: "promin.guardrail.error_mode",
+  guardrailMetadata: "promin.guardrail.metadata",
   compactionCompacted: "promin.compaction.compacted",
   compactionSummarized: "promin.compaction.summarized",
   /** Input messages left out of `gen_ai.input.messages` to fit its size limit. */

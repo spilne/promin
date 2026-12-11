@@ -25,3 +25,7 @@ export {
   type WorkerToServer,
 } from "./worker-control-socket.ts";
 export { runAgentTask, type RunAgentTaskParams } from "./agent-task.ts";
+export {
+  WORKER_AGENT_EVENTS_STREAM,
+  type DurableAgentEventBatch as WorkerAgentEventBatch,
+} from "@promin/agent";

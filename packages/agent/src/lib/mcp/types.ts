@@ -95,6 +95,12 @@ export interface HttpMcpServerConfig extends BaseMcpServerConfig {
    * addresses. Set it for an in-cluster server the operator runs.
    */
   readonly allowPrivateNetwork?: boolean;
+  /**
+   * Host-defined OAuth provider id. Recipes cannot set this. The pool asks
+   * its `resolveOAuthProvider` callback for a provider under the complete
+   * caller scope, so tokens are never shared across tenants or resources.
+   */
+  readonly oauthProviderRef?: string;
 }
 
 /**
@@ -143,6 +149,58 @@ export interface McpToolDefinition {
   readonly inputSchema: Readonly<Record<string, unknown>>;
 }
 
+/** One concrete resource advertised by an MCP server. */
+export interface McpResourceDefinition {
+  readonly uri: string;
+  readonly name: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly mimeType?: string;
+  readonly size?: number;
+}
+
+/** One URI-template resource advertised by an MCP server. */
+export interface McpResourceTemplateDefinition {
+  readonly uriTemplate: string;
+  readonly name: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly mimeType?: string;
+}
+
+/** Contents returned by `resources/read`; `blob` is base64 encoded. */
+export interface McpResourceContent {
+  readonly uri: string;
+  readonly mimeType?: string;
+  readonly text?: string;
+  readonly blob?: string;
+}
+
+export interface McpPromptArgument {
+  readonly name: string;
+  readonly description?: string;
+  readonly required?: boolean;
+}
+
+/** One prompt template advertised by an MCP server. */
+export interface McpPromptDefinition {
+  readonly name: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly arguments?: ReadonlyArray<McpPromptArgument>;
+}
+
+export interface McpPromptMessage {
+  readonly role: "user" | "assistant";
+  readonly content: McpContentBlock;
+}
+
+/** A prompt rendered by the MCP server. */
+export interface McpPromptResult {
+  readonly description?: string;
+  readonly messages: ReadonlyArray<McpPromptMessage>;
+}
+
 /** Result of one `callTool`: MCP content blocks plus the server's error flag. */
 export interface McpToolResult {
   readonly isError?: boolean;
@@ -157,11 +215,13 @@ export type McpContentBlock =
       readonly resource: {
         readonly uri: string;
         readonly text?: string;
+        /** Base64-encoded resource bytes. */
+        readonly blob?: string;
         readonly mimeType?: string;
       };
     };
 
-/** Per-call options for `McpClient.callTool` / `listTools`. */
+/** Per-call options for MCP client requests. */
 export interface McpCallOptions {
   /** Aborts the request; the server is told to cancel it. */
   readonly signal?: AbortSignal;
@@ -183,6 +243,20 @@ export interface McpClient {
   /** The server's `initialize` instructions, when it sent any. */
   readonly instructions?: string;
   listTools(options?: McpCallOptions): Promise<McpToolDefinition[]>;
+  /** Optional for compatibility with custom connectors written before resources support. */
+  listResources?(options?: McpCallOptions): Promise<McpResourceDefinition[]>;
+  listResourceTemplates?(options?: McpCallOptions): Promise<McpResourceTemplateDefinition[]>;
+  readResource?(params: {
+    readonly uri: string;
+    readonly options?: McpCallOptions;
+  }): Promise<McpResourceContent[]>;
+  /** Optional for compatibility with custom connectors written before prompts support. */
+  listPrompts?(options?: McpCallOptions): Promise<McpPromptDefinition[]>;
+  getPrompt?(params: {
+    readonly name: string;
+    readonly arguments?: Readonly<Record<string, string>>;
+    readonly options?: McpCallOptions;
+  }): Promise<McpPromptResult>;
   callTool(params: {
     readonly name: string;
     readonly arguments: Readonly<Record<string, unknown>>;
@@ -191,6 +265,19 @@ export interface McpClient {
   /** Tear down the connection / process. Idempotent. */
   close(): Promise<void>;
 }
+
+/** SDK OAuth provider, re-exported without requiring callers to import the SDK. */
+export type McpOAuthProvider =
+  import("@modelcontextprotocol/sdk/client/auth.js").OAuthClientProvider;
+
+/** Resolve an isolated OAuth session for one server and complete caller scope. */
+export type McpOAuthProviderFactory = (params: {
+  readonly providerRef: string;
+  readonly server: HttpMcpServerConfig;
+  readonly namespaceId?: string;
+  readonly resourceId?: string;
+  readonly credentialScope?: string;
+}) => McpOAuthProvider | Promise<McpOAuthProvider>;
 
 /**
  * Where an MCP-backed `AgentTool` came from: the server and the tool's

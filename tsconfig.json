@@ -58,6 +58,9 @@
     },
     {
       "path": "./packages/create-promin"
+    },
+    {
+      "path": "./packages/zorya-host"
     }
   ]
 }

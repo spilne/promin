@@ -119,10 +119,17 @@ try {
       await access(join(postgres.unpacked, "drizzle", `${entry.tag}.sql`));
   }
   const zorya = packed.packages.find((p) => p.manifest.name === "@promin/zorya");
-  if (zorya)
+  if (zorya) {
     for (const file of ["index.html", "app.js", "app.css"]) {
       await access(join(zorya.unpacked, "dist/public", file));
     }
+    // The host-local security command must load from the published artifact
+    // and explain first-admin bootstrap without requiring runtime secrets.
+    await run(
+      ["bun", join(zorya.unpacked, "dist/security-break-glass-cli.js"), "--help"],
+      packed.directory,
+    );
+  }
   const create = packed.packages.find((p) => p.manifest.name === "create-promin");
   if (create) {
     // `npm create promin` runs the scaffolder on Node, from the tarball alone.
