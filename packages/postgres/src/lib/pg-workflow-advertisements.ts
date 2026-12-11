@@ -30,10 +30,12 @@ import {
   type AdvertisedWorkflow,
   type AdvertisedWorkflowName,
   type AdvertisementEntry,
+  type WorkerRegistry,
   type WorkflowAdvertisementRegistry,
 } from "@promin/workflow/distributed";
 import { type DrizzleDb, ensureTable as ensureTableFromSchema } from "@spilne/perfect-postgres";
-import { workflowAdvertisements } from "./schema.ts";
+import { PostgresWorkerRegistry } from "./postgres-worker-registry.ts";
+import { workerRegistry, workflowAdvertisements } from "./schema.ts";
 
 export interface PgWorkflowAdvertisementRegistryConfig {
   db: DrizzleDb;
@@ -102,6 +104,33 @@ export class PgWorkflowAdvertisementRegistry implements WorkflowAdvertisementReg
       .where(and(eq(workflowAdvertisements.workerId, workerId), this.live()))
       .returning({ workerId: workflowAdvertisements.workerId });
     return rows.length > 0;
+  }
+
+  async touchWithHeartbeat(params: {
+    workerId: string;
+    registry: WorkerRegistry;
+  }): Promise<{ registered: boolean; advertised: boolean } | undefined> {
+    const { workerId, registry } = params;
+    if (!(registry instanceof PostgresWorkerRegistry) || !registry.usesDatabase(this.db)) {
+      return undefined;
+    }
+    // Both updates of `heartbeat` and `touch` in one statement: one round
+    // trip and one commit per worker per tick instead of two.
+    const [row] = (await this.db.execute(sql`
+      WITH registered AS (
+        UPDATE ${workerRegistry} SET last_heartbeat_at = NOW()
+        WHERE ${workerRegistry.workerId} = ${workerId}
+          AND ${workerRegistry.status} IN ('active', 'draining')
+        RETURNING 1
+      ), advertised AS (
+        UPDATE ${workflowAdvertisements} SET advertised_at = NOW()
+        WHERE ${workflowAdvertisements.workerId} = ${workerId} AND ${this.live()}
+        RETURNING 1
+      )
+      SELECT EXISTS (SELECT 1 FROM registered) AS registered,
+        EXISTS (SELECT 1 FROM advertised) AS advertised
+    `)) as unknown as Array<{ registered: boolean; advertised: boolean }>;
+    return { registered: row?.registered === true, advertised: row?.advertised === true };
   }
 
   async remove(workerId: string): Promise<void> {

@@ -35,7 +35,10 @@
 //     worker is woken instead. The advertisements are read at most once per
 //     `advertisementCacheMs`, into a compact worker → (name, versions) index
 //   - a claiming worker that connects (identifies) is woken at once: a start queued
-//     while its socket was not yet registered was told to nobody
+//     while its socket was not yet registered was told to nobody. With
+//     `idlePollMs`, it is first told to poll at that cadence: the server
+//     sets it when wake-ups reach every worker, so its polls are only the
+//     fallback for a lost message
 //   - other instances (`remote`, a cluster's wake channel): starts no
 //     worker on this instance has room for are published at once, and
 //     starts still unclaimed at their follow-up are published then, so a
@@ -110,12 +113,25 @@ export interface WorkerWakeupsConfig {
   readonly onError?: (error: unknown) => void;
   /** Other instances: where starts this one cannot serve are published. Default: none. */
   readonly remote?: RemoteStartWakeups;
+  /**
+   * The idle claim-poll cadence (ms) told to each claiming worker when it
+   * identifies (`{ kind: "poll" }`). Set it only when these wake-ups reach
+   * every worker that can run a start (a single instance, or a cluster
+   * whose instances share a wake channel). Default: none, workers keep
+   * their own cadence.
+   */
+  readonly idlePollMs?: number;
 }
 
 /** Default coalescing window of wake-up sends (ms). */
 export const DEFAULT_WAKEUP_COALESCE_MS = 20;
 /** Default wait for a woken start's claim before every matching worker is woken (ms). */
 export const DEFAULT_WAKEUP_FOLLOW_UP_MS = 250;
+/**
+ * Idle claim-poll cadence told to workers when wake-ups reach all of them
+ * (ms): their polls only cover a lost wake-up.
+ */
+export const DEFAULT_WAKEUP_IDLE_POLL_MS = 30_000;
 
 /** Extra workers woken per send beyond its number of starts. */
 const WAKE_MARGIN = 1;
@@ -193,12 +209,17 @@ export class WorkerWakeups {
     this.onError =
       config.onError ?? ((error) => console.error("[zorya] worker wake-up failed:", error));
     if (config.remote) this.remote = config.remote;
+    const idlePollMs = config.idlePollMs;
+    const poll: WorkerWsOutbound | undefined =
+      idlePollMs !== undefined && idlePollMs > 0
+        ? { kind: "poll", intervalMs: idlePollMs }
+        : undefined;
     // A worker that just identified missed whatever was told before it
     // was registered: wake it once.
     this.unsubscribe = this.sockets.onConnection(({ workerId, connected, claimsStarts }) => {
-      if (connected && claimsStarts && !this.stopped && this.slotsOf(workerId) > 0) {
-        this.wake(workerId);
-      }
+      if (!connected || !claimsStarts || this.stopped) return;
+      if (poll) this.sockets.send({ workerId, message: poll });
+      if (this.slotsOf(workerId) > 0) this.wake(workerId);
     });
   }
 

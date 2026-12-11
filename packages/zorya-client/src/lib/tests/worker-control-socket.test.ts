@@ -181,3 +181,28 @@ describe("WorkerControlSocket free slots", () => {
     await socket.stop();
   });
 });
+
+describe("WorkerControlSocket poll cadence", () => {
+  it("passes on the cadence the server names, ignoring malformed ones", async () => {
+    FakeSocket.created = [];
+    const clock = FakeWallClock.create(0);
+    const told: number[] = [];
+    const socket = new WorkerControlSocket({
+      url: "http://zorya.test",
+      workerId: "w1",
+      claimsStarts: true,
+      WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+      clock,
+      onPollInterval: (ms) => told.push(ms),
+    });
+    socket.start();
+    const ws = FakeSocket.created[0]!;
+    ws.emit("open");
+    ws.emit("message", { kind: "poll", intervalMs: 30_000 });
+    ws.emit("message", { kind: "poll", intervalMs: -1 });
+    ws.emit("message", { kind: "poll", intervalMs: "soon" });
+    ws.emit("message", { kind: "poll" });
+    expect(told).toEqual([30_000]);
+    await socket.stop();
+  });
+});

@@ -54,7 +54,19 @@ function deploy() {
   server.start();
   cleanups.push(() => server.stop());
   let dropWork = false;
-  const WebSocketImpl = bridgedWebSocket({ server, drop: (m) => m.kind === "work" && dropWork });
+  let dropPoll = false;
+  const Bridged = bridgedWebSocket({
+    server,
+    drop: (m) => (m.kind === "work" && dropWork) || (m.kind === "poll" && dropPoll),
+  });
+  /** Every control socket opened, oldest first. */
+  const opened: WebSocket[] = [];
+  class WebSocketImpl extends Bridged {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      opened.push(this);
+    }
+  }
 
   const worker = (params: {
     workflows: Workflow<unknown, unknown>[];
@@ -62,6 +74,8 @@ function deploy() {
     concurrency?: number;
     webSocket?: typeof WebSocket;
     errors?: ZoryaWorkerErrorEvent[];
+    /** Leave the idle poll cadence to the server instead of `POLL_MS`. */
+    serverCadence?: boolean;
   }) => {
     const client = new ZoryaClient({
       url: "http://zorya.test",
@@ -75,7 +89,7 @@ function deploy() {
       clock,
       concurrency: params.concurrency ?? 10,
       heartbeatIntervalMs: 60_000,
-      pollWorkflowStarts: { intervalMs: POLL_MS, jitter: 0 },
+      pollWorkflowStarts: { ...(!params.serverCadence && { intervalMs: POLL_MS }), jitter: 0 },
       controlSocket: { WebSocketImpl: params.webSocket ?? WebSocketImpl, reconnectDelayMs: 1_000 },
       ...(params.errors && { onError: (e: ZoryaWorkerErrorEvent) => params.errors!.push(e) }),
     });
@@ -116,6 +130,10 @@ function deploy() {
     loseWorkMessages: (lose: boolean) => {
       dropWork = lose;
     },
+    losePollMessages: (lose: boolean) => {
+      dropPoll = lose;
+    },
+    opened,
   };
 }
 
@@ -414,5 +432,55 @@ describe("worker wake-ups", () => {
     // Admission now filters a missing run at the coordinator before it is
     // exposed to the worker, so there is no worker-side run error to report.
     expect(errors.some((e) => e.workflowId === "ghost" && e.phase === "run")).toBe(false);
+  });
+
+  describe("idle poll cadence", () => {
+    /** Claim calls `w` makes over `ms` of idle clock time. */
+    const pollsOver = async (params: {
+      dep: ReturnType<typeof deploy>;
+      w: ZoryaWorker;
+      ms: number;
+    }) => {
+      const before = params.w.stats.claimCalls;
+      for (let t = 0; t < params.ms; t += 1_000) {
+        await settle(params.dep.clock);
+        params.dep.clock.advance(1_000);
+      }
+      await settle(params.dep.clock);
+      return params.w.stats.claimCalls - before;
+    };
+
+    it("a worker polls at the cadence the server names, for that connection only", async () => {
+      const dep = deploy();
+      const w = dep.worker({ workflows: asDefs(quick()), workerId: "w1", serverCadence: true });
+      await dep.ready([w]);
+      // 30 s while connected: about four polls in two minutes.
+      const told = await pollsOver({ dep, w, ms: 120_000 });
+      expect(told).toBeGreaterThanOrEqual(3);
+      expect(told).toBeLessThanOrEqual(5);
+
+      // Reconnected to a server that names none: back to the 5 s default.
+      dep.losePollMessages(true);
+      dep.opened[0]!.close();
+      await driveUntil({ clock: dep.clock, done: () => dep.opened.length === 2, stepMs: 100 });
+      await driveUntil({
+        clock: dep.clock,
+        done: () => dep.server.workerWs.connectedCount() === 1,
+        stepMs: 100,
+      });
+      const untold = await pollsOver({ dep, w, ms: 120_000 });
+      expect(untold).toBeGreaterThanOrEqual(20);
+      expect(untold).toBeLessThanOrEqual(25);
+    });
+
+    it("a worker that set its own interval keeps it", async () => {
+      const dep = deploy();
+      const w = dep.worker({ workflows: asDefs(quick()), workerId: "w1" });
+      await dep.ready([w]);
+      const polls = await pollsOver({ dep, w, ms: 120_000 });
+      // POLL_MS (10 s): about twelve.
+      expect(polls).toBeGreaterThanOrEqual(10);
+      expect(polls).toBeLessThanOrEqual(13);
+    });
   });
 });

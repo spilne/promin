@@ -25,7 +25,9 @@ export type ServerToWorker =
   | { kind: "ping" }
   | { kind: "cmd"; requestId: string; cmd: string; args?: unknown }
   /** Starts this worker can run were queued: claim now (`onWork`). */
-  | { kind: "work" };
+  | { kind: "work" }
+  /** The idle claim-poll cadence the server's wake-ups make safe (`onPollInterval`). */
+  | { kind: "poll"; intervalMs: number };
 
 export type WorkerToServer =
   | {
@@ -94,6 +96,12 @@ export interface WorkerControlSocketConfig {
    * "disconnected from server" in the dashboard worker registry.
    */
   onConnectionChange?: (state: "open" | "closed" | "reconnecting") => void;
+  /**
+   * The server named the idle claim-poll cadence its wake-ups make safe on
+   * this connection (sent after identify, to a worker that claims starts).
+   * A positive, finite number of ms.
+   */
+  onPollInterval?: (intervalMs: number) => void;
 }
 
 /** Default `silenceTimeoutMs`: three missed server pings and a margin. */
@@ -116,6 +124,7 @@ export class WorkerControlSocket {
   private readonly maxDelayMs: number;
   private readonly WebSocketImpl: typeof WebSocket;
   private readonly onConnectionChange?: (state: "open" | "closed" | "reconnecting") => void;
+  private readonly onPollInterval?: (intervalMs: number) => void;
   private readonly handlers = new Map<string, CommandHandler>();
   private readonly workListeners = new Set<() => void>();
   private currentDelayMs: number;
@@ -141,6 +150,7 @@ export class WorkerControlSocket {
     this.WebSocketImpl = config.WebSocketImpl ?? globalThis.WebSocket;
     this.clock = config.clock ?? SystemWallClock;
     this.onConnectionChange = config.onConnectionChange;
+    this.onPollInterval = config.onPollInterval;
   }
 
   /**
@@ -348,6 +358,19 @@ export class WorkerControlSocket {
         for (const listener of this.workListeners) {
           try {
             listener();
+          } catch {
+            /* a throwing listener must not break the socket */
+          }
+        }
+        return;
+      case "poll":
+        if (
+          typeof msg.intervalMs === "number" &&
+          Number.isFinite(msg.intervalMs) &&
+          msg.intervalMs > 0
+        ) {
+          try {
+            this.onPollInterval?.(msg.intervalMs);
           } catch {
             /* a throwing listener must not break the socket */
           }

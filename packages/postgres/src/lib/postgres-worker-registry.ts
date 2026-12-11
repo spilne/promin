@@ -44,6 +44,11 @@ export class PostgresWorkerRegistry implements WorkerRegistry {
     return this.config.db;
   }
 
+  /** Whether this registry's rows live behind `db` (a write together with other tables). */
+  usesDatabase(db: unknown): boolean {
+    return this.config.db === db;
+  }
+
   async register(params: WorkerRegisterParams): Promise<void> {
     const incarnation = params.incarnation ?? null;
     // Matches InMemory semantics: re-registering the same workerId

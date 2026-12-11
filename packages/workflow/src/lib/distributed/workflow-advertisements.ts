@@ -20,6 +20,7 @@
 // ---------------------------------------------------------------------------
 
 import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
+import type { WorkerRegistry } from "./worker-registry.ts";
 
 export interface AdvertisedWorkflow {
   name: string;
@@ -67,6 +68,16 @@ export interface WorkflowAdvertisementRegistry {
    * expired): it must `upsert` again. A worker's periodic presence.
    */
   touch(workerId: string): Promise<boolean>;
+  /**
+   * A worker's periodic presence in one write: `registry.heartbeat` and
+   * `touch` together, when this registry and `registry` keep their rows in
+   * the same database. Resolves `undefined`, changing nothing, when it
+   * can't; the caller then makes the two calls.
+   */
+  touchWithHeartbeat?(params: {
+    workerId: string;
+    registry: WorkerRegistry;
+  }): Promise<{ registered: boolean; advertised: boolean } | undefined>;
   /**
    * Withdraw a worker's advertisement (worker shutdown / death): gone from
    * `list` and `distinct` at once, still in `known` for the retention.

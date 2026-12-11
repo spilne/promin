@@ -70,9 +70,13 @@ export interface RemoteWorkersConfig {
    * matching workers. In a cluster with `cluster.wakeups`, starts this
    * instance's workers can't take are announced to the other instances;
    * without it, workers connected elsewhere find them at their next poll.
+   * When wake-ups reach every worker (a single instance, or a cluster with
+   * `cluster.wakeups`), each claiming worker is told to poll every
+   * `idlePollMs` (default `DEFAULT_WAKEUP_IDLE_POLL_MS`, 30 s) while its
+   * socket is open, unless it set its own `pollWorkflowStarts.intervalMs`.
    * `false` turns it off. Default: on.
    */
-  wakeups?: false | { coalesceMs?: number; followUpMs?: number };
+  wakeups?: false | { coalesceMs?: number; followUpMs?: number; idlePollMs?: number };
 }
 
 /** Thrown by the ZoryaServer constructor when a plane has no keys and `insecure` is off. */
