@@ -25,3 +25,9 @@ export {
   type WorkerToServer,
 } from "./worker-control-socket.ts";
 export { runAgentTask, type RunAgentTaskParams } from "./agent-task.ts";
+export {
+  DEFAULT_AGENT_EVENTS_BACKLOG_BYTES,
+  DEFAULT_AGENT_EVENTS_FLUSH_BYTES,
+  DEFAULT_AGENT_EVENTS_FLUSH_MS,
+  DEFAULT_AGENT_EVENTS_MAX_BYTES,
+} from "./agent-run-log.ts";

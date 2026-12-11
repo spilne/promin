@@ -7,6 +7,9 @@ Typed HTTP client for the Zorya workflow and agent server. Install with
 registration. `ZoryaWorker` drives queued workflow starts, and `ZoryaRunner`
 adapts remote workflow execution. The package also exports the worker control
 socket and the `runAgentTask` helper for running an agent task through Zorya.
+`ZoryaWorker.agentBus` gives each agent run the worker drives its own event
+bus (pass it to the hosted `agentAction` as `busFor`), streamed live and
+persisted so a resumed or taken-over run keeps streaming.
 
 See the [Zorya guide](https://spilne.github.io/promin/docs/agent/zorya/)
 for server setup, authentication and API behavior.

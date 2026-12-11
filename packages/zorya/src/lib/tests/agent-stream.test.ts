@@ -283,6 +283,36 @@ describe("Agent event streaming — server SSE relayed from worker WS frames", (
     }
   });
 
+  it("forwards what a host sends before its reply: the run's events so far", async () => {
+    const { server, url, close } = listenServer();
+    try {
+      const ws = new WorkerControlSocket({ url, workerId: "w-backlog", reconnectDelayMs: 50 });
+      ws.onCommand("agent-stream-start", (args) => {
+        const { streamId } = args as { streamId: string };
+        // A host replays its backlog as it subscribes, before answering.
+        ws.sendFrame(streamId, { type: "turn.start", n: 0 });
+        ws.sendFrame(streamId, { type: "tool.start", n: 1 });
+        return { hosted: true };
+      });
+      ws.onCommand("agent-stream-stop", () => ({ ok: true }));
+      ws.start();
+      await waitFor(
+        () => server.workerWs.connectedWorkers(),
+        (xs) => xs.includes("w-backlog"),
+      );
+      const ac = new AbortController();
+      const viewer = await fetch(`${url}/api/runs/run-B/agent-stream`, { signal: ac.signal });
+      const iter = readSSE(viewer.body!);
+      const got: string[] = [];
+      for (let i = 0; i < 4; i++) got.push((await iter.next()).value!.event);
+      expect(got).toEqual(["ready", "agent-event", "agent-event", "hosted"]);
+      ac.abort();
+      await ws.stop();
+    } finally {
+      close();
+    }
+  });
+
   it("a worker drops its stream subscriptions when its socket goes away", async () => {
     const storage = new InMemoryWorkflowStorage();
     const server = new ZoryaServer({

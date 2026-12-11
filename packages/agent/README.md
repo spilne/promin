@@ -1222,6 +1222,10 @@ const turn = agentAction({ name: "my-agent", llm, bus });
 
 Event types: `turn.start`, `turn.end`, `turn.aborted`, `turn.failed`, `llm.call`, `llm.retry`, `token.delta`, `tool.start`, `tool.progress`, `tool.end`, `tool.stale`, `compact`, `approval.requested`, `approval.decision`, `stall.detected`, `step_limit.hit`, `budget.exceeded`.
 
+A definition that serves many runs (one a worker hosts, say) takes `busFor(workflowId)` instead: it is asked each time a run's body starts (a start, or a resume after a crash, a takeover or a suspension), and the run emits on the bus it answers, falling back to `bus`. Zorya's `ZoryaWorker.agentBus` is one.
+
+`AGENT_EVENTS_STREAM` and the helpers beside it (`SequencedAgentEvent`, `AgentEventBatch`, `compareAgentEventIds`, `formatAgentEventId`, `parseAgentEventId`, `agentEventsOfBatch`) are the wire contract of an agent run's persisted event log: each drive of a run is an epoch (the driver's clock at its start), its events are numbered from 0, and `(epoch, seq)` orders a run's events across drives.
+
 ---
 
 ## Observability

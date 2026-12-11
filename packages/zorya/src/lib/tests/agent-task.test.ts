@@ -1,30 +1,30 @@
 // ---------------------------------------------------------------------------
-// runAgentTask — wraps agentAction with stream registration on a worker.
+// runAgentTask and ZoryaWorker.agentBus: the agent run emits on the
+// worker's bus for that run, which exists only while the worker drives it.
+// Its events reach the caller's extra `bus`, and the non-transient ones are
+// persisted to the run's AGENT_EVENTS_STREAM (so a viewer can be replayed
+// them); the bus is dropped when the drive ends, whether the run completed
+// or failed. Live relay through the control socket is covered by
+// agent-stream.test.ts, a takeover by agent-task-takeover.test.ts.
 //
-// This test pins the wiring contract:
-//   1. runAgentTask registers a stream on `worker.streams[workflowId]`
-//      before the agent body runs, so observers attached at any point
-//      see events from turn.start onward.
-//   2. Events emitted on the agent's internal bus reach an observer
-//      subscribed via the registered stream's subscribe fn.
-//   3. After completion (success or failure), the stream is
-//      unregistered from the worker — the entry leaves `worker.streams`.
-//
-// The full SSE-through-WS round-trip is covered by agent-stream.test.ts
-// (promin-o8dj). Keeping this test focused on the AgentWorker pattern.
+// The worker is real; its client is a double over in-memory storage.
 // ---------------------------------------------------------------------------
 
-import { describe, it, expect } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { z } from "zod";
-import { tool } from "@promin/agent";
-import type { LLMResponse } from "@promin/agent";
 import {
-  createWorkflowRunner,
-  InMemoryWorkflowStorage,
-  type Workflow,
-  type WorkflowRunner,
-} from "@promin/workflow";
-import { runAgentTask } from "@promin/zorya-client";
+  AGENT_EVENTS_STREAM,
+  agentEventsOfBatch,
+  SessionEventBus,
+  tool,
+  type AgentActionConfig,
+  type LLMResponse,
+  type SessionEvent,
+} from "@promin/agent";
+import { agentAction } from "@promin/agent";
+import { FakeWallClock, InMemoryWorkflowStorage, type Workflow } from "@promin/workflow";
+import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
+import { runAgentTask, ZoryaWorker, type ZoryaClient } from "@promin/zorya-client";
 
 function mockLLM(responses: LLMResponse[]) {
   let i = 0;
@@ -37,134 +37,109 @@ function mockLLM(responses: LLMResponse[]) {
   };
 }
 
-/**
- * Minimal stand-in for ZoryaWorker. runAgentTask only touches `run` and
- * `registerStream`, so the test doesn't need a full worker / WS / control
- * socket. The streams map mirrors what the real worker keeps.
- */
-function fakeWorker(): {
-  runner: WorkflowRunner;
-  run: (params: {
-    workflow: Workflow<unknown, unknown>;
-    workflowId?: string;
-    input?: unknown;
-    runSource?: "api" | "agent";
-  }) => Promise<unknown>;
-  runSources: Array<string | undefined>;
-  streams: Map<string, (observer: (event: unknown) => void) => () => void>;
-  registerStream: (
-    workflowId: string,
-    subscribe: (observer: (event: unknown) => void) => () => void,
-  ) => () => void;
-} {
-  const streams = new Map<string, (observer: (event: unknown) => void) => () => void>();
-  const storage = new InMemoryWorkflowStorage();
-  const runner = createWorkflowRunner({ storage });
-  const runSources: Array<string | undefined> = [];
-  return {
-    runner,
-    runSources,
-    // The real worker's `run` adds a slot, the hosting check and the start
-    // route around this.
-    run: (params) => {
-      runSources.push(params.runSource);
-      return runner.run({
-        workflow: params.workflow,
-        workflowId: params.workflowId!,
-        input: params.input,
+type StartWorkerRunParams = Parameters<ZoryaClient["startWorkerRun"]>[0];
+
+/** A real worker hosting `agent`, over a client double backed by in-memory storage. */
+function setup(agent: AgentActionConfig<never> & { outputSchema?: undefined }) {
+  const clock = FakeWallClock.create(5_000);
+  const storage = new InMemoryWorkflowStorage({ clock });
+  const client = {
+    startWorkerRun: async (p: StartWorkerRunParams) => {
+      await storage.createWorkflow({
+        workflowId: p.workflowId,
+        workflowName: p.workflowName,
+        input: p.input,
+        runSource: p.runSource ?? "api",
+        runSourceId: p.workerId,
       });
+      return { workflowId: p.workflowId };
     },
-    streams,
-    registerStream: (workflowId, subscribe) => {
-      streams.set(workflowId, subscribe);
-      return () => {
-        if (streams.get(workflowId) === subscribe) streams.delete(workflowId);
-      };
-    },
-  };
+    url: "http://zorya.test",
+    storage,
+    workerRegistry: new InMemoryWorkerRegistry({ clock }),
+    advertise: async () => {},
+    touchPresence: async () => ({ registered: true, advertised: true }),
+    unadvertise: async () => {},
+    claimWorkflowStarts: async () => [],
+  } as unknown as ZoryaClient;
+  const worker: ZoryaWorker = new ZoryaWorker({
+    client,
+    workflows: [
+      agentAction({ ...agent, busFor: (id) => worker.agentBus(id) }) as unknown as Workflow<
+        unknown,
+        unknown
+      >,
+    ],
+    workerId: "w-agent",
+    clock,
+    controlSocket: false,
+    pollWorkflowStarts: false,
+  });
+  const persisted = async (workflowId: string) =>
+    (await storage.readStreamChunks({ workflowId, streamId: AGENT_EVENTS_STREAM })).flatMap((c) =>
+      agentEventsOfBatch(c.payload),
+    );
+  return { worker, storage, persisted };
 }
 
-describe("runAgentTask — wraps agentAction with worker.streams registration", () => {
-  it("registers a stream before the run, fans events to observers, unregisters on completion", async () => {
-    const worker = fakeWorker();
+const greetTool = tool({
+  name: "greet",
+  description: "Returns a greeting",
+  parameters: z.object({ name: z.string() }),
+  execute: async ({ name }) => `hello ${name}`,
+});
 
-    const greetTool = tool({
-      name: "greet",
-      description: "Returns a greeting",
-      parameters: z.object({ name: z.string() }),
-      execute: async ({ name }) => `hello ${name}`,
+describe("runAgentTask — the worker's bus for the run", () => {
+  it("streams the run's events to the caller's bus and persists them; the bus lasts the drive", async () => {
+    const agent = {
+      name: "greet-agent",
+      llm: mockLLM([
+        {
+          content: null,
+          finishReason: "tool_calls",
+          toolCalls: [{ id: "t1", name: "greet", input: { name: "world" } }],
+        },
+        { content: "All done.", finishReason: "stop" },
+      ]),
+      tools: { greet: greetTool },
+    };
+    const { worker, persisted } = setup(agent);
+    expect(worker.agentBus("agent-run-1")).toBeUndefined(); // not driving it
+
+    const extra = new SessionEventBus();
+    const events: SessionEvent[] = [];
+    extra.subscribe((e) => events.push(e));
+    const result = await runAgentTask(worker, agent, {
+      workflowId: "agent-run-1",
+      input: { task: "say hi" },
+      bus: extra,
     });
 
-    // Race: the moment runAgentTask is called it registers the stream
-    // synchronously (before any await). We attach the observer right
-    // after `registerStream` lands, before the LLM mock fires.
-    const events: Array<{ type: string }> = [];
-
-    const taskPromise = runAgentTask(
-      // biome-ignore lint/suspicious/noExplicitAny: minimal test stub
-      worker as any,
-      {
-        name: "greet-agent",
-        llm: mockLLM([
-          {
-            content: null,
-            finishReason: "tool_calls",
-            toolCalls: [{ id: "t1", name: "greet", input: { name: "world" } }],
-          },
-          { content: "All done.", finishReason: "stop" },
-        ]),
-        tools: { greet: greetTool },
-      },
-      { workflowId: "agent-run-1", input: { task: "say hi" } },
-    );
-
-    // Stream is registered synchronously before the runner is awaited —
-    // attach an observer that captures every emit.
-    const subscribe = worker.streams.get("agent-run-1");
-    expect(subscribe).toBeDefined();
-    let unsubObserver: (() => void) | undefined;
-    if (subscribe) {
-      unsubObserver = subscribe((event) => {
-        const e = event as { type: string };
-        events.push({ type: e.type });
-      });
-    }
-
-    const result = await taskPromise;
-    expect(worker.runSources).toEqual(["agent"]);
-    unsubObserver?.();
-
-    // Agent ran to completion.
     expect(result.answer).toBe("All done.");
-
-    // Event taxonomy reached the observer.
-    const types = events.map((e) => e.type);
-    expect(types).toContain("turn.start");
-    expect(types).toContain("llm.call");
-    expect(types).toContain("tool.start");
-    expect(types).toContain("tool.end");
-    expect(types).toContain("turn.end");
-
-    // Stream unregistered after completion — the worker's map no longer
-    // points at this run.
-    expect(worker.streams.has("agent-run-1")).toBe(false);
+    const types: string[] = events.map((e) => e.type);
+    for (const type of ["turn.start", "llm.call", "tool.start", "tool.end", "turn.end"]) {
+      expect(types).toContain(type);
+    }
+    // Persisted once the drive ended, all from one drive.
+    const stored = await persisted("agent-run-1");
+    expect(stored.map((e) => e.event.type)).toEqual(
+      events.filter((e) => !e.transient).map((e) => e.type),
+    );
+    expect(new Set(stored.map((e) => e.epoch)).size).toBe(1);
+    // The drive is over: no bus for it any more.
+    expect(worker.agentBus("agent-run-1")).toBeUndefined();
+    await worker.stop({ timeoutMs: 0 });
   });
 
-  it("unregisters the stream even when the agent throws", async () => {
-    const worker = fakeWorker();
-
-    const taskPromise = runAgentTask(
-      // biome-ignore lint/suspicious/noExplicitAny: minimal test stub
-      worker as any,
-      {
-        name: "fail-agent",
-        // No LLM responses — the mock throws on first call.
-        llm: mockLLM([]),
-      },
-      { workflowId: "agent-run-2", input: { task: "doomed" } },
-    );
-
-    await expect(taskPromise).rejects.toBeDefined();
-    expect(worker.streams.has("agent-run-2")).toBe(false);
+  it("drops the bus when the agent throws", async () => {
+    // No LLM responses: the mock throws on the first call.
+    const agent = { name: "fail-agent", llm: mockLLM([]) };
+    const { worker, persisted } = setup(agent);
+    await expect(
+      runAgentTask(worker, agent, { workflowId: "agent-run-2", input: { task: "doomed" } }),
+    ).rejects.toBeDefined();
+    expect(worker.agentBus("agent-run-2")).toBeUndefined();
+    expect((await persisted("agent-run-2")).map((e) => e.event.type)).toContain("turn.failed");
+    await worker.stop({ timeoutMs: 0 });
   });
 });

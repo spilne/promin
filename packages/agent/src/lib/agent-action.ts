@@ -484,6 +484,14 @@ export interface AgentActionConfig<TOutput = any> {
    * the resume. An activity a crash interrupted runs, and emits, again.
    */
   bus?: SessionEventBus;
+  /**
+   * The run's own bus: asked with the run's id each time its body starts
+   * (a start, or a resume after a crash, a takeover or a suspension), and
+   * used instead of `bus` when it answers one. For a definition that
+   * serves many runs, such as one a worker hosts, so each run's events
+   * reach that run's watchers only.
+   */
+  busFor?: (workflowId: string) => SessionEventBus | undefined;
   /** Caller scope, surfaced on every tool's `ctx.scope`. */
   scope?: ToolScope;
   /** Thread turn lease, surfaced on every tool's `ctx.turnFence`. */
@@ -660,13 +668,16 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   const maxSteps = config.maxSteps ?? 20;
   const minCallTokens = config.minCallTokens ?? DEFAULT_MIN_CALL_TOKENS;
   const clock = config.clock ?? SystemWallClock;
-  const bus = config.bus;
   const repairBudget = config.structuredOutputRepairs ?? 2;
   const redactPriorThinking = config.redactPriorThinking ?? true;
   type EventBody = Parameters<SessionEventBus["emit"]>[0];
-  const emit = (event: EventBody): void => {
-    bus?.emit({ ...event, ts: clock.currentTimeMs() } as EventBody);
-  };
+  /** Emits on the bus of the run being driven (see `busFor`). */
+  type Emit = (event: EventBody) => void;
+  const emitTo =
+    (target: SessionEventBus | undefined): Emit =>
+    (event) => {
+      target?.emit({ ...event, ts: clock.currentTimeMs() } as EventBody);
+    };
   const lifecycle = (event: Omit<AgentTurnLifecycleEvent, "at">): void => {
     if (!config.onLifecycle) return;
     try {
@@ -688,6 +699,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   })
     .journaled("agent", function* (ctx, input) {
       const workflowId = ctx.workflowId;
+      const runBus = config.busFor?.(workflowId) ?? config.bus;
+      const emit = emitTo(runBus);
       const perTurnSchema = input.outputJsonSchema !== undefined;
       const schema = perTurnSchema
         ? compileOutputSchema(input.outputJsonSchema)
@@ -935,6 +948,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               () =>
                 timed(() =>
                   compactSteps({
+                    emit,
                     step,
                     steps,
                     previousSummary,
@@ -982,6 +996,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             () =>
               timed(() =>
                 think({
+                  emit,
                   step,
                   messages: conversation,
                   snapshot: offered,
@@ -1622,7 +1637,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           `tool-${SEARCH_TOOL_NAME}-${step}-${call.id}`,
           () =>
             timed(async () => {
-              toolStarted({ step, call });
+              toolStarted({ emit, step, call });
               const start = clock.currentTimeMs();
               const parsed =
                 call.inputError !== undefined
@@ -1650,7 +1665,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   content: searchResultContent({ query: parsed.query, found: names, tools }),
                 };
               }
-              toolEnded({ step, call, durationMs: clock.currentTimeMs() - start, result });
+              toolEnded({ emit, step, call, durationMs: clock.currentTimeMs() - start, result });
               return { names, result };
             }),
           { idempotent: true },
@@ -1695,7 +1710,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                 // The call is closed like one that ran and failed, so every
                 // consumer pairing start with end (a chat UI, an approval
                 // card) sees it finish.
-                toolStarted({ step, call });
+                toolStarted({ emit, step, call });
                 emit({
                   type: "tool.stale",
                   turn: 0,
@@ -1705,6 +1720,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   reason: checked.reason,
                 });
                 toolEnded({
+                  emit,
                   step,
                   call,
                   durationMs: clock.currentTimeMs() - checkedAt,
@@ -1738,17 +1754,17 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             frame,
             callerId: config.scope?.agentId ?? config.name,
             childWorkflowId: delegatedRunId({ workflowId, step, toolCallId: call.id }),
-            ...(config.bus && { bus: config.bus }),
+            ...(runBus && { bus: runBus }),
             ...(config.approvalIndex && { approvalIndex: config.approvalIndex }),
             ...(config.scope && { scope: config.scope }),
             ...(config.signal && { signal: config.signal }),
             ...(timeoutMs !== undefined && { timeoutMs }),
             ...(params.childBudget && { budget: params.childBudget }),
             clock,
-            onStart: () => toolStarted({ step, call }),
+            onStart: () => toolStarted({ emit, step, call }),
             onEnd: ({ result, output, durationMs }) => {
               if (output !== undefined) config.onToolResult?.(call, output);
-              toolEnded({ step, call, durationMs, result });
+              toolEnded({ emit, step, call, durationMs, result });
             },
           });
           spans.push({
@@ -1764,7 +1780,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         try {
           const ran = yield* ctx.activity(
             `tool-${call.name}-${step}-${call.id}`,
-            () => timed(() => executeTool({ step, call })),
+            () => timed(() => executeTool({ emit, step, call })),
             { idempotent: entry.idempotent },
           );
           spans.push({
@@ -1799,6 +1815,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
    * per turn — `compaction.ineffective`.
    */
   async function compactSteps(params: {
+    emit: Emit;
     step: number;
     steps: ReadonlyArray<Message>;
     previousSummary: string | undefined;
@@ -1808,7 +1825,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     firstIneffective: boolean;
     fallbackMaxTokens: number;
   }): Promise<StepSummary & { readonly spend: BudgetUsage }> {
-    const { step } = params;
+    const { emit, step } = params;
     // A compaction recorded by a plan whose config is gone since: digest.
     const compaction = config.compaction ?? {
       maxTokens: params.fallbackMaxTokens,
@@ -1923,6 +1940,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   }
 
   async function think(params: {
+    emit: Emit;
     step: number;
     messages: Message[];
     snapshot: ReadonlyArray<ToolSnapshotEntry>;
@@ -1935,7 +1953,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     isReplay: boolean;
     workflowId: string;
   }): Promise<ThinkResult> {
-    const { step, roundMode } = params;
+    const { emit, step, roundMode } = params;
     if (config.signal?.aborted) {
       return { content: null, finishReason: "stop", aborted: true, spend: EMPTY_USAGE };
     }
@@ -2037,8 +2055,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     return resolveTools(config)[call.name]?.timeoutMs ?? config.toolTimeoutMs;
   }
 
-  function toolStarted(params: { step: number; call: ToolCall }): void {
-    const { step, call } = params;
+  function toolStarted(params: { emit: Emit; step: number; call: ToolCall }): void {
+    const { emit, step, call } = params;
     emit({
       type: "tool.start",
       turn: 0,
@@ -2050,6 +2068,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   }
 
   function toolEnded(params: {
+    emit: Emit;
     step: number;
     call: ToolCall;
     durationMs: number;
@@ -2057,7 +2076,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     affects?: ReadonlyArray<string>;
     effects?: ReadonlyArray<ClientEffect>;
   }): void {
-    const { step, call, durationMs, result } = params;
+    const { emit, step, call, durationMs, result } = params;
     const failed = result.isError === true;
     if (config.metrics) {
       recordTool({
@@ -2082,9 +2101,13 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     });
   }
 
-  async function executeTool(params: { step: number; call: ToolCall }): Promise<ToolResultMessage> {
-    const { step, call } = params;
-    toolStarted({ step, call });
+  async function executeTool(params: {
+    emit: Emit;
+    step: number;
+    call: ToolCall;
+  }): Promise<ToolResultMessage> {
+    const { emit, step, call } = params;
+    toolStarted({ emit, step, call });
     const start = clock.currentTimeMs();
     // The live tool at execution time: a hot-reloaded tool runs its new code.
     const tool = resolveTools(config)[call.name];
@@ -2122,6 +2145,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         })
       : errorResult(call, `Error: tool "${call.name}" is no longer available`);
     toolEnded({
+      emit,
       step,
       call,
       durationMs: clock.currentTimeMs() - start,

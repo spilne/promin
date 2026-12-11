@@ -53,6 +53,8 @@ import {
 import { PollLoop, describeError, isNetworkError } from "@promin/workflow/distributed";
 import type { WorkflowStartClaim, ZoryaClient } from "./zorya-client.ts";
 import { WorkerControlSocket } from "./worker-control-socket.ts";
+import { AgentRunLog } from "./agent-run-log.ts";
+import type { SessionEventBus } from "@promin/agent";
 
 /** Which part of the worker a reported error came from. */
 export type ZoryaWorkerErrorPhase =
@@ -61,6 +63,8 @@ export type ZoryaWorkerErrorPhase =
   | "heartbeat"
   | "settle"
   | "run"
+  /** Persisting an agent run's events (`agentBus`) failed; the live stream goes on. */
+  | "agent-events"
   | "stop"
   /** The control socket could not connect, or dropped: no wake-ups until it is back. */
   | "control";
@@ -348,6 +352,8 @@ export class ZoryaWorker {
   private readonly presence: PollLoop;
   private readonly claims?: PollLoop;
   private readonly inFlight = new Map<string, InFlightRun>();
+  /** Event logs of the agent runs being driven (`agentBus`), by workflow id. */
+  private readonly agentRuns = new Map<string, { log: AgentRunLog; unregister: () => void }>();
   /** Runs started with `run`, by workflow id: each holds a slot like a claimed run. */
   private readonly localRuns = new Map<string, LocalRun>();
   /** `run` calls waiting for a free slot, oldest first. */
@@ -518,6 +524,41 @@ export class ZoryaWorker {
     return () => {
       if (this.streams.get(workflowId) === subscribe) this.streams.delete(workflowId);
     };
+  }
+
+  /**
+   * The event bus of an agent run this worker is driving: pass it to the
+   * hosted `agentAction` as `busFor`, so every run it drives, a resumed
+   * one included, streams on its own:
+   *
+   * ```ts
+   * const worker: ZoryaWorker = new ZoryaWorker({
+   *   client,
+   *   workflows: [agentAction({ ...research, busFor: (id) => worker.agentBus(id) })],
+   * });
+   * ```
+   *
+   * The first call for a run creates its bus and registers it as the run's
+   * live stream (`/api/runs/:id/agent-stream`). Its non-transient events
+   * are also appended to the run's `AGENT_EVENTS_STREAM`, so a viewer that
+   * joins late, or watches through another instance, or after another
+   * worker took the run over, is replayed what it missed. The bus is
+   * dropped when this drive of the run ends. `undefined` for a run this
+   * worker is not driving.
+   */
+  agentBus(workflowId: string): SessionEventBus | undefined {
+    const existing = this.agentRuns.get(workflowId);
+    if (existing) return existing.log.bus;
+    if (!this.activeRuns.has(workflowId)) return undefined;
+    const log = new AgentRunLog({
+      workflowId,
+      storage: this.client.storage,
+      clock: this.clock,
+      onError: (error) => this.report({ phase: "agent-events", workflowId, error }),
+    });
+    const unregister = this.registerStream(workflowId, (observer) => log.subscribe(observer));
+    this.agentRuns.set(workflowId, { log, unregister });
+    return log.bus;
   }
 
   /**
@@ -1311,6 +1352,12 @@ export class ZoryaWorker {
       throw err;
     } finally {
       this.activeRuns.delete(params.workflowId);
+      const agentRun = this.agentRuns.get(params.workflowId);
+      if (agentRun) {
+        this.agentRuns.delete(params.workflowId);
+        agentRun.unregister();
+        await agentRun.log.close();
+      }
     }
   }
 

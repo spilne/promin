@@ -555,15 +555,25 @@ line; internal detail never reaches the caller.
 | Worker plane | `/ws/worker`, `POST /rpc/storage`, `POST /rpc/worker`, `/api/advertisements`, `/api/worker-protocol/{claim-starts,heartbeat-start/:id,complete-start/:id,release-start/:id,starts}`                                                                                                   |
 | Webhooks     | `POST /webhooks/:source/:agentId`                                                                                                                                                                                                                                                     |
 
-`GET /api/runs/:id/agent-stream` relays a running agent's events from the
-worker hosting the run: after `ready`, the client hears `hosted` once a
-worker connected to this instance hosts the run, or `no-host` with a
-`reason` — `no-workers` (none connected), `not-hosted` (each said no; the
-run may be on a worker attached to another instance), `unanswered` (some
-did not reply) — so it can fall back to `.../events` or reconnect;
-`hosted` still follows if a host connects later. Each client may have
-1 MiB unsent: one that reads slower gets a final `overflow` event and the
-stream ends, to reconnect and reload what it missed from history.
+`GET /api/runs/:id/agent-stream` streams an agent run's events
+(`agent-event`, a `SessionEvent` each). A worker driving the run with
+`agentBus` (see [agent tasks on workers](#agent-tasks-on-workers)) also
+persists its non-transient events to the run's `agent-events` stream, so
+the client is first replayed those (after its `Last-Event-ID`, on a
+reconnect), then gets the live events from the worker hosting the run.
+Each event carries an `id`, `<epoch>.<seq>`, that orders the events across
+drives of the run (a resume, another worker taking it over), and goes out
+once. After `ready`, the client hears `hosted` once a worker connected to
+this instance hosts the run, or `no-host` with a `reason` — `no-workers`
+(none connected), `not-hosted` (each said no; the run may be on a worker
+attached to another instance), `unanswered` (some did not reply);
+`hosted` still follows if a host connects later. Whatever the live feed
+misses (a run on a worker attached elsewhere, a takeover, a host that
+left) arrives from the persisted events, read every second while the
+client is connected. Once the run has ended and nothing new is left, the
+client gets `end` and the stream closes. Each client may have 1 MiB
+unsent: one that reads slower gets a final `overflow` event and the
+stream ends, to reconnect with its `Last-Event-ID`.
 
 Agents, roles, skills, fragments and DAGs are versioned: `POST` creates a
 new id (409 when it exists); `PATCH /:id` publishes a new version built on
@@ -1681,6 +1691,54 @@ Zorya (no queue, no advertisement), use `ZoryaRunner` instead. See
 `examples/user-app.ts`. A worker can also serve query handlers and agent
 streams over the `/ws/worker` control socket (`WorkerControlSocket`,
 `runAgentTask`).
+
+### Agent tasks on workers
+
+A worker hosts an agent task as `agentAction(config)` in its `workflows`,
+so that after a crash, a takeover or an approval suspension any worker
+that hosts it resumes the run from its journal. Give that definition
+`busFor: (id) => worker.agentBus(id)`, so each run the worker drives,
+resumed ones included, emits on its own bus:
+
+```ts
+const research = { name: "research", llm, tools: { search }, systemPrompt: "..." };
+const worker: ZoryaWorker = new ZoryaWorker({
+  client,
+  workflows: [agentAction({ ...research, busFor: (id) => worker.agentBus(id) })],
+});
+worker.start();
+// Start one from this process (or trigger it through Zorya):
+const result = await runAgentTask(worker, research, {
+  workflowId: "research-1",
+  input: { task: "Summarize the latest paper on X" },
+});
+```
+
+- **Per-run bus.** `worker.agentBus(workflowId)` exists while the worker
+  drives that run (`undefined` otherwise) and is dropped when the drive
+  ends. It is the run's live stream on `/ws/worker`, and its
+  non-transient events (turn, LLM call, tool and approval lifecycle) are
+  appended to the run's `agent-events` stream: every 250 ms, or at 4 KiB,
+  up to 4 MiB per drive. Token deltas and tool progress are live only. A
+  viewer that subscribes mid-drive is first sent the drive's events so
+  far.
+- **Takeover.** A worker killed mid-turn holds the run lock until its
+  lease expires (30 s by default); then another worker claims the start
+  and resumes the turn: recorded LLM calls and tool results replay from
+  the journal, an interrupted LLM call runs again, and an interrupted tool
+  runs again only when it is marked `idempotent` (otherwise the model is
+  told its outcome is unknown). Viewers of `/api/runs/:id/agent-stream`
+  see the first worker's events, then the second's. Events the first
+  worker had not persisted yet (its last quarter-second) are lost.
+- **What the workers must share.** Run state, the journal, approvals
+  (signals) and the persisted events live in Zorya's storage. What the
+  agent's tools close over does not: give every worker the same durable
+  stores for them (a `PostgresMemoryStore` rather than an
+  `InMemoryMemoryStore` for memory tools, for example) and the same
+  directory for file tools, or a resumed turn reads state the first
+  worker's tools left elsewhere. Epochs are each drive's start on its
+  worker's clock, so keep worker clocks within the run lock's lease of
+  each other.
 
 ## Source layout
 

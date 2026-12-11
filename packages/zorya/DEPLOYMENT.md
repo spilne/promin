@@ -277,7 +277,10 @@ That catches a store you forgot to share. It cannot see inside your
   - `POST /api/runs/:id/query` (workflow query handlers): asks the workers
     connected to the instance that received the request;
   - `GET /api/runs/:id/agent-stream` (live agent token streams): relays
-    frames from workers connected to that instance.
+    frames from workers connected to that instance. A worker driving an
+    agent run with `agentBus` also persists the run's non-transient
+    events, which any instance serves within about a second; token
+    deltas stay live only.
 
   With several instances, route a worker's socket and the dashboard
   clients that query its runs to the same instance (for example, hash on a

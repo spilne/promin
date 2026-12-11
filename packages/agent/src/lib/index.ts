@@ -90,6 +90,16 @@ export type {
 
 export { SessionEventBus } from "./session-logger.ts";
 export type { SessionEvent, LogUsage } from "./session-logger.ts";
+export {
+  AGENT_EVENTS_STREAM,
+  agentEventsOfBatch,
+  asSequencedAgentEvent,
+  compareAgentEventIds,
+  formatAgentEventId,
+  parseAgentEventId,
+  type AgentEventBatch,
+  type SequencedAgentEvent,
+} from "./agent-run-events.ts";
 
 export type { EmbeddingProvider } from "./embedding-provider.ts";
 

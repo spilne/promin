@@ -41,7 +41,7 @@ function get(): Request {
 describe("streamAgentEvents — bounded per-client queue", () => {
   it("cuts a client that falls behind with an overflow event", async () => {
     const { hub, sink, unsubscribed } = fakeHub();
-    const res = await streamAgentEvents(hub, { maxQueueBytes: 1_024 })(get(), { id: "wf-1" });
+    const res = await streamAgentEvents({ hub, maxQueueBytes: 1_024 })(get(), { id: "wf-1" });
 
     // Nobody reads the body: events pile up until the bound.
     const delta = "x".repeat(200);
@@ -65,7 +65,7 @@ describe("streamAgentEvents — bounded per-client queue", () => {
 
   it("delivers everything to a client that keeps up", async () => {
     const { hub, sink, unsubscribed } = fakeHub();
-    const res = await streamAgentEvents(hub, { maxQueueBytes: 1_024 })(get(), { id: "wf-1" });
+    const res = await streamAgentEvents({ hub, maxQueueBytes: 1_024 })(get(), { id: "wf-1" });
     const reader = res.body!.getReader();
     const dec = new TextDecoder();
     let text = dec.decode((await reader.read()).value); // ready
@@ -83,7 +83,7 @@ describe("streamAgentEvents — bounded per-client queue", () => {
 
   it("ignores pushes after the stream ended", async () => {
     const { hub, sink } = fakeHub();
-    const res = await streamAgentEvents(hub)(get(), { id: "wf-1" });
+    const res = await streamAgentEvents({ hub })(get(), { id: "wf-1" });
     sink().close();
     expect(() => sink().push({ type: "agent-event", data: {} })).not.toThrow();
     const events = await readAll(res);
