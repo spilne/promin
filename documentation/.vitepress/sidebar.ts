@@ -208,6 +208,16 @@ export const sidebar = [
     ],
   },
   {
+    text: "Operations",
+    collapsed: false,
+    items: [
+      {
+        text: "Untrusted execution isolation",
+        link: "/docs/operations/execution-isolation",
+      },
+    ],
+  },
+  {
     text: "Reference",
     collapsed: false,
     items: [
