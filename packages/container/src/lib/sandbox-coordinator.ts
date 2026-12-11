@@ -48,11 +48,15 @@ export class InMemorySandboxCoordinator implements SandboxCoordinator {
   private readonly now: () => number;
 
   constructor(config?: InMemorySandboxCoordinatorConfig) {
-    this.maxEntries = config?.maxEntries ?? 100_000;
+    this.maxEntries = nonNegativeSafeInteger(
+      config?.maxEntries ?? 100_000,
+      "maximum replay entries",
+    );
     this.now = config?.now ?? Date.now;
   }
 
   async reserve(params: SandboxReserveParams): Promise<SandboxReservation> {
+    validateReserve(params);
     const now = this.now();
     this.prune(now);
     const key = sessionKey(params.namespace, params.sessionId);
@@ -103,4 +107,28 @@ export class InMemorySandboxCoordinator implements SandboxCoordinator {
 
 function sessionKey(namespace: string, sessionId: string): string {
   return `${namespace}\0${sessionId}`;
+}
+
+function validateReserve(params: SandboxReserveParams): void {
+  if (
+    !params.namespace ||
+    !params.sessionId ||
+    !params.requestHash ||
+    !params.leaseToken ||
+    !Number.isSafeInteger(params.maxConcurrent) ||
+    params.maxConcurrent < 1 ||
+    !Number.isSafeInteger(params.activeTtlMs) ||
+    params.activeTtlMs < 1 ||
+    !Number.isSafeInteger(params.replayTtlMs) ||
+    params.replayTtlMs < 1
+  ) {
+    throw new Error("Invalid sandbox reservation");
+  }
+}
+
+function nonNegativeSafeInteger(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`InMemorySandboxCoordinator ${label} must be a non-negative safe integer`);
+  }
+  return value;
 }

@@ -86,15 +86,26 @@ export class SandboxRunner {
     if (config.runtime.isolation !== "sandbox" && !config.allowContainerBoundary) {
       throw new Error("SandboxRunner requires a VM-grade sandbox runtime");
     }
-    this.maxConcurrent = config.maxConcurrentPerNamespace ?? 4;
-    this.maxTtlMs = config.maxTtlMs ?? 15 * 60_000;
-    this.replayTtlMs = config.replayTtlMs ?? 24 * 60 * 60_000;
-    this.leaseCleanupMarginMs = config.leaseCleanupMarginMs ?? 60_000;
+    this.maxConcurrent = positiveSafeInteger(
+      config.maxConcurrentPerNamespace ?? 4,
+      "maximum concurrent sandboxes",
+    );
+    this.maxTtlMs = positiveSafeInteger(config.maxTtlMs ?? 15 * 60_000, "maximum TTL");
+    this.replayTtlMs = positiveSafeInteger(config.replayTtlMs ?? 24 * 60 * 60_000, "replay TTL");
+    this.leaseCleanupMarginMs = nonNegativeSafeInteger(
+      config.leaseCleanupMarginMs ?? 60_000,
+      "lease cleanup margin",
+    );
+    positiveSafeInteger(this.maxTtlMs + this.leaseCleanupMarginMs, "active lease TTL");
+    const maxReplayEntries =
+      config.maxReplayEntries === undefined
+        ? undefined
+        : nonNegativeSafeInteger(config.maxReplayEntries, "maximum replay entries");
     this.now = config.now ?? Date.now;
     this.coordinator =
       config.coordinator ??
       new InMemorySandboxCoordinator({
-        maxEntries: config.maxReplayEntries,
+        maxEntries: maxReplayEntries,
         now: this.now,
       });
   }
@@ -107,6 +118,7 @@ export class SandboxRunner {
         error instanceof Error ? error.message : "Invalid sandbox request",
       );
     }
+    request = snapshotSandboxRequest(request);
     const leaseToken = crypto.randomUUID();
     const reservation = await this.coordinator.reserve({
       namespace: request.namespace,
@@ -341,7 +353,9 @@ function sandboxRequestHash(request: SandboxRequest): string {
     image: request.image,
     command: request.command,
     input: request.input,
-    env: Object.entries(request.env ?? {}).sort(([left], [right]) => left.localeCompare(right)),
+    env: Object.entries(request.env ?? {}).sort(([left], [right]) =>
+      compareCodePoints(left, right),
+    ),
     memoryLimit: request.memoryLimit,
     cpuLimit: request.cpuLimit,
     ephemeralStorageLimit: request.ephemeralStorageLimit,
@@ -349,6 +363,32 @@ function sandboxRequestHash(request: SandboxRequest): string {
     ttlMs: request.ttlMs,
   };
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+}
+
+function snapshotSandboxRequest(request: SandboxRequest): SandboxRequest {
+  return {
+    ...request,
+    command: [...request.command],
+    env: request.env === undefined ? undefined : { ...request.env },
+  };
+}
+
+function compareCodePoints(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function positiveSafeInteger(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(`SandboxRunner ${label} must be a positive safe integer`);
+  }
+  return value;
+}
+
+function nonNegativeSafeInteger(value: number, label: string): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`SandboxRunner ${label} must be a non-negative safe integer`);
+  }
+  return value;
 }
 
 function parseByteQuantity(value: string): number | undefined {

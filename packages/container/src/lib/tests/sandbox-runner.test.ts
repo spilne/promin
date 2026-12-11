@@ -224,6 +224,198 @@ describe("SandboxRunner", () => {
     );
   });
 
+  it("snapshots a direct-call request before asynchronous admission", async () => {
+    let releaseAdmission!: () => void;
+    const admission = new Promise<void>((resolve) => {
+      releaseAdmission = resolve;
+    });
+    let admissionStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      admissionStarted = resolve;
+    });
+    const settled: Array<{ namespace: string; sessionId: string }> = [];
+    const coordinator: SandboxCoordinator = {
+      reserve: async () => {
+        admissionStarted();
+        await admission;
+        return { outcome: "acquired" };
+      },
+      settle: async ({ namespace, sessionId }) => {
+        settled.push({ namespace, sessionId });
+        return true;
+      },
+    };
+    let runtimeCall: Parameters<ContainerRuntime["run"]>[0] | undefined;
+    const runtime: ContainerRuntime = {
+      isolation: "sandbox",
+      run: async (params) => {
+        runtimeCall = params;
+        return { exitCode: 0, stdout: "", stderr: "", durationMs: 1 };
+      },
+    };
+    const credentials: Array<{ namespace: string; sessionId: string }> = [];
+    const events: Array<{ namespace: string; sessionId: string; image: string }> = [];
+    const runner = new SandboxRunner({
+      runtime,
+      coordinator,
+      issueCredential: async (identity) => {
+        credentials.push(identity);
+        return { endpoint: "https://session.example", token: "secret" };
+      },
+      audit: (event) => {
+        events.push(event);
+      },
+    });
+    const original = request({
+      command: ["echo", "original"],
+      input: "original input",
+      env: { ORIGINAL: "yes" },
+      pidsLimit: 64,
+      ttlMs: 10_000,
+    });
+
+    const running = runner.run(original);
+    await started;
+    original.namespace = "mutated-tenant";
+    original.sessionId = "mutated-session";
+    original.image = `registry.example/mutated@sha256:${"b".repeat(64)}`;
+    original.command[1] = "mutated";
+    original.input = "mutated input";
+    original.env!.ORIGINAL = "no";
+    original.env!.MUTATED = "yes";
+    original.memoryLimit = "512Mi";
+    original.cpuLimit = "750m";
+    original.ephemeralStorageLimit = "2Gi";
+    original.pidsLimit = 32;
+    original.ttlMs = 9_000;
+    releaseAdmission();
+
+    await running;
+    expect(credentials).toEqual([{ namespace: "tenant-a", sessionId: "session-1" }]);
+    expect(runtimeCall).toMatchObject({
+      spec: {
+        image: digest,
+        command: ["echo", "original"],
+        env: {
+          ORIGINAL: "yes",
+          PROMIN_SESSION_ENDPOINT: "https://session.example",
+          PROMIN_SESSION_TOKEN: "secret",
+        },
+        memoryLimit: "256Mi",
+        cpuLimit: "500m",
+        ephemeralStorageLimit: "1Gi",
+        pidsLimit: 64,
+        timeoutMs: 10_000,
+      },
+      input: "original input",
+      stepName: "session-1",
+      workflowId: "tenant-a",
+    });
+    expect(events.every((event) => event.namespace === "tenant-a")).toBe(true);
+    expect(events.every((event) => event.sessionId === "session-1")).toBe(true);
+    expect(events.every((event) => event.image === digest)).toBe(true);
+    expect(settled).toEqual([{ namespace: "tenant-a", sessionId: "session-1" }]);
+  });
+
+  it("uses code-point environment ordering for the canonical request hash", async () => {
+    let requestHash: string | undefined;
+    const coordinator: SandboxCoordinator = {
+      reserve: async (params) => {
+        requestHash = params.requestHash;
+        return { outcome: "acquired" };
+      },
+      settle: async () => true,
+    };
+    const runtime = new FakeRuntime();
+    runtime.release = () => {};
+    const runner = new SandboxRunner({ runtime, coordinator });
+
+    await runner.run(
+      request({
+        sessionId: "hash-order",
+        env: {
+          z: "lower-z",
+          A: "upper-a",
+          _A: "underscore",
+          a: "lower-a",
+          Z: "upper-z",
+        },
+      }),
+    );
+
+    expect(requestHash).toBe("ed2809564ec6bf0db86c14f465d6208d84720efd7786e7a6f9e6c2e4659925d1");
+  });
+
+  it("rejects invalid quota and retention configuration at construction", () => {
+    const invalidPositive = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+    for (const value of invalidPositive) {
+      expect(
+        () => new SandboxRunner({ runtime: new FakeRuntime(), maxConcurrentPerNamespace: value }),
+      ).toThrow("maximum concurrent sandboxes");
+      expect(() => new SandboxRunner({ runtime: new FakeRuntime(), maxTtlMs: value })).toThrow(
+        "maximum TTL",
+      );
+      expect(() => new SandboxRunner({ runtime: new FakeRuntime(), replayTtlMs: value })).toThrow(
+        "replay TTL",
+      );
+    }
+    const invalidNonNegative = [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
+    for (const value of invalidNonNegative) {
+      expect(
+        () => new SandboxRunner({ runtime: new FakeRuntime(), maxReplayEntries: value }),
+      ).toThrow("maximum replay entries");
+      expect(
+        () => new SandboxRunner({ runtime: new FakeRuntime(), leaseCleanupMarginMs: value }),
+      ).toThrow("lease cleanup margin");
+      expect(() => new InMemorySandboxCoordinator({ maxEntries: value })).toThrow(
+        "maximum replay entries",
+      );
+    }
+    expect(
+      () =>
+        new SandboxRunner({
+          runtime: new FakeRuntime(),
+          maxTtlMs: Number.MAX_SAFE_INTEGER,
+          leaseCleanupMarginMs: 1,
+        }),
+    ).toThrow("active lease TTL");
+    expect(
+      () =>
+        new SandboxRunner({
+          runtime: new FakeRuntime(),
+          maxReplayEntries: 0,
+          leaseCleanupMarginMs: 0,
+        }),
+    ).not.toThrow();
+    expect(() => new InMemorySandboxCoordinator({ maxEntries: 0 })).not.toThrow();
+  });
+
+  it("rejects invalid direct coordinator quota and duration values", async () => {
+    const coordinator = new InMemorySandboxCoordinator();
+    const valid = {
+      namespace: "tenant-a",
+      sessionId: "session-1",
+      requestHash: "hash-1",
+      leaseToken: "lease-1",
+      maxConcurrent: 1,
+      activeTtlMs: 1_000,
+      replayTtlMs: 10_000,
+    };
+    for (const overrides of [
+      { maxConcurrent: 0 },
+      { maxConcurrent: Number.NaN },
+      { activeTtlMs: -1 },
+      { activeTtlMs: Number.POSITIVE_INFINITY },
+      { replayTtlMs: 1.5 },
+      { replayTtlMs: 0 },
+    ]) {
+      await expect(coordinator.reserve({ ...valid, ...overrides })).rejects.toThrow(
+        "Invalid sandbox reservation",
+      );
+    }
+    await expect(coordinator.reserve(valid)).resolves.toEqual({ outcome: "acquired" });
+  });
+
   it("fences settlement to the acquired lease while retaining completed session IDs", async () => {
     const coordinator = new InMemorySandboxCoordinator();
     const acquired = await coordinator.reserve({
