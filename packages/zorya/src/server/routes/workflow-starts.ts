@@ -45,10 +45,12 @@ export function claimWorkflowStarts(
   queue: WorkflowStartQueue,
   onClaimed?: (starts: ReadonlyArray<{ readonly workflowId: string }>) => void,
   authorize?: (start: WorkflowStartRecord) => boolean | Promise<boolean>,
-  canClaim?: (
-    start: WorkflowStartRecord,
-    workerId: string | undefined,
-  ) => boolean | Promise<boolean>,
+  canClaim?: (params: {
+    readonly start: WorkflowStartRecord;
+    readonly workerId: string | undefined;
+    /** The worker's spec for the start's workflow asks for the durable agent stream. */
+    readonly agentStream: boolean;
+  }) => boolean | Promise<boolean>,
   namespaceScope?: (req: Request) => readonly string[] | undefined,
 ) {
   return async (req: Request): Promise<Response> => {
@@ -60,8 +62,11 @@ export function claimWorkflowStarts(
       return json(200, { starts: [], reclaimAfterMs: queue.reclaimAfterMs });
     }
     const namespaces = namespaceScope?.(req);
+    const agentStreamWorkflows = new Set(
+      workflowSpecs.filter((s) => s.agentStream).map((s) => s.name),
+    );
     const claimed = await queue.claim({
-      workflowSpecs,
+      workflowSpecs: workflowSpecs.map(({ name, versions }) => ({ name, versions })),
       ...(namespaces !== undefined && { namespaces }),
       ...(workerId !== undefined && { workerId }),
       ...(claimId !== undefined && { claimId }),
@@ -87,7 +92,11 @@ export function claimWorkflowStarts(
         let compatible = true;
         if (canClaim) {
           try {
-            compatible = await canClaim(start, workerId);
+            compatible = await canClaim({
+              start,
+              workerId,
+              agentStream: agentStreamWorkflows.has(start.workflowName),
+            });
           } catch {
             compatible = false;
           }

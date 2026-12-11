@@ -1813,7 +1813,9 @@ streams over the `/ws/worker` control socket (`WorkerControlSocket`,
 `runAgentTask`).
 
 `runAgentTask` also batches its structured session events into the shared
-workflow store. `GET /api/runs/:id/agent-stream` therefore replays and follows
+workflow store, and so does an `agentAction` run triggered through the
+operator API, a schedule or the queue: a worker claiming a run of an agent
+workflow that never started negotiates the same stream. `GET /api/runs/:id/agent-stream` therefore replays and follows
 the stream through any Zorya replica, even when that replica does not own the
 worker socket. Event ids are `<workflowId>:<chunkIndex>:<eventIndex>`;
 `Last-Event-ID` resumes after that event, while
@@ -1841,10 +1843,10 @@ storage; what the agent's tools close over does not. Give every worker the
 same durable stores for them (a `PostgresMemoryStore` rather than an
 `InMemoryMemoryStore` for memory tools, for example) and the same
 directory for file tools, or a resumed turn reads state the first
-worker's tools left elsewhere. Only runs started with `runAgentTask`
-negotiate the durable stream: an agent workflow triggered through the
-operator API has no event log, and streams only where its host registered
-a stream for it (`worker.registerStream`).
+worker's tools left elsewhere. The same holds for an agent workflow
+triggered through the operator API. A rerun, and an agent run as a child
+workflow, get no event log: they stream only where their host registered a
+stream (`worker.registerStream`).
 
 ## Source layout
 

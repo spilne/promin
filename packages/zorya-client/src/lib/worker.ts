@@ -51,7 +51,7 @@ import {
   type WorkflowRunner,
 } from "@promin/workflow";
 import { PollLoop, describeError, isNetworkError } from "@promin/workflow/distributed";
-import { AGENT_STREAM_PROTOCOL_CAPABILITY } from "@promin/agent";
+import { AGENT_STREAM_PROTOCOL_CAPABILITY, AGENT_TURN_WORKFLOW_TYPE } from "@promin/agent";
 import type { WorkflowStartClaim, ZoryaClient } from "./zorya-client.ts";
 import { WorkerControlSocket } from "./worker-control-socket.ts";
 
@@ -1247,18 +1247,31 @@ export class ZoryaWorker {
 
   /**
    * The (name, versions) the claim filter routes by. A workflow hosted
-   * without an explicit version serves any version (`versions: []`).
+   * without an explicit version serves any version (`versions: []`). An
+   * agent turn (`agentAction`) asks for the durable agent-event stream, so
+   * its runs started through the API or a schedule stream across a takeover
+   * like an agent task's.
    */
-  private workflowSpecs(): Array<{ name: string; versions: readonly string[] }> {
-    const out: Array<{ name: string; versions: readonly string[] }> = [];
+  private workflowSpecs(): Array<{
+    name: string;
+    versions: readonly string[];
+    agentStream?: boolean;
+  }> {
+    const out: Array<{ name: string; versions: readonly string[]; agentStream?: boolean }> = [];
     for (const [name, byVersion] of this.byNameAndVersion) {
       const explicit: string[] = [];
       let hasVersionless = false;
-      for (const key of byVersion.keys()) {
+      let agentTurn = false;
+      for (const [key, def] of byVersion) {
         if (key === VERSIONLESS) hasVersionless = true;
         else explicit.push(key);
+        if (def._definition.type === AGENT_TURN_WORKFLOW_TYPE) agentTurn = true;
       }
-      out.push({ name, versions: hasVersionless ? [] : explicit });
+      out.push({
+        name,
+        versions: hasVersionless ? [] : explicit,
+        ...(agentTurn && { agentStream: true }),
+      });
     }
     return out;
   }

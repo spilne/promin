@@ -58,7 +58,11 @@ export function mountRpc(params: {
   /** Reauthorize a claimed start before it is exposed to a worker. */
   readonly authorizeWorkerStart?: (workflowId: string) => Promise<boolean>;
   /** Refuse/release starts that require a protocol this worker lacks. */
-  readonly canWorkerClaim?: (workflowId: string, workerId: string | undefined) => Promise<boolean>;
+  readonly canWorkerClaim?: (params: {
+    readonly workflowId: string;
+    readonly workerId: string | undefined;
+    readonly agentStream: boolean;
+  }) => Promise<boolean>;
   /** Start a run a worker drives itself (the queued layer's `startForWorker`). */
   readonly startWorkerRun?: StartWorkerRun;
   /** Reauthorize a worker immediately before it takes a run lock. */
@@ -243,7 +247,8 @@ export function mountRpc(params: {
             ? (start) => params.authorizeWorkerStart!(start.workflowId)
             : undefined,
           params.canWorkerClaim
-            ? (start, workerId) => params.canWorkerClaim!(start.workflowId, workerId)
+            ? ({ start, workerId, agentStream }) =>
+                params.canWorkerClaim!({ workflowId: start.workflowId, workerId, agentStream })
             : undefined,
           (req) => params.workerScope?.(req)?.namespaces,
         ),

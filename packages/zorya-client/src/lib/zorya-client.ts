@@ -348,10 +348,16 @@ export class ZoryaClient {
    * Claim pending workflow-start requests the worker can serve. Pass
    * `workflowSpecs` listing the (name, versions) tuples the worker
    * advertises; the server only hands back starts whose name matches and
-   * whose pinned version (if any) is in the worker's set.
+   * whose pinned version (if any) is in the worker's set. `agentStream`
+   * marks a workflow hosted as an agent turn: a run of it that never
+   * started gets the durable agent-event stream when this worker claims it.
    */
   async claimWorkflowStarts(params: {
-    workflowSpecs: ReadonlyArray<{ name: string; versions: readonly string[] }>;
+    workflowSpecs: ReadonlyArray<{
+      name: string;
+      versions: readonly string[];
+      agentStream?: boolean;
+    }>;
     workerId?: string;
     limit?: number;
     /**
@@ -368,6 +374,7 @@ export class ZoryaClient {
         workflowSpecs: params.workflowSpecs.map((s) => ({
           name: s.name,
           versions: [...s.versions],
+          ...(s.agentStream && { agentStream: true }),
         })),
         workerId: params.workerId,
         limit: params.limit ?? 10,

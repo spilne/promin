@@ -1,4 +1,4 @@
-import { currentJournaledContext, type JournaledContext } from "@promin/workflow";
+import { currentJournaledContext, type JournaledContext, type TimerHandle } from "@promin/workflow";
 import type { SessionEvent } from "./session-logger.ts";
 
 export const WORKER_AGENT_EVENTS_STREAM = "worker-agent-events";
@@ -75,7 +75,7 @@ class DurableAgentEventWriter {
   private reservedBytes = 0;
   private pendingBytes = 0;
   private nextBatch = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timer: TimerHandle | undefined;
   private droppedEvents = 0;
   private droppedBytes = 0;
   private streamTruncated = false;
@@ -131,7 +131,8 @@ class DurableAgentEventWriter {
       this.ready = true;
       const queued = this.beforeReady.splice(0);
       this.beforeReadyBytes = 0;
-      for (const snapshot of queued) this.appendSnapshot(snapshot, Date.now());
+      for (const snapshot of queued)
+        this.appendSnapshot(snapshot, this.ctx.observerClock.currentTimeMs());
       if (this.droppedEvents > 0) this.flushDroppedSummary();
       if (this.finished) this.flush();
     } catch (error) {
@@ -166,7 +167,7 @@ class DurableAgentEventWriter {
     this.buffer.push(value);
     this.bufferedBytes += bytes;
     if (this.buffer.length === 1) {
-      this.timer = setTimeout(() => this.flush(), FLUSH_MS);
+      this.timer = this.ctx.observerClock.setTimeout(() => this.flush(), FLUSH_MS);
       this.timer.unref?.();
     }
     if (this.bufferedBytes >= FLUSH_BYTES) this.flush();
@@ -181,7 +182,7 @@ class DurableAgentEventWriter {
   }
 
   private flush(): void {
-    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer?.clear();
     this.timer = undefined;
     if (this.buffer.length === 0) return;
     const events = this.buffer.splice(0);
@@ -236,7 +237,7 @@ class DurableAgentEventWriter {
       reason: "backpressure",
       droppedEvents: events,
       droppedBytes: bytes,
-      ts: Date.now(),
+      ts: this.ctx.observerClock.currentTimeMs(),
     });
     this.flush();
   }

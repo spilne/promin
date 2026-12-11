@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // An agent task survives its worker, and so does its event stream: worker
-// A starts an agent task (`runAgentTask`, so the run negotiates the
-// durable agent-event stream) and dies mid-turn — its second LLM call
-// never returns and it is cut off from the server. Zorya recovers the run,
+// A starts an agent task (`runAgentTask`), or claims an agent run triggered
+// through the operator API (either way the run negotiates the durable
+// agent-event stream), and dies mid-turn: its second LLM call never
+// returns and it is cut off from the server. Zorya recovers the run,
 // worker B claims it and finishes the turn from the journal. A viewer of
 // `/api/runs/:id/agent-stream` opened during A's drive gets A's events,
 // then B's, each once and in order, and the feed closes with the run.
@@ -31,7 +32,7 @@ import { runAgentTask, ZoryaClient, ZoryaWorker } from "@promin/zorya-client";
 import { ZoryaServer } from "../../server/server.ts";
 import type { Logger } from "../../server/server-config.ts";
 import { QueuedWorkflows } from "../../server/services/workflows/index.ts";
-import { driveUntil, settle } from "./support/worker-bridge.ts";
+import { driveUntil } from "./support/worker-bridge.ts";
 
 const quietLogger: Logger = { log() {}, warn() {}, error() {} };
 const cleanups: Array<() => Promise<void>> = [];
@@ -40,24 +41,6 @@ afterEach(async () => {
 });
 
 type AgentConfig = AgentActionConfig<never> & { outputSchema?: undefined };
-
-/**
- * `driveUntil`, also yielding a little real time each step: the engine
- * flushes durable agent events on a real timer. Bounded by iterations.
- */
-async function driveFlushing(params: {
-  clock: FakeWallClock;
-  done: () => boolean | Promise<boolean>;
-  stepMs: number;
-}): Promise<void> {
-  for (let i = 0; i < 1_000; i++) {
-    await settle(params.clock);
-    if (await params.done()) return;
-    params.clock.advance(params.stepMs);
-    await new Promise((r) => setTimeout(r, 2));
-  }
-  expect(await params.done()).toBe(true);
-}
 
 /** A connection-refused error, as Bun's fetch throws it. */
 function refused(): Error {
@@ -182,76 +165,103 @@ function sse(res: Response) {
   };
 }
 
-describe("agent task takeover", () => {
-  it("a worker killed mid-turn is taken over, and the run's stream carries both drives", async () => {
-    const dep = deploy();
-    const base = { name: "greeter", tools: { greet }, maxSteps: 5 };
-    const agentA: AgentConfig = {
-      ...base,
-      llm: scriptedLlm([
-        {
-          content: null,
-          finishReason: "tool_calls",
-          toolCalls: [{ id: "t1", name: "greet", input: { name: "world" } }],
-        },
-        undefined, // A dies waiting for this one.
-      ]),
-    };
-    const a = dep.worker({ workerId: "a", agent: agentA });
-    await a.ready();
-    void runAgentTask(a, agentA, { workflowId: "agent-1", input: { task: "say hi" } }).catch(
-      () => {},
-    );
+type Deployment = ReturnType<typeof deploy>;
 
-    const persistedTypes = async () =>
-      (
-        await dep.storage.readStreamChunks({
-          workflowId: "agent-1",
-          streamId: WORKER_AGENT_EVENTS_STREAM,
-        })
-      ).flatMap((c) =>
-        (c.payload as DurableAgentEventBatch).events.map((e) => (e as { type: string }).type),
-      );
-    // A ran the tool and persisted its events, then hung on its second call.
-    await driveFlushing({
-      clock: dep.clock,
-      done: async () => (await persistedTypes()).includes("tool.end"),
-      stepMs: 50,
-    });
-    const viewer = sse(
-      await dep.server.handle(new Request("http://zorya.test/api/runs/agent-1/agent-stream")),
-    );
-    await driveFlushing({
-      clock: dep.clock,
-      done: () => viewer.types().includes("tool.end"),
-      stepMs: 50,
-    });
+/**
+ * Worker A starts the run (`start`), runs the tool and dies on its second
+ * LLM call; worker B finishes the turn. A viewer opened during A's drive
+ * gets A's events, then B's, each once, and the feed closes with the run.
+ */
+async function takeover(
+  start: (params: { dep: Deployment; a: ZoryaWorker; agentA: AgentConfig }) => Promise<void>,
+): Promise<void> {
+  const dep = deploy();
+  const base = { name: "greeter", tools: { greet }, maxSteps: 5 };
+  const agentA: AgentConfig = {
+    ...base,
+    llm: scriptedLlm([
+      {
+        content: null,
+        finishReason: "tool_calls",
+        toolCalls: [{ id: "t1", name: "greet", input: { name: "world" } }],
+      },
+      undefined, // A dies waiting for this one.
+    ]),
+  };
+  const a = dep.worker({ workerId: "a", agent: agentA });
+  await a.ready();
+  await start({ dep, a, agentA });
 
-    dep.crash("a");
-    dep.worker({
-      workerId: "b",
-      agent: { ...base, llm: scriptedLlm([{ content: "All done.", finishReason: "stop" }]) },
-    });
-    await driveFlushing({
-      clock: dep.clock,
-      done: async () => (await dep.storage.loadWorkflowStatus("agent-1"))?.status === "completed",
-      stepMs: 100,
-    });
-    expect((await dep.storage.loadWorkflow("agent-1"))?.result).toMatchObject({
-      answer: "All done.",
-    });
-
-    // The viewer got A's drive, then B's, and the feed closed with the run.
-    await driveFlushing({ clock: dep.clock, done: () => viewer.done(), stepMs: 100 });
-    const types = viewer.types();
-    expect(types.slice(0, types.indexOf("tool.end") + 1)).toEqual(
-      expect.arrayContaining(["turn.start", "tool.start", "tool.end"]),
+  const persistedTypes = async () =>
+    (
+      await dep.storage.readStreamChunks({
+        workflowId: "agent-1",
+        streamId: WORKER_AGENT_EVENTS_STREAM,
+      })
+    ).flatMap((c) =>
+      (c.payload as DurableAgentEventBatch).events.map((e) => (e as { type: string }).type),
     );
-    expect(types.at(-1)).toBe("turn.end");
-    // B replayed the tool from the journal: it ran, and was reported, once.
-    expect(types.filter((t) => t === "tool.start")).toHaveLength(1);
-    expect(types).toEqual(await persistedTypes());
-    const ids = viewer.records.filter((r) => r.event === "agent-event").map((r) => r.id);
-    expect(new Set(ids).size).toBe(ids.length);
+  // A ran the tool and persisted its events, then hung on its second call.
+  await driveUntil({
+    clock: dep.clock,
+    done: async () => (await persistedTypes()).includes("tool.end"),
+    stepMs: 50,
   });
+  const viewer = sse(
+    await dep.server.handle(new Request("http://zorya.test/api/runs/agent-1/agent-stream")),
+  );
+  await driveUntil({
+    clock: dep.clock,
+    done: () => viewer.types().includes("tool.end"),
+    stepMs: 50,
+  });
+
+  dep.crash("a");
+  dep.worker({
+    workerId: "b",
+    agent: { ...base, llm: scriptedLlm([{ content: "All done.", finishReason: "stop" }]) },
+  });
+  await driveUntil({
+    clock: dep.clock,
+    done: async () => (await dep.storage.loadWorkflowStatus("agent-1"))?.status === "completed",
+    stepMs: 100,
+  });
+  expect((await dep.storage.loadWorkflow("agent-1"))?.result).toMatchObject({
+    answer: "All done.",
+  });
+
+  // The viewer got A's drive, then B's, and the feed closed with the run.
+  await driveUntil({ clock: dep.clock, done: () => viewer.done(), stepMs: 100 });
+  const types = viewer.types();
+  expect(types.slice(0, types.indexOf("tool.end") + 1)).toEqual(
+    expect.arrayContaining(["turn.start", "tool.start", "tool.end"]),
+  );
+  expect(types.at(-1)).toBe("turn.end");
+  // B replayed the tool from the journal: it ran, and was reported, once.
+  expect(types.filter((t) => t === "tool.start")).toHaveLength(1);
+  expect(types).toEqual(await persistedTypes());
+  const ids = viewer.records.filter((r) => r.event === "agent-event").map((r) => r.id);
+  expect(new Set(ids).size).toBe(ids.length);
+}
+
+describe("agent task takeover", () => {
+  it("a worker killed mid-turn is taken over, and the run's stream carries both drives", () =>
+    takeover(async ({ a, agentA }) => {
+      void runAgentTask(a, agentA, { workflowId: "agent-1", input: { task: "say hi" } }).catch(
+        () => {},
+      );
+    }));
+
+  it("an agent run triggered through the API streams across the takeover too", () =>
+    takeover(async ({ dep }) => {
+      // Queued, then claimed by A: the claim negotiates the durable stream.
+      const res = await dep.server.handle(
+        new Request("http://zorya.test/api/workflows/greeter/runs", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workflowId: "agent-1", input: { task: "say hi" } }),
+        }),
+      );
+      expect(res.status).toBe(202);
+    }));
 });

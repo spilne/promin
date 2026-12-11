@@ -656,6 +656,14 @@ export interface JournaledContext<Input, Prev> {
   waitForObserver(promise: Promise<unknown>): void;
 
   /**
+   * The runner's time source, for observer work only: batching timers and
+   * timestamps on observer payloads such as `appendStreamChunk`. It is not
+   * journaled, so a replay reads a different time; never base a workflow
+   * decision on it (use `ctx.sleep`, or read the time inside `ctx.activity`).
+   */
+  readonly observerClock: WallClock;
+
+  /**
    * Bind a record of activity functions into a typed proxy where each
    * method is journal-recorded under its property key. Sugar over the
    * 2-arg `ctx.activity(name, fn)` form — same semantics, less ceremony:

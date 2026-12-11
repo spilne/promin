@@ -43,6 +43,7 @@ import {
   wakeParentOfEndedRun,
   type WallClock,
   type Workflow,
+  type WorkflowState,
   type WorkflowStorage,
   type WorkflowVersionRegistry,
 } from "@promin/workflow";
@@ -842,13 +843,42 @@ export class QueuedWorkflows extends ZoryaWorkflows {
       : true;
   }
 
-  /** Keep durable agent runs on workers that can append their replay stream. */
-  async canWorkerClaim(workflowId: string, workerId: string | undefined): Promise<boolean> {
+  /**
+   * Keep durable agent runs on workers that can append their replay stream.
+   * A run that never started, claimed by a capable worker hosting it as an
+   * agent turn (`agentStream`), negotiates the stream here: an agent run
+   * triggered through the API, a schedule or the queue streams durably like
+   * an agent task does. Only its first run: a rerun keeps the earlier run's
+   * stream rows, which the new run's events must not follow.
+   */
+  async canWorkerClaim(params: {
+    readonly workflowId: string;
+    readonly workerId: string | undefined;
+    readonly agentStream: boolean;
+  }): Promise<boolean> {
+    const { workflowId, workerId } = params;
     const run = await this.storage.loadWorkflow(workflowId);
-    if (run?.metadata?.[AGENT_STREAM_PROTOCOL_METADATA_KEY] !== AGENT_STREAM_PROTOCOL_VERSION) {
-      return true;
+    if (run?.metadata?.[AGENT_STREAM_PROTOCOL_METADATA_KEY] === AGENT_STREAM_PROTOCOL_VERSION) {
+      return workerId !== undefined && this.workerSupportsAgentStream(workerId);
     }
-    return workerId !== undefined && this.workerSupportsAgentStream(workerId);
+    if (
+      params.agentStream &&
+      workerId !== undefined &&
+      run &&
+      neverStarted(run) &&
+      (await this.workerSupportsAgentStream(workerId))
+    ) {
+      // The claim is this worker's alone and the run holds no lock yet:
+      // the runner reads the metadata when it takes the lock.
+      await this.storage.setWorkflowMetadata({
+        workflowId,
+        patch: {
+          [AGENT_STREAM_PROTOCOL_METADATA_KEY]: AGENT_STREAM_PROTOCOL_VERSION,
+          [AGENT_STREAM_BYTES_METADATA_KEY]: 0,
+        },
+      });
+    }
+    return true;
   }
 
   private async workerSupportsAgentStream(workerId: string): Promise<boolean> {
@@ -973,6 +1003,16 @@ function unstartableRunMessage(start: WorkflowStartRecord): string {
     `the run could not be started: ${attempts} attempt${attempts === 1 ? "" : "s"} ` +
     `ended without completing` +
     (start.lastError !== undefined ? `; last: ${start.lastError}` : "")
+  );
+}
+
+/** The run's first run, never picked up: no step ran and nothing started it. */
+function neverStarted(run: WorkflowState): boolean {
+  return (
+    run.status === "pending" &&
+    run.run === 1 &&
+    run.startedAt === undefined &&
+    Object.keys(run.steps).length === 0
   );
 }
 

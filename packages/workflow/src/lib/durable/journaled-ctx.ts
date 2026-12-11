@@ -314,6 +314,7 @@ export function makeCtx<Input, Prev>(params: {
     appendStreamChunk,
     readStreamChunks,
     waitForObserver,
+    observerClock: env.clock,
     reportUsage: makeReportUsage({ env, activity }),
     proxy: makeProxy(activity),
     setQueryHandler: <R>(name: string, handler: (args?: unknown) => R | Promise<R>): void => {

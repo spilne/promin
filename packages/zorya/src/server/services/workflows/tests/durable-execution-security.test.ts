@@ -335,8 +335,12 @@ describe("durable execution security paths", () => {
         },
       });
       await starts.enqueue({ workflowId: "durable-recovery", workflowName: "local", version: "2" });
-      const claim = claimWorkflowStarts(starts, undefined, undefined, (start, workerId) =>
-        queued.canWorkerClaim(start.workflowId, workerId),
+      const claim = claimWorkflowStarts(
+        starts,
+        undefined,
+        undefined,
+        ({ start, workerId, agentStream }) =>
+          queued.canWorkerClaim({ workflowId: start.workflowId, workerId, agentStream }),
       );
       const request = (workerId: string) =>
         new Request("http://zorya.test/api/worker-protocol/claim-starts", {
@@ -360,6 +364,73 @@ describe("durable execution security paths", () => {
       expect((await newWorker.json()).starts).toEqual([
         expect.objectContaining({ workflowId: "durable-recovery" }),
       ]);
+    });
+
+    it("a claim asking for the agent stream negotiates it on a run no one started, for a capable worker", async () => {
+      const { storage, starts, queued } = await setup({ allowed: true });
+      await queued.workerRegistry.register({
+        workerId: "worker-2",
+        capabilities: [AGENT_STREAM_PROTOCOL_CAPABILITY],
+        concurrency: 1,
+      });
+      const claim = claimWorkflowStarts(starts, undefined, undefined, (params) =>
+        queued.canWorkerClaim({
+          workflowId: params.start.workflowId,
+          workerId: params.workerId,
+          agentStream: params.agentStream,
+        }),
+      );
+      const claimAs = async (params: { workerId: string; agentStream: boolean }) => {
+        const res = await claim(
+          new Request("http://zorya.test/api/worker-protocol/claim-starts", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              workflowSpecs: [
+                {
+                  name: "local",
+                  versions: ["2"],
+                  ...(params.agentStream && { agentStream: true }),
+                },
+              ],
+              workerId: params.workerId,
+              limit: 1,
+            }),
+          }),
+        );
+        return ((await res.json()) as { starts: Array<{ workflowId: string }> }).starts;
+      };
+      const queue = async (workflowId: string) => {
+        await storage.createWorkflow({ workflowId, workflowName: "local", input: null });
+        await starts.enqueue({ workflowId, workflowName: "local", version: "2" });
+      };
+      const negotiated = async (workflowId: string) =>
+        (await storage.loadWorkflow(workflowId))?.metadata?.["promin.agentStreamProtocol"] === 1;
+
+      // A worker without the capability, or a spec without the flag: no stream.
+      await queue("plain");
+      expect(await claimAs({ workerId: "worker-1", agentStream: true })).toHaveLength(1);
+      expect(await negotiated("plain")).toBe(false);
+      await queue("unflagged");
+      expect(await claimAs({ workerId: "worker-2", agentStream: false })).toHaveLength(1);
+      expect(await negotiated("unflagged")).toBe(false);
+
+      // A rerun keeps the earlier run's stream rows: no stream either.
+      await storage.createWorkflow({ workflowId: "rerun", workflowName: "local", input: null });
+      await storage.startFreshRun({ workflowId: "rerun" });
+      await starts.enqueue({ workflowId: "rerun", workflowName: "local", version: "2" });
+      expect(await claimAs({ workerId: "worker-2", agentStream: true })).toHaveLength(1);
+      expect(await negotiated("rerun")).toBe(false);
+
+      // A fresh run claimed by a capable worker that asks: negotiated.
+      await queue("fresh");
+      expect(await claimAs({ workerId: "worker-2", agentStream: true })).toEqual([
+        expect.objectContaining({ workflowId: "fresh" }),
+      ]);
+      expect((await storage.loadWorkflow("fresh"))?.metadata).toEqual({
+        "promin.agentStreamProtocol": 1,
+        "promin.agentStreamBytes": 0,
+      });
     });
 
     it("refuses a workflow or version no worker advertises, creating nothing", async () => {

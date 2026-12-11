@@ -658,6 +658,12 @@ export const ClaimStartsRequestSchema = z
           .object({
             name: z.string().min(1).max(512),
             versions: z.array(z.string().min(1).max(256)).max(256),
+            /**
+             * The worker hosts this workflow as an agent turn and persists
+             * its events: a run it claims that never started gets the
+             * durable agent-event stream.
+             */
+            agentStream: z.literal(true).optional(),
           })
           .strict(),
       )
