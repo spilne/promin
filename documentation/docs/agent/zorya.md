@@ -1827,6 +1827,25 @@ framing overhead); truncation is explicit in the stream. Run retention
 removes the log with the run. Older or custom workers that did not negotiate
 the durable protocol keep the process-local WebSocket relay.
 
+An agent task outlives the worker that started it. List the task's
+`agentAction(config)` in every worker's `workflows`: when a worker dies
+mid-turn, its run lock expires (30 s by default), Zorya recovers the run
+and another worker that hosts the task claims it and resumes the turn.
+Recorded LLM calls and tool results replay from the journal; an
+interrupted LLM call runs again (after a `stream.reset`), and an
+interrupted tool runs again only when it is marked `idempotent`
+(otherwise the model is told its outcome is unknown). The durable stream
+carries both workers' events, so a viewer sees the turn continue. Run
+state, the journal, approvals (signals) and the event log live in Zorya's
+storage; what the agent's tools close over does not. Give every worker the
+same durable stores for them (a `PostgresMemoryStore` rather than an
+`InMemoryMemoryStore` for memory tools, for example) and the same
+directory for file tools, or a resumed turn reads state the first
+worker's tools left elsewhere. Only runs started with `runAgentTask`
+negotiate the durable stream: an agent workflow triggered through the
+operator API has no event log, and streams only where its host registered
+a stream for it (`worker.registerStream`).
+
 ## Source layout
 
 ```
