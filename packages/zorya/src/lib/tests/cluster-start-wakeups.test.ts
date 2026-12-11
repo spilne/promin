@@ -19,7 +19,7 @@ import { ZoryaServer } from "../../server/server.ts";
 import type { Logger } from "../../server/server-config.ts";
 import { QueuedWorkflows } from "../../server/services/workflows/index.ts";
 import { createSqliteZoryaStack } from "../../sqlite.ts";
-import { bridgedWebSocket, driveUntil } from "./support/worker-bridge.ts";
+import { bridgedWebSocket, driveUntil, settle } from "./support/worker-bridge.ts";
 
 const quietLogger: Logger = { log() {}, warn() {}, error() {} };
 const cleanups: Array<() => Promise<void>> = [];
@@ -29,11 +29,21 @@ afterEach(async () => {
 
 const POLL_MS = 10_000;
 
+/** Let `ms` of clock time pass in 1 s steps, settling between them. */
+async function idleFor(params: { clock: FakeWallClock; ms: number }): Promise<void> {
+  for (let t = 0; t < params.ms; t += 1_000) {
+    await settle(params.clock);
+    params.clock.advance(1_000);
+  }
+  await settle(params.clock);
+}
+
 const quick = workflow<number>({ name: "quick" })
   .step("only", ({ input }) => succeed(input * 2))
   .build();
 
-async function cluster(params: { channel?: Wakeups }) {
+/** `pollIntervalMs: "server"` leaves the worker's idle cadence to the server. */
+async function cluster(params: { channel?: Wakeups; pollIntervalMs?: number | "server" }) {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
   const dir = await mkdtemp(join(tmpdir(), "zorya-cluster-wake-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -77,7 +87,10 @@ async function cluster(params: { channel?: Wakeups }) {
     workerId: "on-b",
     clock,
     heartbeatIntervalMs: 60_000,
-    pollWorkflowStarts: { intervalMs: POLL_MS, jitter: 0 },
+    pollWorkflowStarts: {
+      ...(params.pollIntervalMs !== "server" && { intervalMs: params.pollIntervalMs ?? POLL_MS }),
+      jitter: 0,
+    },
     controlSocket: {
       WebSocketImpl: bridgedWebSocket({ server: b.server }),
       reconnectDelayMs: 1_000,
@@ -127,5 +140,27 @@ describe("worker wake-ups across instances", () => {
     await b.queued.trigger("quick", 1, { workflowId: "local" });
     await driveUntil({ clock, done: () => completed("local") });
     expect(published).toEqual([]);
+  });
+
+  it("with a shared channel the server tells workers to poll every 30 s while connected", async () => {
+    const { clock, worker } = await cluster({
+      channel: new InMemoryWakeups(),
+      pollIntervalMs: "server",
+    });
+    const before = worker.stats.claimCalls;
+    await idleFor({ clock, ms: 120_000 });
+    // Two minutes idle: about four polls, not the 5 s default's 24.
+    const polls = worker.stats.claimCalls - before;
+    expect(polls).toBeGreaterThanOrEqual(3);
+    expect(polls).toBeLessThanOrEqual(5);
+  });
+
+  it("without a shared channel workers keep their 5 s default", async () => {
+    const { clock, worker } = await cluster({ pollIntervalMs: "server" });
+    const before = worker.stats.claimCalls;
+    await idleFor({ clock, ms: 120_000 });
+    const polls = worker.stats.claimCalls - before;
+    expect(polls).toBeGreaterThanOrEqual(20);
+    expect(polls).toBeLessThanOrEqual(25);
   });
 });

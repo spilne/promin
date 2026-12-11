@@ -6,8 +6,11 @@
 
 import { beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { sql } from "drizzle-orm";
+import { InMemoryWorkerRegistry } from "@promin/workflow/distributed";
 import { workflowAdvertisementRegistryTestSuite } from "@promin/workflow/testing";
+import { migrate } from "../migrate.ts";
 import { PgWorkflowAdvertisementRegistry } from "../pg-workflow-advertisements.ts";
+import { PostgresWorkerRegistry } from "../postgres-worker-registry.ts";
 import { postgresDescribe } from "../test-utils.ts";
 
 postgresDescribe("PgWorkflowAdvertisementRegistry conformance", (pg) => {
@@ -104,5 +107,70 @@ postgresDescribe("PgWorkflowAdvertisementRegistry conformance", (pg) => {
       // Withdrawn, the expired workflow is still known.
       expect((await a.known()).map((w) => w.name).sort()).toEqual(["gone", "here"]);
     });
+  });
+});
+
+postgresDescribe("PgWorkflowAdvertisementRegistry.touchWithHeartbeat", { migrate }, (pg) => {
+  const steps = [{ name: "s", kind: "single" as const, dependsOn: [] }];
+
+  beforeEach(async () => {
+    await pg.db.execute(sql`TRUNCATE TABLE wf_workflow_advertisements, wf_worker_registry`);
+  });
+
+  /** Whether the worker's heartbeat and advertisement were stamped within the last second. */
+  async function freshness(workerId: string) {
+    const [row] = await pg.sql<{ heartbeat: boolean; advertised: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM wf_worker_registry WHERE worker_id = ${workerId}
+          AND last_heartbeat_at > NOW() - INTERVAL '1 second') AS heartbeat,
+        EXISTS (SELECT 1 FROM wf_workflow_advertisements WHERE worker_id = ${workerId}
+          AND advertised_at > NOW() - INTERVAL '1 second') AS advertised`;
+    return row!;
+  }
+
+  it("bumps the heartbeat and the advertisement in one statement", async () => {
+    const registry = await PostgresWorkerRegistry.create({ db: pg.db });
+    const ads = new PgWorkflowAdvertisementRegistry({ db: pg.db });
+    await registry.register({ workerId: "w1", capabilities: [], concurrency: 1 });
+    await ads.upsert({ workerId: "w1", workflows: [{ name: "a", steps }] });
+    await pg.db.execute(sql`
+      UPDATE wf_worker_registry SET last_heartbeat_at = NOW() - INTERVAL '5 seconds';
+      UPDATE wf_workflow_advertisements SET advertised_at = NOW() - INTERVAL '5 seconds'`);
+    expect(await freshness("w1")).toEqual({ heartbeat: false, advertised: false });
+
+    expect(await ads.touchWithHeartbeat({ workerId: "w1", registry })).toEqual({
+      registered: true,
+      advertised: true,
+    });
+    expect(await freshness("w1")).toEqual({ heartbeat: true, advertised: true });
+  });
+
+  it("answers what the separate calls would: a retired worker, a withdrawn advertisement", async () => {
+    const registry = await PostgresWorkerRegistry.create({ db: pg.db });
+    const ads = new PgWorkflowAdvertisementRegistry({ db: pg.db });
+    expect(await ads.touchWithHeartbeat({ workerId: "nobody", registry })).toEqual({
+      registered: false,
+      advertised: false,
+    });
+
+    await registry.register({ workerId: "w1", capabilities: [], concurrency: 1 });
+    await ads.upsert({ workerId: "w1", workflows: [{ name: "a", steps }] });
+    await ads.remove("w1");
+    expect(await ads.touchWithHeartbeat({ workerId: "w1", registry })).toEqual({
+      registered: true,
+      advertised: false,
+    });
+
+    await ads.upsert({ workerId: "w1", workflows: [{ name: "a", steps }] });
+    await registry.deregister("w1");
+    expect(await ads.touchWithHeartbeat({ workerId: "w1", registry })).toEqual({
+      registered: false,
+      advertised: true,
+    });
+  });
+
+  it("declines a registry it can't write with (the caller makes both calls)", async () => {
+    const ads = new PgWorkflowAdvertisementRegistry({ db: pg.db });
+    const registry = new InMemoryWorkerRegistry();
+    expect(await ads.touchWithHeartbeat({ workerId: "w1", registry })).toBeUndefined();
   });
 });

@@ -21,6 +21,7 @@
 //     { kind: "ping" }
 //     { kind: "cmd", requestId, cmd, args? }   // request/reply
 //     { kind: "work" }                         // starts the worker can run were queued
+//     { kind: "poll", intervalMs }             // idle claim-poll cadence wake-ups make safe
 //     { kind: "error", error, message? }       // protocol violation; socket closes
 //
 // Every inbound frame is validated against `WorkerWsInboundSchema`. A frame
@@ -99,6 +100,11 @@ export type WorkerWsOutbound =
   | { kind: "cmd"; requestId: string; cmd: string; args?: unknown }
   /** Work available: claim now instead of at the next poll (`WorkerWakeups`). */
   | { kind: "work" }
+  /**
+   * The idle claim-poll cadence this server's wake-ups make safe, sent to a
+   * claiming worker when it identifies (`WorkerWakeups`).
+   */
+  | { kind: "poll"; intervalMs: number }
   | {
       kind: "error";
       error: "protocol_error" | "frame_too_large";

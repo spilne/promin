@@ -97,9 +97,11 @@ export interface ZoryaWorkerConfig {
   /**
    * Start-queue polling, the fallback to wake-ups. `intervalMs` is the idle
    * poll cadence: default `DEFAULT_POLL_INTERVAL_MS` (5 s) while the control
-   * socket is open (wake-ups arrive), `DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS`
+   * socket is open (wake-ups arrive), or the cadence the server names on
+   * connect when its wake-ups reach every worker (30 s by default; see
+   * `remoteWorkers.wakeups`), and `DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS`
    * (1 s) without the socket, or while it is not open (see
-   * `disconnectedIntervalMs`). `jitter` (default 0.2) spreads each idle wait over
+   * `disconnectedIntervalMs`). Setting `intervalMs` ignores the server's. `jitter` (default 0.2) spreads each idle wait over
    * `intervalMs × [1 - jitter, 1 + jitter]` so a fleet doesn't poll in
    * lockstep. A claim that filled every free slot claims again at once.
    * `claimHeartbeatMs` (default 30_000) keeps each claim alive; keep it well
@@ -228,6 +230,8 @@ function runIsAtRest(status: string): boolean {
 export const DEFAULT_POLL_INTERVAL_MS = 5_000;
 /** Idle poll cadence without the control socket: polling is all there is. */
 export const DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS = 1_000;
+/** Longest idle poll cadence a server can ask for (ms). */
+const MAX_ADVISED_POLL_INTERVAL_MS = 300_000;
 /** Default spread of the idle poll wait (fraction of the interval). */
 export const DEFAULT_POLL_JITTER = 0.2;
 
@@ -385,6 +389,10 @@ export class ZoryaWorker {
   private readonly detached = new Map<string, Promise<unknown>>();
   private readonly pollOpenMs: number;
   private readonly pollFallbackMs: number;
+  /** `pollWorkflowStarts.intervalMs` was set: the server's cadence is ignored. */
+  private readonly pollIntervalConfigured: boolean;
+  /** The cadence the connected server asked for, while its socket is open. */
+  private pollAdvisedMs: number | undefined;
   private controlOpen = false;
   /** A control-socket failure was reported since it was last open. */
   private controlFailureReported = false;
@@ -452,6 +460,7 @@ export class ZoryaWorker {
     this.pollOpenMs =
       poll?.intervalMs ??
       (controlSocket ? DEFAULT_POLL_INTERVAL_MS : DEFAULT_POLL_INTERVAL_WITHOUT_WAKEUPS_MS);
+    this.pollIntervalConfigured = poll?.intervalMs !== undefined;
     this.pollFallbackMs = controlSocket
       ? Math.min(
           this.pollOpenMs,
@@ -491,6 +500,7 @@ export class ZoryaWorker {
         ...(csCfg.WebSocketImpl !== undefined && { WebSocketImpl: csCfg.WebSocketImpl }),
         clock: this.clock,
         onConnectionChange: (state) => this.onControlState(state),
+        onPollInterval: (intervalMs) => this.onPollAdvice(intervalMs),
       });
       this.control.onWork(() => this.onWorkAvailable({ counted: true }));
       this.bindControlCommands(this.control);
@@ -923,6 +933,20 @@ export class ZoryaWorker {
    * cadence; a failure is reported once per outage (a refused upgrade, a
    * proxy without WebSocket support and an auth mismatch all look alike).
    */
+  /**
+   * The connected server's wake-ups reach every worker, so its idle polls
+   * only cover a lost message: poll at the cadence it names (bounded),
+   * unless `pollWorkflowStarts.intervalMs` was set.
+   */
+  private onPollAdvice(intervalMs: number): void {
+    if (this.pollIntervalConfigured || !this.controlOpen) return;
+    this.pollAdvisedMs = Math.min(
+      MAX_ADVISED_POLL_INTERVAL_MS,
+      Math.max(this.pollFallbackMs, Math.floor(intervalMs)),
+    );
+    this.claims?.setIntervalMs(this.pollAdvisedMs);
+  }
+
   private onControlState(state: "open" | "closed" | "reconnecting"): void {
     if (state === "open") {
       this.controlOpen = true;
@@ -934,6 +958,8 @@ export class ZoryaWorker {
     }
     const wasOpen = this.controlOpen;
     this.controlOpen = false;
+    // The cadence held for that connection: the next server says its own.
+    this.pollAdvisedMs = undefined;
     // Streams belong to the connection that asked for them: the server the
     // socket reaches next (maybe another instance) asks again for what it
     // still wants, under its own ids.

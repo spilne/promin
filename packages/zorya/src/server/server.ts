@@ -73,7 +73,7 @@ import type { ZoryaScheduler } from "./services/scheduler/index.ts";
 import type { ZoryaSkills } from "./services/skills/index.ts";
 import type { ZoryaWorkflowBuilder } from "./services/workflow-builder/index.ts";
 import type { AgentGatewayDeps } from "./routes/agents/index.ts";
-import { WorkerWakeups } from "./services/worker-wakeups.ts";
+import { DEFAULT_WAKEUP_IDLE_POLL_MS, WorkerWakeups } from "./services/worker-wakeups.ts";
 import { ClusterStartWakeups } from "./services/cluster-start-wakeups.ts";
 import { WorkerWebSocketServer } from "./services/worker-ws-server.ts";
 import { RunRetention } from "./services/workflows/run-retention.ts";
@@ -404,6 +404,12 @@ export class ZoryaServer {
         }),
         ...(wakeups?.followUpMs !== undefined && {
           followUpMs: wakeups.followUpMs,
+        }),
+        // Wake-ups reach every worker on a single instance, and across a
+        // cluster that shares a wake channel: workers' polls then only cover
+        // a lost message. A cluster without one keeps the workers' cadence.
+        ...((!channel || channel.wakeups) && {
+          idlePollMs: wakeups?.idlePollMs ?? DEFAULT_WAKEUP_IDLE_POLL_MS,
         }),
         onError: (err) => this.logger.error("[zorya] worker wake-up failed", err),
       });

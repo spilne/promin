@@ -98,6 +98,7 @@ export {
   WorkerWakeups,
   DEFAULT_WAKEUP_COALESCE_MS,
   DEFAULT_WAKEUP_FOLLOW_UP_MS,
+  DEFAULT_WAKEUP_IDLE_POLL_MS,
   type WakeupSockets,
   type QueuedStartNotice,
   type WorkerWakeupsConfig,

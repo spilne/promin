@@ -204,9 +204,11 @@ const db = drizzle(sql) as unknown as DrizzleDb;
 
 What the pool carries per Zorya instance, besides the API's own reads:
 
-- each connected worker, idle: one presence request every 10 s (two
-  primary-key updates) and one claim transaction per fallback poll (5 s
-  ±20% with the control socket open, 1 s while it is down);
+- each connected worker, idle: one presence request every 10 s (one
+  statement updating two primary keys, when the worker registry and the
+  advertisement registry share a `db`, as above) and one claim transaction
+  per fallback poll (30 s ±20% with the control socket open and
+  `cluster.wakeups` set, 5 s without it, 1 s while the socket is down);
 - each run a worker drives: its storage calls over `/rpc/storage`, a claim
   heartbeat and a run-lock heartbeat every 10 s;
 - the leader's maintenance sweep, the sleep and signal scanners and the
@@ -294,8 +296,13 @@ That catches a store you forgot to share. It cannot see inside your
   instance wakes its own workers with room, without following up again.
   Without `cluster.wakeups`, a worker connected elsewhere finds the start
   at its next fallback poll (default 5 s ±20%). Either way the poll stays
-  the fallback for a lost message; to tighten it, lower
-  `pollWorkflowStarts.intervalMs` on the workers (each poll is one short
+  the fallback for a lost message. Since wake-ups then reach every worker,
+  an instance with `cluster.wakeups` (or a single instance) tells each
+  claiming worker to poll every 30 s while its socket is open
+  (`remoteWorkers.wakeups.idlePollMs`); a cluster without it leaves them at
+  5 s. A lost message then waits up to 30 s; to tighten it, lower
+  `idlePollMs`, or set `pollWorkflowStarts.intervalMs` on the workers,
+  which overrides the server's cadence (each poll is one short
   claim transaction: a lookup of the call's claim id, then a
   `SKIP LOCKED` select of claimable starts; stale claims are swept at most
   every few seconds per instance, not per poll). The follow-up wake-up of
@@ -304,8 +311,8 @@ That catches a store you forgot to share. It cannot see inside your
   (a wasted claim, never a lost start). A worker whose `/ws/worker` upgrade fails
   (a proxy without WebSocket support, a key mismatch) reports it once and
   polls every second until the socket opens. `remoteWorkers.wakeups: false`
-  turns the messages off; workers then still poll at the 5 s
-  socket-open interval, so lower `pollWorkflowStarts.intervalMs` (to 1 s,
+  turns the messages off; workers then poll at the 5 s
+  socket-open default, so lower `pollWorkflowStarts.intervalMs` (to 1 s,
   say) when you disable them. Only workers that claim starts are woken: a
   socket opened for queries or agent streams, or a worker with
   `pollWorkflowStarts: false`, identifies as not claiming and gets no

@@ -94,7 +94,13 @@ function countingRegistry(clock: FakeWallClock) {
 }
 
 function setup(
-  params: { coalesceMs?: number; followUpMs?: number; cacheMs?: number; remote?: boolean } = {},
+  params: {
+    coalesceMs?: number;
+    followUpMs?: number;
+    cacheMs?: number;
+    remote?: boolean;
+    idlePollMs?: number;
+  } = {},
 ) {
   const clock = FakeWallClock.create("2026-01-01T00:00:00Z");
   const sockets = new SocketsDouble();
@@ -111,6 +117,7 @@ function setup(
     advertisementCacheMs: params.cacheMs ?? 0,
     onError: (e) => errors.push(e),
     ...(params.remote && { remote: { publish: (groups) => published.push([...groups]) } }),
+    ...(params.idlePollMs !== undefined && { idlePollMs: params.idlePollMs }),
   });
   const connect = async (workerId: string, workflows: AdvertisedWorkflow[]) => {
     await registry.upsert({ workerId, workflows });
@@ -232,6 +239,26 @@ describe("WorkerWakeups — who is woken", () => {
     wakeups.stop();
     sockets.identify("w2");
     expect(sockets.counts()).toEqual({ w1: 1 });
+  });
+
+  it("tells a claiming worker the idle poll cadence when it identifies, before its wake-up", () => {
+    const { sockets, wakeups } = setup({ idlePollMs: 30_000 });
+    sockets.identify("w1");
+    sockets.identify("full", { freeSlots: 0 });
+    sockets.identify("agent-only", { claimsStarts: false });
+    expect(sockets.sent).toEqual([
+      { workerId: "w1", message: { kind: "poll", intervalMs: 30_000 } },
+      { workerId: "w1", message: { kind: "work" } },
+      { workerId: "full", message: { kind: "poll", intervalMs: 30_000 } },
+    ]);
+    wakeups.stop();
+  });
+
+  it("names no cadence without idlePollMs", () => {
+    const { sockets, wakeups } = setup();
+    sockets.identify("w1");
+    expect(sockets.sent.map((s) => s.message.kind)).toEqual(["work"]);
+    wakeups.stop();
   });
 
   it("does nothing while no worker is connected", async () => {

@@ -6,12 +6,13 @@
 // settle, for each fleet size.
 //
 //   bun --conditions=@promin/source run benchmarks/worker-herd/herd.ts
-//   HERD_K=0,30,200 HERD_WARMUP_S=20 HERD_WINDOW_S=60 HERD_WAKEUPS=1 bun ...
+//   HERD_K=0,30,200 HERD_WARMUP_S=20 HERD_WINDOW_S=120 HERD_WAKEUPS=1 bun ...
 //
 // Each worker hosts HERD_WORKFLOWS trivial workflows and runs with the
-// client's defaults (presence every 10 s, claim polls every 5 s ±20% while
-// its control socket is open). HERD_WAKEUPS=1 adds the cluster wake channel
-// (PgWakeups). Docker is required (Postgres runs in a testcontainer).
+// client's defaults (presence every 10 s; claim polls, while its control
+// socket is open, at the cadence the server names: 30 s ±20% when its
+// wake-ups reach every worker, else 5 s). HERD_WAKEUPS=1 adds the cluster
+// wake channel (PgWakeups). Docker is required (Postgres runs in a testcontainer).
 // Results are printed and written to benchmarks/worker-herd/results/idle.md.
 // ---------------------------------------------------------------------------
 
@@ -41,13 +42,15 @@ import { POSTGRES_IMAGE } from "../durability/backends.ts";
 const env = (name: string, fallback: string) => process.env[name] ?? fallback;
 const FLEETS = env("HERD_K", "0,30,200").split(",").map(Number);
 const WARMUP_S = Number(env("HERD_WARMUP_S", "20"));
-const WINDOW_S = Number(env("HERD_WINDOW_S", "60"));
+const WINDOW_S = Number(env("HERD_WINDOW_S", "120"));
 const WORKFLOWS = Number(env("HERD_WORKFLOWS", "10"));
 const WAKEUPS = env("HERD_WAKEUPS", "1") === "1";
 const INSTANCES = 2;
 
 /** The 2026-12-07 measurement, before the idle-cost work (30 workers, 2 instances). */
 const BASELINE = { k: 30, commitsPerS: 41, insertsPerS: 23 };
+/** 2026-12-10, before the 30 s server-named poll and the one-statement presence (200 workers). */
+const PREVIOUS = { k: 200, commitsPerS: 91.9, marginal: 0.404, insertsPerS: 0.27, updatesPerS: 227.1 };
 
 interface Counters {
   readonly commits: number;
@@ -246,8 +249,9 @@ function render(params: { results: readonly Result[]; version: string; commit: s
   const lines = [
     `Measured ${date} on commit \`${commit}\` with \`bun run bench:herd\`; ${version}.`,
     `${INSTANCES} clustered Zorya instances${WAKEUPS ? " with the PgWakeups wake channel" : ""}, ` +
-      `each worker hosting ${WORKFLOWS} workflows with the client's defaults (presence every 10 s, ` +
-      `claim polls every 5 s ±20%); no work in the system; ${WARMUP_S} s warm-up, ` +
+      `each worker hosting ${WORKFLOWS} workflows with the client's defaults (presence every 10 s; ` +
+      `claim polls at the cadence the server names, ${WAKEUPS ? "30" : "5"} s ±20%); no work in ` +
+      `the system; ${WARMUP_S} s warm-up, ` +
       `${WINDOW_S} s window. Counts are pg_stat_database deltas for the whole database, so ` +
       `they include the instances' own background loops (scanners, maintenance, leases).`,
     "",
@@ -255,6 +259,9 @@ function render(params: { results: readonly Result[]; version: string; commit: s
     "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     `| ${BASELINE.k} (2026-12-07, before) | ${fmt(BASELINE.commitsPerS, 0)} | ` +
       `${fmt(BASELINE.commitsPerS / BASELINE.k)} | – | ${fmt(BASELINE.insertsPerS, 0)} | – | – |`,
+    `| ${PREVIOUS.k} (2026-12-10, 5 s polls) | ${fmt(PREVIOUS.commitsPerS, 1)} | ` +
+      `${fmt(PREVIOUS.commitsPerS / PREVIOUS.k, 3)} | ${fmt(PREVIOUS.marginal, 3)} | ` +
+      `${fmt(PREVIOUS.insertsPerS, 2)} | ${fmt(PREVIOUS.updatesPerS, 1)} | – |`,
     ...results.map((r) => {
       const perS = r.commits / r.seconds;
       // Above the fleet-less instances' own cost, when K=0 was measured.

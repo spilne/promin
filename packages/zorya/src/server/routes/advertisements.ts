@@ -70,6 +70,11 @@ export function touchPresence(params: {
 }) {
   return async (_req: Request, routeParams: Record<string, string>): Promise<Response> => {
     const { workerId } = parseParams({ params: routeParams, schema: WorkerParamsSchema });
+    const together = await params.advertisements?.touchWithHeartbeat?.({
+      workerId,
+      registry: params.workerRegistry,
+    });
+    if (together) return json(200, together);
     const registered = await params.workerRegistry.heartbeat(workerId);
     const advertised = params.advertisements ? await params.advertisements.touch(workerId) : true;
     return json(200, { registered, advertised });
