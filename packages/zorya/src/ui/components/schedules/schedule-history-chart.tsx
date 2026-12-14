@@ -19,13 +19,13 @@ import { WORKFLOW_STATUS_VISUAL, formatDuration, formatRelative } from "../../li
 // (which sets background-color, no-op for SVG). Map to DaisyUI's CSS
 // variables so the chart respects the active theme automatically.
 const STATUS_FILL: Record<string, string> = {
-  pending: "var(--color-base-content, #999)",
-  running: "var(--color-info, #3abff8)",
-  suspended: "var(--color-warning, #fbbd23)",
-  completed: "var(--color-success, #36d399)",
-  failed: "var(--color-error, #f87272)",
-  compensating: "var(--color-warning, #fbbd23)",
-  tripwire: "var(--color-error, #f87272)",
+  pending: "oklch(var(--bc))",
+  running: "oklch(var(--in))",
+  suspended: "oklch(var(--wa))",
+  completed: "oklch(var(--su))",
+  failed: "oklch(var(--er))",
+  compensating: "oklch(var(--wa))",
+  tripwire: "oklch(var(--er))",
 };
 const fillFor = (status: string): string => STATUS_FILL[status] ?? STATUS_FILL.pending!;
 

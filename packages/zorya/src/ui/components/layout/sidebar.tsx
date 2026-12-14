@@ -13,42 +13,94 @@ interface NavItem {
   disabled?: boolean;
 }
 
-// Icons are short letter badges rather than emoji: they render the same on
-// every platform and stay legible in the collapsed (icon-only) rail.
+// Each path uses the same 24px grid in both sidebar layouts.
 const SECTIONS: Array<{ title?: string; items: NavItem[] }> = [
   {
     title: "Workflows",
     items: [
-      { path: "/", label: "Runs", icon: "R" },
-      { path: "/workflows", label: "Workflows", icon: "W" },
-      { path: "/builder", label: "Builder", icon: "B" },
-      { path: "/schedules", label: "Schedules", icon: "S" },
-      { path: "/signals", label: "Signals", icon: "Q" },
-      { path: "/workers", label: "Workers", icon: "N" },
+      { path: "/", label: "Runs", icon: "M3 12h4l3-8 4 16 3-8h4" },
+      { path: "/workflows", label: "Workflows", icon: "M3 3h7v6H3zM14 15h7v6h-7zM6 9v9h8" },
+      {
+        path: "/builder",
+        label: "Builder",
+        icon: "M4 4h6v6H4zM14 14h6v6h-6zM4 14h6v6H4zM17 3v8m-4-4h8",
+      },
+      {
+        path: "/schedules",
+        label: "Schedules",
+        icon: "M3 5h18v16H3zM3 10h18M8 3v4m8-4v4M7 14h2m4 0h2m-8 3h2",
+      },
+      {
+        path: "/signals",
+        label: "Signals",
+        icon: "M12 11a1 1 0 1 0 0 2 1 1 0 1 0 0-2M8 8a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14",
+      },
+      { path: "/workers", label: "Workers", icon: "M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1" },
     ],
   },
   {
     title: "Agents",
     items: [
-      { path: "/agents", label: "Registry", icon: "A" },
-      { path: "/roles", label: "Roles", icon: "P" },
-      { path: "/instances", label: "Instances", icon: "I" },
-      { path: "/tools", label: "Tools", icon: "T" },
-      { path: "/mcp-endpoints", label: "MCP endpoints", icon: "M" },
-      { path: "/skills", label: "Skills", icon: "K" },
-      { path: "/fragments", label: "Fragments", icon: "F" },
-      { path: "/dags", label: "DAGs", icon: "D" },
-      { path: "/evals", label: "Evals", icon: "E" },
-      { path: "/knowledge", label: "Knowledge", icon: "KB" },
+      {
+        path: "/agents",
+        label: "Registry",
+        icon: "M12 3v4M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2M9 12v3m6-3v3",
+      },
+      {
+        path: "/roles",
+        label: "Roles",
+        icon: "M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M3 20a8 6 0 0 1 16 0M18 5q5 3 0 6m1 4q3 1 3 5",
+      },
+      {
+        path: "/instances",
+        label: "Instances",
+        icon: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
+      },
+      {
+        path: "/tools",
+        label: "Tools",
+        icon: "M21 7a6 6 0 0 1-8 7L6 21a2.1 2.1 0 0 1-3-3l7-7a6 6 0 0 1 7-8l-4 4 4 4z",
+      },
+      {
+        path: "/mcp-endpoints",
+        label: "MCP endpoints",
+        icon: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zM12 18v3",
+      },
+      { path: "/skills", label: "Skills", icon: "M14 2 4 14h7l-1 8 10-12h-7z" },
+      { path: "/fragments", label: "Fragments", icon: "M8 6 2 12l6 6m8-12 6 6-6 6M14 4l-4 16" },
+      {
+        path: "/dags",
+        label: "DAGs",
+        icon: "M9 3h6v5H9zM2 16h6v5H2zM16 16h6v5h-6zM12 8v4M5 16v-4h14v4",
+      },
+      { path: "/evals", label: "Evals", icon: "M9 3h6v4H9zM9 5H5v16h14V5h-4M8 14l3 3 5-6" },
+      {
+        path: "/knowledge",
+        label: "Knowledge",
+        icon: "M3 4q6-1 9 2 3-3 9-2v15q-6-1-9 2-3-3-9-2zM12 6v15",
+      },
     ],
   },
   {
     title: "Settings",
-    items: [{ path: "/secrets", label: "Secrets", icon: "V" }],
+    items: [
+      {
+        path: "/secrets",
+        label: "Secrets",
+        icon: "M7 10V7a5 5 0 0 1 10 0v3M4 10h16v11H4zM12 14v3",
+      },
+    ],
   },
   {
     title: "Coming soon",
-    items: [{ path: "/alerts", label: "Alerts", icon: "!", disabled: true }],
+    items: [
+      {
+        path: "/alerts",
+        label: "Alerts",
+        icon: "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 2 4 0",
+        disabled: true,
+      },
+    ],
   },
 ];
 
@@ -59,38 +111,41 @@ const SECTIONS: Array<{ title?: string; items: NavItem[] }> = [
  */
 export function Sidebar({ route, onNavigate }: SidebarProps) {
   return (
-    <aside class="sticky top-0 h-screen w-16 shrink-0 border-r border-base-content/10 bg-base-300/95 backdrop-blur flex flex-col lg:w-60">
-      <div class="px-3 py-4 flex items-center justify-center gap-3 border-b border-base-content/10 lg:justify-start lg:px-4">
-        <span class="grid h-8 w-8 shrink-0 place-items-center rounded bg-primary/15 text-primary font-semibold">
-          Z
-        </span>
-        <div class="hidden min-w-0 lg:block">
-          <div class="font-semibold tracking-tight text-lg leading-tight">Zorya</div>
-          <div class="text-[11px] text-base-content/45 leading-tight">workflow control plane</div>
-        </div>
+    <aside class="sticky top-0 h-screen w-16 shrink-0 border-r border-base-content/10 bg-base-300 flex flex-col lg:w-56 z-20">
+      <div class="flex items-center justify-center gap-2.5 pt-5 pb-3 lg:justify-start lg:px-5">
+        <svg
+          viewBox="0 0 28 28"
+          class="h-7 w-7 text-primary"
+          fill="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M3 3h23L10 20H3L15 8H3z" />
+          <path d="M25 25H2l16-17h7L13 20h12z" opacity=".65" />
+        </svg>
+        <span class="hidden lg:block text-xl font-semibold tracking-tight">Zorya</span>
       </div>
 
       <NamespaceSwitcher />
 
-      <nav class="flex-1 py-3 space-y-4 overflow-y-auto">
+      <nav class="flex-1 py-3 space-y-5 overflow-y-auto">
         {SECTIONS.map((section) => (
           <div>
             {section.title && (
-              <div class="hidden px-4 mb-1 text-[10px] uppercase tracking-[0.12em] text-base-content/40 lg:block">
+              <div class="hidden px-5 mb-1.5 text-[11px] font-medium tracking-wide text-base-content/55 lg:block">
                 {section.title}
               </div>
             )}
-            <ul class="px-2 space-y-1">
+            <ul class="px-2 space-y-0.5">
               {section.items.map((item) => {
                 const active = !item.disabled && isActive(route, item.path);
                 return (
                   <li>
                     {item.disabled ? (
                       <span
-                        class="opacity-40 cursor-not-allowed flex items-center justify-center gap-2 rounded px-2 py-2 text-sm lg:justify-start"
+                        class="opacity-40 cursor-not-allowed flex items-center justify-center gap-3 rounded-md px-3 py-1.5 text-[13px] lg:justify-start"
                         title={item.label}
                       >
-                        <NavIcon label={item.icon} active={false} />
+                        <NavIcon path={item.icon} />
                         <span class="hidden lg:inline">{item.label}</span>
                       </span>
                     ) : (
@@ -102,13 +157,13 @@ export function Sidebar({ route, onNavigate }: SidebarProps) {
                         }}
                         title={item.label}
                         aria-current={active ? "page" : undefined}
-                        class={`flex items-center justify-center gap-2 rounded border px-2 py-2 text-sm transition-colors lg:justify-start ${
+                        class={`flex items-center justify-center gap-3 rounded-md px-3 py-1.5 text-[13px] leading-5 transition-colors lg:justify-start ${
                           active
-                            ? "border-primary/20 bg-primary/10 text-primary"
-                            : "border-transparent text-base-content/80 hover:bg-base-100/70"
+                            ? "bg-primary/15 text-primary font-medium"
+                            : "text-base-content/75 hover:bg-base-100 hover:text-base-content"
                         }`}
                       >
-                        <NavIcon label={item.icon} active={active} />
+                        <NavIcon path={item.icon} />
                         <span class="hidden lg:inline">{item.label}</span>
                       </a>
                     )}
@@ -127,16 +182,20 @@ export function Sidebar({ route, onNavigate }: SidebarProps) {
   );
 }
 
-function NavIcon({ label, active }: { label: string; active: boolean }) {
+function NavIcon({ path }: { path: string }) {
   return (
-    <span
+    <svg
       aria-hidden="true"
-      class={`grid h-6 w-6 shrink-0 place-items-center rounded text-[11px] font-semibold ${
-        active ? "bg-primary text-primary-content" : "bg-base-100 text-base-content/55"
-      }`}
+      class="h-4 w-4 shrink-0"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      stroke-linecap="round"
+      stroke-linejoin="round"
     >
-      {label}
-    </span>
+      <path d={path} />
+    </svg>
   );
 }
 

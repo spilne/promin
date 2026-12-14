@@ -142,7 +142,7 @@ export function AgentList({ onOpen }: AgentListProps) {
 
       {agents.length === 0 && (
         <div class="card bg-base-100 shadow">
-          <div class="card-body py-8 text-center text-base-content/50">
+          <div class="p-8 text-center text-base-content/65 text-sm">
             No agents registered. Pass <code class="bg-base-300 px-1 rounded">agents</code> to{" "}
             <code class="bg-base-300 px-1 rounded">ZoryaServer</code> with a populated registry.
           </div>
@@ -166,9 +166,7 @@ export function AgentList({ onOpen }: AgentListProps) {
 
       {agents.length > 0 && filtered.length === 0 && (
         <div class="card bg-base-100 shadow">
-          <div class="card-body py-8 text-center text-base-content/50">
-            No agents match "{query}".
-          </div>
+          <div class="p-8 text-center text-base-content/65 text-sm">No agents match "{query}".</div>
         </div>
       )}
 

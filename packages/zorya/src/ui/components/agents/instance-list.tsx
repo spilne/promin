@@ -152,7 +152,7 @@ export function InstanceList({ onOpenAgent }: Props) {
 
       {data && data.length === 0 && (
         <div class="card bg-base-100 shadow">
-          <div class="card-body py-8 text-center text-base-content/50 text-sm">
+          <div class="p-8 text-center text-base-content/65 text-sm">
             No instances for{" "}
             <code class="bg-base-300 px-1 rounded font-mono">
               {namespaceId.trim() || "(any namespace)"} · {ownerId.trim() || "(any owner)"}

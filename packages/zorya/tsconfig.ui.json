@@ -8,7 +8,7 @@
     "declarationMap": false,
     "jsx": "react-jsx",
     "jsxImportSource": "preact",
-    "lib": ["es2023", "dom", "dom.iterable"],
+    "lib": ["es2023", "dom", "dom.iterable", "dom.asynciterable"],
     "types": ["@types/bun"],
     "moduleResolution": "bundler",
     "module": "esnext",

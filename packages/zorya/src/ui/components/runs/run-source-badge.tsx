@@ -1,26 +1,25 @@
 // ---------------------------------------------------------------------------
 // RunSourceBadge — small visual marker for what kicked a run off.
 //
-// Used in the runs list and run detail header. Glyph + label, optionally
+// Used in the runs list and run detail header. Label, optionally
 // linked to a deeper view (e.g., schedule detail page for "schedule" runs).
 // ---------------------------------------------------------------------------
 
 import type { RunSource } from "@promin/workflow";
 
 interface SourceVisual {
-  icon: string;
   label: string;
   /** DaisyUI badge color class — kept consistent with status-badge.tsx. */
   badgeClass: string;
 }
 
 const SOURCE_VISUAL: Record<RunSource, SourceVisual> = {
-  schedule: { icon: "⏱", label: "Schedule", badgeClass: "badge-info" },
-  manual: { icon: "👆", label: "Manual", badgeClass: "badge-ghost" },
-  api: { icon: "⇆", label: "API", badgeClass: "badge-ghost" },
-  webhook: { icon: "🔗", label: "Webhook", badgeClass: "badge-ghost" },
-  parent: { icon: "↳", label: "Sub-run", badgeClass: "badge-ghost" },
-  agent: { icon: "🧠", label: "Agent", badgeClass: "badge-accent" },
+  schedule: { label: "Schedule", badgeClass: "badge-info" },
+  manual: { label: "Manual", badgeClass: "badge-ghost" },
+  api: { label: "API", badgeClass: "badge-ghost" },
+  webhook: { label: "Webhook", badgeClass: "badge-ghost" },
+  parent: { label: "Sub-run", badgeClass: "badge-ghost" },
+  agent: { label: "Agent", badgeClass: "badge-accent" },
 };
 
 interface RunSourceBadgeProps {
@@ -42,7 +41,6 @@ export function RunSourceBadge({ source, sourceId, onClick, showId }: RunSourceB
   const v = SOURCE_VISUAL[source];
   const inner = (
     <>
-      <span aria-hidden>{v.icon}</span>
       <span>{v.label}</span>
       {showId && sourceId && (
         <span class="font-mono text-[10px] opacity-70 truncate max-w-[10rem]">{sourceId}</span>

@@ -1,13 +1,6 @@
 // ---------------------------------------------------------------------------
 // Card — shared elevated-surface wrapper for content blocks.
 //
-// Uses the `surface-card` CSS rule (base-300 mixed with white in OKLCH) so
-// cards stand out from the page bg on dark themes — DaisyUI doesn't ship a
-// brighter base token, so we have a custom one. A border + soft shadow
-// finish the elevation; `hover` opt-in brightens the surface and sharpens
-// the border so interactive cards (worker tiles) feel clickable without
-// requiring per-call boilerplate.
-//
 // Most callers want the default body padding (`p-4`); pass `padding="none"`
 // when wrapping content that already provides its own (e.g. tables that
 // carry their own border + body).
@@ -44,7 +37,7 @@ export function Card({
     : "";
   return (
     <div
-      class={`card surface-card border border-base-content/15 shadow-sm ${hoverClass} ${className}`}
+      class={`card surface-card border border-base-content/10 shadow-sm ${hoverClass} ${className}`}
     >
       <div class={`card-body ${PADDING_CLASS[padding]} ${bodyClassName}`}>{children}</div>
     </div>

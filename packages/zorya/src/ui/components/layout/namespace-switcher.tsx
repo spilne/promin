@@ -85,10 +85,10 @@ export function NamespaceSwitcher() {
   const label = current || ALL_LABEL;
 
   return (
-    <div ref={wrapRef} class="relative px-2 py-2 border-b border-base-content/10 lg:px-3">
+    <div ref={wrapRef} class="relative px-2 py-2 lg:px-3">
       <button
         type="button"
-        class="w-full flex items-center justify-center gap-2 px-2 py-1.5 rounded-md border border-base-content/15 bg-base-200/40 hover:bg-base-200 transition-colors lg:justify-start"
+        class="w-full flex items-center justify-center gap-2 px-2 py-1.5 rounded-md border border-base-content/15 bg-base-100 hover:bg-neutral transition-colors lg:justify-start"
         onClick={() => setOpen((v) => !v)}
         title={`Namespace: ${label}`}
         aria-label={`Switch namespace (current: ${label})`}
@@ -100,7 +100,10 @@ export function NamespaceSwitcher() {
         >
           {current ? current.slice(0, 2).toUpperCase() : "∗"}
         </span>
-        <span class="hidden flex-1 text-sm font-medium truncate text-left lg:block" title={label}>
+        <span
+          class="hidden flex-1 text-[13px] font-medium truncate text-left lg:block"
+          title={label}
+        >
           {label}
         </span>
         <span class="hidden text-base-content/40 text-xs lg:inline">▾</span>

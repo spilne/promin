@@ -266,15 +266,18 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
       <PageHeader
         title="Runs"
         eyebrow="Operations"
-        description="Live workflow executions, filtered by status, namespace, metadata, and source."
+        description="Monitor workflow executions across namespaces."
         meta={
           <>
             <span class="h-2 w-2 rounded-full bg-success" />
-            <span>auto-refresh 5s</span>
+            <span>Auto-refresh 5s</span>
           </>
         }
         actions={
-          <button class="btn btn-sm btn-ghost gap-1" onClick={() => refresh()}>
+          <button
+            class="btn btn-sm bg-base-100 border-base-content/15 gap-2"
+            onClick={() => refresh()}
+          >
             <span aria-hidden="true">↻</span>
             Refresh
           </button>
@@ -291,14 +294,15 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
           the most-common filter stays a single click away. Source
           filtering lives in the smart search as `source:schedule` /
           `sourceId:orders-every-15s` clauses. */}
-      <div class="flex flex-col gap-3 rounded border border-base-content/10 bg-base-300/45 p-3 lg:flex-row lg:items-start lg:justify-between">
-        <div class="join flex-wrap">
+      <div class="flex flex-col gap-3 xl:flex-row xl:items-start xl:justify-between">
+        <div class="flex flex-wrap gap-1">
           {STATUS_FILTERS.map((s) => {
             const active = status === s;
             const label = statusFilterLabel(s);
             return (
               <button
-                class={`btn btn-sm join-item ${active ? "btn-primary" : "btn-ghost"}`}
+                class={`btn btn-sm px-2.5 ${active ? "bg-primary/15 text-primary border-transparent hover:bg-primary/20" : "btn-ghost text-base-content/65"}`}
+                aria-pressed={active}
                 onClick={() => setStatus(s)}
               >
                 {label}
@@ -312,7 +316,7 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
             bare text falls back to id-or-name lookup on submit. Inline
             suggestions fire while the cursor is inside a name:/type:/
             namespace: clause. */}
-        <div class="flex min-w-0 flex-1 items-start gap-2 lg:max-w-3xl">
+        <div class="flex min-w-0 flex-1 items-start gap-2 xl:max-w-xl">
           <div class="flex-1 min-w-0">
             <SmartSearchInput
               value={searchInput}
@@ -325,7 +329,7 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
               placeholder={
                 hasAnyFilter(appliedFilters)
                   ? "Add another clause… (Enter to apply)"
-                  : 'Search id, or "name:foo type:bar version:v2 userId=u_42"'
+                  : "Search by ID, name or filter…"
               }
               title={
                 "One field replaces id/name/type/version/namespace/metadata.\n" +
@@ -378,7 +382,7 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
         </div>
       )}
 
-      <div class="card bg-base-100/95 shadow overflow-hidden border border-base-content/10">
+      <div class="card bg-base-100 shadow-sm overflow-hidden border border-base-content/10">
         <div class="overflow-x-auto">
           <table class="table table-sm">
             <thead>
@@ -407,7 +411,10 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
                   class="hover:bg-base-200/80 cursor-pointer"
                   onClick={() => onOpen(r.workflowId)}
                 >
-                  <td class="font-mono text-xs max-w-[18rem] truncate" title={r.workflowId}>
+                  <td
+                    class="font-mono text-xs text-base-content/65 max-w-[14rem] truncate"
+                    title={r.workflowId}
+                  >
                     {r.workflowId}
                   </td>
                   <td class="font-medium">{r.workflowName}</td>
@@ -434,7 +441,7 @@ export function RunList({ onOpen, queryParams, onQueryChange }: RunListProps) {
                         survived a startFreshRun bump. */}
                     {formatRelative(r.startedAt ?? r.createdAt)}
                   </td>
-                  <td class="font-mono text-sm">{formatDuration(r.totalMs)}</td>
+                  <td class="tabular-nums">{formatDuration(r.totalMs)}</td>
                 </tr>
               ))}
             </tbody>
@@ -536,7 +543,7 @@ function mergeFilters(prev: ParsedSearchQuery, next: ParsedSearchQuery): ParsedS
     id: next.id ?? prev.id,
     freeText: next.freeText ?? prev.freeText,
   };
-  const meta = { ...(prev.metadata ?? {}), ...(next.metadata ?? {}) };
+  const meta = { ...prev.metadata, ...next.metadata };
   if (Object.keys(meta).length > 0) merged.metadata = meta;
   return promoteFreeText(merged);
 }

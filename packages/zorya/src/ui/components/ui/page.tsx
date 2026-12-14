@@ -10,14 +10,14 @@
 //
 // PageHeader is the matching title block: an eyebrow naming the area, the
 // title, inline meta (counts, refresh cadence), a description, and the
-// page's actions. It stacks on narrow screens and sits in one row from `md`.
+// page's actions. It stacks on narrow screens and sits in one row from `lg`.
 // ---------------------------------------------------------------------------
 
 import type { ComponentChildren } from "preact";
 
 export interface PageProps {
   children: ComponentChildren;
-  /** Vertical spacing between direct children. `default` = space-y-4. */
+  /** Vertical spacing between direct children. `default` = space-y-5. */
   space?: "default" | "none";
   /** Extra classes applied to the wrapper. */
   className?: string;
@@ -30,19 +30,19 @@ export interface PageHeaderProps {
   description?: ComponentChildren;
   /** Inline facts beside the title: counts, refresh cadence. */
   meta?: ComponentChildren;
-  /** Buttons and controls, right-aligned from `md`. */
+  /** Buttons and controls, right-aligned from `lg`. */
   actions?: ComponentChildren;
 }
 
 const SPACE_CLASS: Record<NonNullable<PageProps["space"]>, string> = {
-  default: "space-y-4",
+  default: "space-y-5",
   none: "",
 };
 
 export function Page({ children, space = "default", className = "" }: PageProps) {
   return (
     <div
-      class={`anim-page pt-6 px-4 pb-4 max-w-[1480px] mx-auto ${SPACE_CLASS[space]} ${className}`}
+      class={`anim-page py-6 px-4 md:px-7 xl:px-9 xl:py-8 max-w-[1480px] mx-auto ${SPACE_CLASS[space]} ${className}`}
     >
       {children}
     </div>
@@ -51,21 +51,17 @@ export function Page({ children, space = "default", className = "" }: PageProps)
 
 export function PageHeader({ title, eyebrow, description, meta, actions }: PageHeaderProps) {
   return (
-    <div class="flex flex-col gap-3 border-b border-base-content/10 pb-4 md:flex-row md:items-end md:justify-between">
+    <div class="flex flex-col gap-3 border-b border-base-content/10 pb-4 lg:flex-row lg:items-center md:justify-between">
       <div class="min-w-0">
-        {eyebrow && (
-          <div class="mb-1 text-[11px] font-medium uppercase tracking-[0.14em] text-primary/80">
-            {eyebrow}
-          </div>
-        )}
+        {eyebrow && <div class="mb-1.5 text-xs font-medium text-base-content/60">{eyebrow}</div>}
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h2 class="text-2xl font-semibold tracking-tight leading-tight">{title}</h2>
+          <h2 class="text-[26px] font-semibold tracking-tight leading-tight">{title}</h2>
           {meta && (
             <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/55">{meta}</div>
           )}
         </div>
         {description && (
-          <div class="mt-1 max-w-3xl text-sm text-base-content/55">{description}</div>
+          <div class="mt-1.5 max-w-3xl text-[13px] text-base-content/65">{description}</div>
         )}
       </div>
       {actions && <div class="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
@@ -78,11 +74,9 @@ export function MetaDivider() {
   return <span class="h-3 w-px bg-base-content/15" />;
 }
 
-/** The bordered strip of search and filter controls under a `PageHeader`. */
+/** The strip of search and filter controls under a `PageHeader`. */
 export function PageToolbar({ children }: { children: ComponentChildren }) {
   return (
-    <div class="flex flex-col gap-3 rounded border border-base-content/10 bg-base-300/45 p-3 md:flex-row md:items-center md:justify-between">
-      {children}
-    </div>
+    <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">{children}</div>
   );
 }

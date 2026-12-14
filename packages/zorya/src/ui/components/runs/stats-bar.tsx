@@ -30,7 +30,7 @@ export function StatsBar({ onPickStatus }: StatsBarProps = {}) {
       <div class="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-8">
         {SKELETON_TITLES.map((t) => (
           <div class="rounded border border-base-content/10 bg-base-300/80 p-3">
-            <div class="text-[11px] uppercase tracking-[0.12em] text-base-content/45">{t}</div>
+            <div class="text-xs font-medium text-base-content/65">{t}</div>
             <div class="pt-2">
               <Skeleton w="w-14" h="h-7" />
             </div>
@@ -75,13 +75,16 @@ export function StatsBar({ onPickStatus }: StatsBarProps = {}) {
   ];
 
   return (
-    <div class="rounded border border-base-content/10 bg-base-300/70 shadow-sm overflow-hidden">
-      <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-8">
+    <div class="rounded-box border border-base-content/10 bg-base-100 tabular-nums overflow-hidden">
+      <div class="grid gap-px bg-base-content/10 grid-cols-2 md:grid-cols-4 xl:grid-cols-8">
         {stats.map((s) => {
           const body = (
             <>
-              <StatLabel>{s.label}</StatLabel>
-              <div class={`mt-2 text-2xl font-semibold leading-none ${s.color}`}>{s.value}</div>
+              <div class="flex items-center gap-2">
+                {s.color && <span class={`h-1.5 w-1.5 rounded-full bg-current ${s.color}`} />}
+                <StatLabel>{s.label}</StatLabel>
+              </div>
+              <div class="mt-2 text-2xl tracking-tight font-medium leading-none">{s.value}</div>
             </>
           );
           // A card that filters the table is a real button (focusable,
@@ -89,7 +92,7 @@ export function StatsBar({ onPickStatus }: StatsBarProps = {}) {
           return s.filter && onPickStatus ? (
             <button
               type="button"
-              class={`${CELL_CLASS} block w-full text-left hover:bg-base-100/70 transition-colors`}
+              class={`${CELL_CLASS} block w-full text-left hover:bg-neutral transition-colors`}
               onClick={() => onPickStatus(s.filter)}
               title={`Show ${s.label.toLowerCase()} runs`}
             >
@@ -102,7 +105,9 @@ export function StatsBar({ onPickStatus }: StatsBarProps = {}) {
         {durations.map((d) => (
           <div class={CELL_CLASS}>
             <StatLabel>{d.label}</StatLabel>
-            <div class="mt-2 text-2xl font-semibold leading-none">{formatDuration(d.value)}</div>
+            <div class="mt-2 text-2xl tracking-tight font-medium leading-none">
+              {formatDuration(d.value)}
+            </div>
           </div>
         ))}
       </div>
@@ -118,11 +123,10 @@ export function StatsBar({ onPickStatus }: StatsBarProps = {}) {
   );
 }
 
-/** One stat cell: bordered so the grid reads as a table when it wraps. */
-const CELL_CLASS = "min-h-[5.75rem] border-b border-r border-base-content/10 p-3 xl:border-b-0";
+const CELL_CLASS = "min-w-0 bg-base-100 p-3 sm:p-4 [overflow-wrap:anywhere]";
 
 function StatLabel({ children }: { children: string }) {
-  return <div class="text-[11px] uppercase tracking-[0.12em] text-base-content/45">{children}</div>;
+  return <div class="text-xs font-medium text-base-content/65">{children}</div>;
 }
 
 function HealthDot({ label, ok }: { label: string; ok: boolean }) {

@@ -11,8 +11,8 @@ export function StatusBadge({ status, size = "sm" }: StatusBadgeProps) {
   const v = WORKFLOW_STATUS_VISUAL[status];
   const sizeClass = size === "sm" ? "badge-sm" : "";
   return (
-    <span class={`badge ${sizeClass} ${v.badgeClass} gap-1`}>
-      <span>{v.icon}</span>
+    <span class={`badge ${sizeClass} ${v.badgeClass} gap-1.5 whitespace-nowrap`}>
+      <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-current" />
       {v.label}
     </span>
   );
@@ -25,8 +25,8 @@ interface StepStatusBadgeProps {
 export function StepStatusBadge({ status }: StepStatusBadgeProps) {
   const v = STEP_STATUS_VISUAL[status];
   return (
-    <span class={`badge badge-sm ${v.badgeClass} gap-1`}>
-      <span>{v.icon}</span>
+    <span class={`badge badge-sm ${v.badgeClass} gap-1.5 whitespace-nowrap`}>
+      <span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-current" />
       {v.label}
     </span>
   );
