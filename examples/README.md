@@ -4,6 +4,22 @@ Ordered from fundamentals to advanced. Each file is a real-world scenario — no
 
 Resilient async actions (retry, timeout, circuit breaker, race, cache), stream composition and concurrency primitives come from [perfect](https://github.com/spilne/perfect) (`@spilne/perfect-core`) — see its examples for those patterns.
 
+## Offline applications
+
+Run these from the workspace root. Each uses local data and requires no API key.
+
+```sh
+bun --conditions=@promin/source examples/app-support.ts
+bun --conditions=@promin/source examples/app-approval.ts
+bun --conditions=@promin/source examples/app-approval.ts --approve
+bun --conditions=@promin/source examples/app-sqlite.ts
+```
+
+The support app routes a ticket to billing. Compare the two approval runs to
+see when the outbox changes. The SQLite app runs two steps, closes the database,
+then opens it again. The total stays at two executions after replay. It removes
+its temporary database on exit.
+
 ## Agents
 
 | File             | Scenario                                                                    |

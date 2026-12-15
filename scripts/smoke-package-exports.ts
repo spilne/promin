@@ -166,7 +166,7 @@ try {
     "const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });",
     'const result = await runner.run({ workflow: flow, workflowId: "packed-1", input: 21 });',
     "if (result !== 42) throw new Error(`Packed workflow returned ${result}`);",
-    'const { agent, tool } = await import("@promin/agent");',
+    'const { agent, tool, promin } = await import("@promin/agent");',
     'const { z } = await import("zod");',
     'const double = tool("double").description("Double a number").input(z.object({ n: z.number() })).configure({ idempotent: true }).execute(({ n }) => n * 2);',
     'const ping = tool("ping").description("Ping").execute(() => "pong");',
@@ -174,6 +174,8 @@ try {
     'if (await localFlow("double").input(z.number()).step("double", ({input}) => input * 2).execute(21) !== 42) throw new Error("Packed flow failed");',
     'const bot = agent("helper").tools(double).model({ chat: async () => ({ content: "ok", finishReason: "stop" }) }).build();',
     'if (await (await bot.invoke("hello")).text !== "ok") throw new Error("Packed agent invocation failed");',
+    'const app = promin().model({ chat: async () => ({content:"ok", finishReason:"stop"}) }).agents({helper:agent("helper")}).workflows({flow}).build();',
+    'if (await app.agent("helper").stream("go").text !== "ok" || await app.workflow("flow").run({workflowId:"app",input:21}) !== 42) throw new Error("Packed application failed");',
     'const parsed = workflow("parsed").input(z.object({n:z.number()})).step("compute", ({input}) => double.execute(input));',
     'if (await parsed.execute({n:21}) !== 42) throw new Error("Packed typed workflow failed");',
   ];
@@ -206,7 +208,7 @@ try {
     join(packed.directory, "consumer.ts"),
     [
       'import { workflow, flow as localFlow } from "@promin/workflow";',
-      'import { agent, tool, type LLMProvider } from "@promin/agent";',
+      'import { agent, tool, promin, type LLMProvider } from "@promin/agent";',
       'import { z } from "zod";',
       // Intermediate builders must also be nameable when a library exports presets.
       'export const named = workflow("named");',
@@ -229,6 +231,10 @@ try {
       'import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";',
       'import { succeed } from "@spilne/perfect-core";',
       'export const flow = workflow<number>({ name: "consumer" }).step("double", ({ input }) => succeed(input * 2)).build();',
+      'export const app = promin().model(model).agents({helper:agent("helper")}).workflows({flow}).build();',
+      'const appResult: Promise<number> = app.workflow("flow").run({workflowId:"example",input:21});',
+      "// @ts-expect-error named lookup rejects unknown agents",
+      'app.agent("missing");',
       "const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });",
       'void runner.run({ workflow: flow, workflowId: "valid-run", input: 21 });',
       'void runner.runSafe({ workflow: flow, workflowId: "valid-safe", input: 21 });',

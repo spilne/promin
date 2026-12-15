@@ -7,6 +7,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 ## Table of contents
 
 - [Build an agent](#build-an-agent)
+- [Compose an application](#compose-an-application)
 - [Core concepts](#core-concepts)
 - [LocalAgent — conversations](#localagent--conversations)
   - [What the user is looking at](#what-the-user-is-looking-at)
@@ -79,6 +80,65 @@ Local agents accept a string for `invoke`, `stream` and thread turns. Use
 assembling the full configuration dynamically.
 
 See the [tool builder](#tool-builder) for approval, timeout and retry options.
+
+## Compose an application
+
+Use `promin()` when several agents or workflows share a runner. Register
+agent presets and built workflows by key. The keys drive autocomplete,
+and each lookup keeps its own input and output types.
+
+```ts
+import { agent, openai, promin } from "@promin/agent";
+import { workflow } from "@promin/workflow";
+
+const route = workflow<string>("route")
+  .step("team", ({ input }) => (/invoice/i.test(input) ? "billing" : "support"))
+  .build();
+
+const app = promin()
+  .model(openai("gpt-4o"))
+  .agents({ support: agent("support").instructions("Confirm the routing decision.") })
+  .workflows({ route })
+  .build();
+
+const team = await app.workflow("route").run({ workflowId: "ticket-42", input: "Invoice" });
+const reply = await app.agent("support").stream(`Ticket 42 went to ${team}.`).text;
+```
+
+- An agent's own model takes precedence over the application model. Each
+  `.build()` creates an in-memory runner by default. Choose `.storage(storage)`
+  or `.build({ runner })` for a shared backend. Use distinct run IDs across
+  agents and workflows on a runner. Reuse an ID only for the same operation.
+- `.tools(...tools)` grants those tools to every registered agent. Put
+  restricted tools on the individual preset. Duplicate tool names fail at build.
+- Pass `memory`, `namespaceId` and `approvals` to `.build({...})` for all agents.
+  Workflow storage alone does not persist conversations or pending approvals.
+  Keep thread IDs distinct within a shared namespace.
+- Catch `ProminConfigurationError` and inspect `.code` for `invalid_name`,
+  `duplicate_registration`, `unknown_registration`, `missing_model`,
+  `invalid_limit` or `conflicting_runtime`. Dynamic lookups list available keys
+  when the requested registration is missing.
+
+### Turn middleware
+
+Use `.use(a, b)` to install reusable `AgentTurnHooks` on application agents.
+For a standalone agent pass `.configure({ hooks: composeTurnHooks(a, b) })`.
+Before hooks run in registration order, then the agent's local hook. Each
+receives the previous hook's messages. Return a replacement list or leave
+the messages unchanged. After hooks run in reverse order, starting locally.
+An exception fails the turn and stops the chain. Each side is journaled as
+one activity. A crash inside it can repeat the chain, so make side effects
+idempotent by workflow ID. For workflow lifecycle events use workflow hooks
+on the definition or a configured runner.
+
+### Test without a provider
+
+In Bun, import `scriptedLLM` from `@promin/agent/testing`. Provide response
+objects for tool calls and strings for final replies. Inspect `model.calls`
+to check requests. `model.assertDone()` catches unused replies and excess
+calls. `model.reset()` rewinds the script and clears the recorded calls.
+Build a fresh app or use a fresh run ID when testing another turn, since
+a completed run can replay without calling the model.
 
 ## Core concepts
 

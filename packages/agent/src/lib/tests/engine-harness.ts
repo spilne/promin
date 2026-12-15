@@ -16,6 +16,7 @@ import {
 import type { LLMChatParams, LLMProvider, LLMResponse } from "../llm-provider.ts";
 import type { Message } from "../message.ts";
 import { SessionEventBus, type SessionEvent } from "../session-logger.ts";
+export { scriptedLLM } from "../testing/scripted-llm.ts";
 
 /** Lock lease of `InMemoryWorkflowStorage` runs, plus a margin. */
 const PAST_LOCK_LEASE_MS = 121_000;
@@ -38,22 +39,6 @@ export async function until(condition: () => boolean, maxTurns = 5_000): Promise
     await new Promise((r) => setTimeout(r, 0));
   }
   throw new Error("until: condition never held");
-}
-
-/** An LLM that replays `responses` in order and records every call's params. */
-export function scriptedLLM(responses: ReadonlyArray<LLMResponse>): LLMProvider & {
-  calls: LLMChatParams[];
-} {
-  const calls: LLMChatParams[] = [];
-  return {
-    calls,
-    chat: async (params) => {
-      calls.push(params);
-      const r = responses[calls.length - 1];
-      if (!r) throw new Error(`scripted LLM exhausted after ${responses.length} calls`);
-      return r;
-    },
-  };
 }
 
 /** An LLM whose reply depends on the conversation so far. */

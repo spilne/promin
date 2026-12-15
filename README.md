@@ -56,11 +56,20 @@ Next:
 - **Run the control plane.** `bun run build:ui && ZORYA_INSECURE=1 bun run demo:server`, then open `http://localhost:4100` to browse agents, threads, traces, approvals, workflows and evals.
 - **Follow the guide.** [Getting started](https://spilne.github.io/promin/docs/getting-started/) walks through agent, evals, Zorya and workflows, and [Concepts](https://spilne.github.io/promin/docs/getting-started/concepts) maps promin's terms to common agent-framework vocabulary.
 
+## Run an application offline
+
+Try `bun --conditions=@promin/source examples/app-support.ts` in this checkout.
+The [support starter](./examples/app-support.ts) shares one runner between a
+workflow and an agent. The [approval starter](./examples/app-approval.ts)
+simulates a reviewer, and the [SQLite starter](./examples/app-sqlite.ts)
+reopens a database to replay an order. See [application configuration](./packages/agent/README.md#compose-an-application)
+for shared models, tools, storage and middleware.
+
 ## Reusing a builder
 
 | Start with | How to reuse it |
 | --- | --- |
-| `agent(name)`, `tool(name)`, `workflow(name)`, `flow(name)`, `memoryProfile(options)` | Save a preset and chain from it. Each branch keeps its own settings. |
+| `promin()`, `agent(name)`, `tool(name)`, `workflow(name)`, `flow(name)`, `memoryProfile(options)` | Save a preset and chain from it. Each branch keeps its own settings. |
 | `zorya()` or `ZoryaServer.builder()` | Call `.fork()` before changing a preset. Forks share attached services. |
 | `ZoryaWorker.builder()`, `McpEndpoint.builder()`, `RecoveryStrategy.builder()`, `stateMachine(options)`, `machine(options)` | Setters change the builder in place. Create a fresh builder for each variant. |
 

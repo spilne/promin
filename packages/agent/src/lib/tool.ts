@@ -1,3 +1,4 @@
+import { ProminConfigurationError } from "./agent/configuration-error.ts";
 import { z } from "zod";
 import type { RunPrincipalRef, RunSecurityContext } from "@promin/workflow";
 import type { SubAgentDelegation } from "./delegation/types.ts";
@@ -862,7 +863,8 @@ export function tool<TInput, TOutput>(
 ): AgentTool<TInput, TOutput> | NamedToolBuilder {
   if (typeof configOrName !== "string") return configOrName;
   const name = configOrName;
-  if (name.trim().length === 0) throw new Error("Tool name must not be blank.");
+  if (name.trim().length === 0)
+    throw new ProminConfigurationError("invalid_name", "Tool name must not be blank.");
   return {
     description(description) {
       const empty = () => makeToolDefinitionBuilder(name, description, z.object({}));

@@ -1,6 +1,8 @@
+import { ProminConfigurationError } from "./configuration-error.ts";
 import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";
 import type { z } from "zod";
-import type { AgentEngineConfig } from "../agent-action.ts";
+import { composeTurnHooks } from "./turn-middleware.ts";
+import type { AgentEngineConfig, AgentTurnHooks } from "../agent-action.ts";
 import type { LLMProvider } from "../llm-provider.ts";
 import type { AgentTool } from "../tool.ts";
 import { LocalAgent, type LocalAgentConfig } from "./local-agent.ts";
@@ -10,6 +12,35 @@ type Runtime<Output> = Omit<LocalAgentConfig<Output>, "agent" | "runner"> & {
   readonly runner?: LocalAgentConfig<Output>["runner"];
 };
 
+export interface AgentDefaults {
+  model?: LLMProvider;
+  hooks?: AgentTurnHooks;
+  tools?: Settings<unknown>["tools"];
+}
+
+function duplicateTool(key: string, agentName?: string) {
+  const where = agentName ? `agent "${agentName}"` : "application";
+  return new ProminConfigurationError(
+    "duplicate_registration",
+    `Duplicate tool "${key}" on ${where}`,
+  );
+}
+
+export function collectTools(
+  entries: readonly AgentTool<any, any>[],
+  initial?: AgentDefaults["tools"],
+  agentName?: string,
+) {
+  const tools = new Map(Object.entries(initial ?? {}));
+  for (const entry of entries) {
+    if (!entry.name.trim())
+      throw new ProminConfigurationError("invalid_name", ".tools() requires named tools");
+    if (tools.has(entry.name)) throw duplicateTool(entry.name, agentName);
+    tools.set(entry.name, entry);
+  }
+  return Object.fromEntries(tools);
+}
+
 /** Immutable agent settings. Each build creates a fresh in-memory runner unless supplied. */
 export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefined = undefined> {
   private constructor(
@@ -18,12 +49,39 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
   ) {}
 
   static named(name: string): AgentBuilder {
-    if (!name.trim()) throw new Error("agent() requires a non-empty name");
+    if (!name.trim())
+      throw new ProminConfigurationError("invalid_name", "agent() requires a non-empty name");
     return new AgentBuilder({ name }, undefined);
   }
 
   model(provider: LLMProvider): AgentBuilder<Output, LLMProvider> {
     return new AgentBuilder(this.settings, provider);
+  }
+
+  private requireModel(fallback?: LLMProvider): LLMProvider {
+    const provider = this.provider ?? fallback;
+    if (!provider)
+      throw new ProminConfigurationError(
+        "missing_model",
+        `Agent "${this.settings.name}" needs .model(provider) before .build()`,
+      );
+    return provider;
+  }
+
+  /** @internal Application dependencies are validated once per build. */
+  withDefaults(defaults: AgentDefaults): AgentBuilder<Output, LLMProvider> {
+    const { model, hooks, tools } = defaults;
+    const settings = { ...this.settings };
+    if (hooks) settings.hooks = settings.hooks ? composeTurnHooks(hooks, settings.hooks) : hooks;
+    if (tools) {
+      if (settings.tools) {
+        for (const key of Object.keys(settings.tools)) {
+          if (Object.hasOwn(tools, key)) throw duplicateTool(key, settings.name);
+        }
+        settings.tools = { ...settings.tools, ...tools };
+      } else settings.tools = tools;
+    }
+    return new AgentBuilder(settings, this.requireModel(model));
   }
 
   instructions(systemPrompt: string): AgentBuilder<Output, Model> {
@@ -32,14 +90,8 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
 
   /** Adds tools by their declared names. A duplicate is usually a preset conflict. */
   tools(...entries: AgentTool<any, any>[]): AgentBuilder<Output, Model> {
-    const tools = new Map(Object.entries(this.settings.tools ?? {}));
-    for (const entry of entries) {
-      if (!entry.name.trim()) throw new Error("agent.tools() requires named tools");
-      if (tools.has(entry.name))
-        throw new Error(`Duplicate tool "${entry.name}" on agent "${this.settings.name}"`);
-      tools.set(entry.name, entry);
-    }
-    return new AgentBuilder({ ...this.settings, tools: Object.fromEntries(tools) }, this.provider);
+    const tools = collectTools(entries, this.settings.tools, this.settings.name);
+    return new AgentBuilder({ ...this.settings, tools }, this.provider);
   }
 
   /** Limit model steps per turn. Defaults to 20. */
@@ -58,7 +110,10 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
     const settings = { ...this.settings, ...options };
     const { maxSteps } = settings;
     if (maxSteps !== undefined && (!Number.isSafeInteger(maxSteps) || maxSteps < 1))
-      throw new Error(`Agent "${settings.name}" requires maxSteps to be a positive integer`);
+      throw new ProminConfigurationError(
+        "invalid_limit",
+        `Agent "${settings.name}" requires maxSteps to be a positive integer`,
+      );
     return new AgentBuilder(settings, this.provider);
   }
 
@@ -66,12 +121,11 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
     this: Model extends LLMProvider ? AgentBuilder<Output, Model> : never,
     runtime: Runtime<Output> = {},
   ): LocalAgent<Output> {
-    if (!this.provider)
-      throw new Error(`Agent "${this.settings.name}" needs .model(provider) before .build()`);
+    const llm = this.requireModel();
     return new LocalAgent<Output>({
       ...runtime,
       runner: runtime.runner ?? createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }),
-      agent: { ...this.settings, llm: this.provider },
+      agent: { ...this.settings, llm },
     });
   }
 }

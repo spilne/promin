@@ -82,6 +82,8 @@ export function streamingMockLLM(
   opts: { readonly chunkSize?: number } = {},
 ): LLMProvider {
   const chunkSize = opts.chunkSize ?? 8;
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1)
+    throw new RangeError("streamingMockLLM requires a positive integer chunkSize");
   let i = 0;
   return {
     chat: async () => {

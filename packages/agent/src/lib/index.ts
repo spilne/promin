@@ -392,6 +392,9 @@ export {
   TurnKeyConflictError,
   ThreadTurnNotFoundError,
 } from "./agent/errors.ts";
+export { ProminConfigurationError } from "./agent/configuration-error.ts";
+export { composeTurnHooks } from "./agent/turn-middleware.ts";
+export { promin, ProminBuilder, type ProminApp } from "./agent/application.ts";
 export { agent, AgentBuilder } from "./agent/agent-builder.ts";
 export type { LocalAgentConfig } from "./agent/local-agent.ts";
 

@@ -115,6 +115,54 @@ What makes the turn durable:
 
 The [agent API](/docs/agent/overview) covers tools, memory, retrieval, MCP servers, sub-agents, budgets and the full [engine contract](/docs/agent/overview#engine-contract).
 
+## Combine an agent and a workflow
+
+Run `bun --conditions=@promin/source examples/app-support.ts` from the
+repository root. The workflow selects a team. The scripted model lets you
+try the agent without credentials.
+
+<!-- @embed examples/app-support.ts -->
+
+```ts
+import { agent, promin } from "@promin/agent";
+import { scriptedLLM } from "@promin/agent/testing";
+import { workflow } from "@promin/workflow";
+import { z } from "zod";
+
+export async function triageTicket() {
+  const triage = workflow("triage")
+    .input(z.object({ subject: z.string().min(1) }))
+    .step("route", ({ input }) => (/invoice|refund/i.test(input.subject) ? "billing" : "support"))
+    .build();
+
+  // The scripted reply keeps this example offline. Supply a provider for live traffic.
+  const model = scriptedLLM(["I sent your invoice question to billing."]);
+  const app = promin()
+    .model(model)
+    .agents({ support: agent("support").instructions("Confirm the routing decision.") })
+    .workflows({ triage })
+    .build();
+
+  const team = await app.workflow("triage").run({
+    workflowId: "triage-42",
+    input: { subject: "Where is my invoice?" },
+  });
+  const answer = await app.agent("support").stream(`Ticket 42 went to ${team}.`).text;
+  model.assertDone();
+  return { team, answer };
+}
+
+if (import.meta.main) console.log(await triageTicket());
+```
+
+<!-- @end -->
+
+For a simulated approval decision, run `examples/app-approval.ts` with the
+same Bun flags and compare the outbox with and without `--approve`.
+Run `examples/app-sqlite.ts` to verify replay after closing and reopening
+SQLite. See [application configuration](/docs/agent/overview#compose-an-application)
+for shared tools, model overrides and middleware.
+
 ## Evaluate it
 
 `@promin/evals` runs a dataset of cases against a target and scores every output. This example evaluates an agent whose model is a deterministic stand-in, so it runs offline with no API key. `toolTrajectory` checks that the agent reached the answer by calling the tool.
