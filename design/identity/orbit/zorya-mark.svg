@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Zorya">
+<title>Zorya</title>
+<path fill="#f6b739" d="M99.00,49.00 58.49,57.49 50.00,98.00 41.51,57.49 1.00,49.00 41.51,40.51 50.00,0.00 58.49,40.51Z" />
+<ellipse cx="50" cy="49" rx="51" ry="19" transform="rotate(-36 50 49)" stroke="#fff0cd" stroke-width="6" fill="none"/>
+<circle cx="88" cy="21" r="7" fill="#f6b739"/>
+</svg>

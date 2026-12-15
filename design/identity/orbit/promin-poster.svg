@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 840" role="img" aria-label="Promin / ПРОМІНЬ">
+<title>Promin / ПРОМІНЬ</title>
+<defs>
+<filter id="stock" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3" stitchTiles="stitch"/>
+</filter>
+</defs>
+<rect x="0" y="0" width="600" height="840" fill="#101f48"/>
+<defs>
+<pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+<circle cx="3" cy="3" r="2" fill="#82bed5"/>
+</pattern>
+</defs>
+<circle cx="105" cy="587" r="0.7" fill="#82bed5"/>
+<circle cx="460" cy="600" r="0.7" fill="#82bed5"/>
+<circle cx="300" cy="447" r="2" fill="#82bed5"/>
+<circle cx="159" cy="110" r="0.7" fill="#82bed5"/>
+<circle cx="88" cy="616" r="1.5" fill="#82bed5"/>
+<circle cx="454" cy="636" r="1.5" fill="#fff0cd"/>
+<circle cx="551" cy="278" r="2" fill="#fff0cd"/>
+<circle cx="20" cy="67" r="1.5" fill="#fff0cd"/>
+<circle cx="242" cy="84" r="1.5" fill="#82bed5"/>
+<circle cx="552" cy="223" r="0.7" fill="#fff0cd"/>
+<circle cx="235" cy="379" r="1.1" fill="#82bed5"/>
+<circle cx="55" cy="349" r="1.5" fill="#fff0cd"/>
+<circle cx="504" cy="206" r="1.1" fill="#82bed5"/>
+<circle cx="61" cy="509" r="2" fill="#fff0cd"/>
+<circle cx="582" cy="62" r="1.5" fill="#fff0cd"/>
+<circle cx="102" cy="513" r="1.1" fill="#82bed5"/>
+<circle cx="371" cy="90" r="0.7" fill="#fff0cd"/>
+<circle cx="77" cy="651" r="1.1" fill="#fff0cd"/>
+<circle cx="555" cy="355" r="2" fill="#fff0cd"/>
+<circle cx="196" cy="616" r="1.5" fill="#fff0cd"/>
+<circle cx="228" cy="174" r="1.1" fill="#82bed5"/>
+<circle cx="545" cy="613" r="0.7" fill="#82bed5"/>
+<circle cx="295" cy="129" r="0.7" fill="#fff0cd"/>
+<circle cx="187" cy="470" r="2" fill="#82bed5"/>
+<circle cx="81" cy="259" r="0.7" fill="#82bed5"/>
+<circle cx="59" cy="282" r="1.1" fill="#82bed5"/>
+<circle cx="589" cy="568" r="1.5" fill="#82bed5"/>
+<circle cx="53" cy="616" r="1.1" fill="#82bed5"/>
+<circle cx="16" cy="333" r="0.7" fill="#82bed5"/>
+<circle cx="467" cy="285" r="1.5" fill="#82bed5"/>
+<circle cx="221" cy="430" r="0.7" fill="#82bed5"/>
+<circle cx="510" cy="130" r="2" fill="#fff0cd"/>
+<circle cx="100" cy="350" r="1.5" fill="#fff0cd"/>
+<circle cx="514" cy="206" r="0.7" fill="#82bed5"/>
+<circle cx="478" cy="649" r="0.7" fill="#82bed5"/>
+<circle cx="190" cy="208" r="1.5" fill="#fff0cd"/>
+<circle cx="181" cy="222" r="1.1" fill="#82bed5"/>
+<circle cx="90" cy="233" r="0.7" fill="#82bed5"/>
+<circle cx="501" cy="284" r="0.7" fill="#fff0cd"/>
+<circle cx="127" cy="428" r="0.7" fill="#fff0cd"/>
+<circle cx="350" cy="549" r="0.7" fill="#fff0cd"/>
+<circle cx="314" cy="292" r="2" fill="#fff0cd"/>
+<circle cx="593" cy="119" r="2" fill="#82bed5"/>
+<circle cx="286" cy="228" r="0.7" fill="#82bed5"/>
+<circle cx="560" cy="268" r="0.7" fill="#fff0cd"/>
+<circle cx="266" cy="566" r="2" fill="#82bed5"/>
+<circle cx="391" cy="311" r="1.1" fill="#fff0cd"/>
+<circle cx="170" cy="658" r="0.7" fill="#82bed5"/>
+<circle cx="503" cy="403" r="1.1" fill="#fff0cd"/>
+<circle cx="150" cy="645" r="2" fill="#fff0cd"/>
+<circle cx="92" cy="89" r="1.1" fill="#fff0cd"/>
+<circle cx="549" cy="314" r="1.5" fill="#82bed5"/>
+<circle cx="573" cy="309" r="1.1" fill="#82bed5"/>
+<circle cx="303" cy="426" r="2" fill="#82bed5"/>
+<circle cx="515" cy="468" r="0.7" fill="#fff0cd"/>
+<circle cx="345" cy="568" r="1.5" fill="#fff0cd"/>
+<circle cx="555" cy="494" r="0.7" fill="#fff0cd"/>
+<circle cx="520" cy="503" r="2" fill="#82bed5"/>
+<circle cx="308" cy="207" r="2" fill="#fff0cd"/>
+<circle cx="242" cy="505" r="2" fill="#fff0cd"/>
+<circle cx="311" cy="157" r="2" fill="#fff0cd"/>
+<circle cx="244" cy="176" r="0.7" fill="#82bed5"/>
+<circle cx="64" cy="100" r="1.5" fill="#fff0cd"/>
+<circle cx="53" cy="570" r="1.5" fill="#82bed5"/>
+<circle cx="367" cy="122" r="1.1" fill="#fff0cd"/>
+<circle cx="427" cy="224" r="1.5" fill="#82bed5"/>
+<circle cx="217" cy="412" r="2" fill="#82bed5"/>
+<circle cx="551" cy="318" r="1.1" fill="#82bed5"/>
+<circle cx="443" cy="427" r="1.5" fill="#fff0cd"/>
+<circle cx="156" cy="460" r="2" fill="#fff0cd"/>
+<circle cx="184" cy="66" r="1.1" fill="#fff0cd"/>
+<circle cx="25" cy="297" r="1.1" fill="#82bed5"/>
+<circle cx="586" cy="137" r="1.5" fill="#fff0cd"/>
+<circle cx="481" cy="566" r="1.1" fill="#fff0cd"/>
+<circle cx="184" cy="537" r="1.5" fill="#82bed5"/>
+<circle cx="320" cy="221" r="0.7" fill="#fff0cd"/>
+<circle cx="581" cy="456" r="2" fill="#fff0cd"/>
+<circle cx="398" cy="447" r="1.1" fill="#fff0cd"/>
+<circle cx="256" cy="305" r="0.7" fill="#fff0cd"/>
+<circle cx="322" cy="403" r="0.7" fill="#fff0cd"/>
+<circle cx="118" cy="354" r="1.1" fill="#82bed5"/>
+<circle cx="356" cy="565" r="1.5" fill="#fff0cd"/>
+<circle cx="541" cy="648" r="1.1" fill="#82bed5"/>
+<circle cx="100" cy="133" r="1.1" fill="#fff0cd"/>
+<circle cx="91" cy="498" r="1.5" fill="#82bed5"/>
+<circle cx="525" cy="106" r="1.5" fill="#82bed5"/>
+<circle cx="592" cy="641" r="2" fill="#82bed5"/>
+<circle cx="429" cy="600" r="1.5" fill="#82bed5"/>
+<circle cx="468" cy="544" r="1.5" fill="#82bed5"/>
+<circle cx="440" cy="179" r="2" fill="#fff0cd"/>
+<circle cx="253" cy="538" r="2" fill="#82bed5"/>
+<circle cx="476" cy="362" r="1.1" fill="#82bed5"/>
+<circle cx="135" cy="72" r="1.5" fill="#fff0cd"/>
+<circle cx="339" cy="395" r="2" fill="#82bed5"/>
+<circle cx="365" cy="296" r="173" fill="#234397"/>
+<circle cx="365" cy="296" r="173" fill="url(#dots)"/>
+<path fill="none" d="M34 696Q122 175 411 212Q565 238 573 475" stroke="#fff0cd" stroke-width="1.55"/>
+<path fill="none" d="M44 696Q137 172 411 212Q560 247 564 480" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M54 696Q152 169 411 212Q555 256 555 485" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M64 696Q167 166 411 212Q550 265 546 490" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M74 696Q182 163 411 212Q545 274 537 495" stroke="#fff0cd" stroke-width="1.55"/>
+<path fill="none" d="M84 696Q197 160 411 212Q540 283 528 500" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M94 696Q212 157 411 212Q535 292 519 505" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M104 696Q227 154 411 212Q530 301 510 510" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M114 696Q242 151 411 212Q525 310 501 515" stroke="#fff0cd" stroke-width="1.55"/>
+<path fill="none" d="M124 696Q257 148 411 212Q520 319 492 520" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M134 696Q272 145 411 212Q515 328 483 525" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M144 696Q287 142 411 212Q510 337 474 530" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M154 696Q302 139 411 212Q505 346 465 535" stroke="#fff0cd" stroke-width="1.55"/>
+<path fill="none" d="M164 696Q317 136 411 212Q500 355 456 540" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M174 696Q332 133 411 212Q495 364 447 545" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M184 696Q347 130 411 212Q490 373 438 550" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M194 696Q362 127 411 212Q485 382 429 555" stroke="#fff0cd" stroke-width="1.55"/>
+<path fill="none" d="M204 696Q377 124 411 212Q480 391 420 560" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M214 696Q392 121 411 212Q475 400 411 565" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M224 696Q407 118 411 212Q470 409 402 570" stroke="#82bed5" stroke-width="1.55"/>
+<path fill="none" d="M234 696Q422 115 411 212Q465 418 393 575" stroke="#fff0cd" stroke-width="1.55"/>
+<path fill="#f6b739" d="M-12 750Q102 363 410 212Q164 392 90 743Z" />
+<path fill="#fff0cd" d="M125 719Q220 399 410 212Q229 447 166 729Z" />
+<circle cx="410" cy="212" r="64" fill="#f6b739"/>
+<path fill="#fff0cd" d="M520.00,212.00 421.67,223.67 410.00,322.00 398.33,223.67 300.00,212.00 398.33,200.33 410.00,102.00 421.67,200.33Z" />
+<path fill="#82bed5" d="M120.00,231.00 100.18,233.18 98.00,253.00 95.82,233.18 76.00,231.00 95.82,228.82 98.00,209.00 100.18,228.82Z" />
+<path fill="#fff0cd" d="M511.00,517.00 494.15,519.15 492.00,536.00 489.85,519.15 473.00,517.00 489.85,514.85 492.00,498.00 494.15,514.85Z" />
+<rect x="0" y="646" width="600" height="194" fill="#101f48"/>
+<rect x="32" y="644" width="536" height="3" fill="#fff0cd"/>
+<g transform="translate(34 669) scale(0.721386 1.031581)">
+<g transform="translate(0 0)">
+<path fill="#fff0cd" d="M0 100V0H94V100H63V25H31V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(103 0)">
+<path fill="#fff0cd" d="M0 0H52A35 35 0 0 1 52 70H31V100H0ZM31 24V46H46A11 11 0 0 0 46 24Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(200 0)">
+<path fill="#fff0cd" d="M26 0H74Q100 0 100 24V76Q100 100 74 100H26Q0 100 0 76V24Q0 0 26 0M40 17Q34 17 34 26V74Q34 83 40 83H60Q66 83 66 74V26Q66 17 60 17Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(309 0)">
+<path fill="#fff0cd" d="M0 100V0H37L57.5 47 78 0H115V100H86V45L66 91H49L29 45V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(433 0)">
+<path fill="#fff0cd" d="M0 0H31V100H0Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(473 0)">
+<path fill="#fff0cd" d="M0 100V0H31V36H63V0H94V100H63V63H31V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(576 0)">
+<path fill="#fff0cd" d="M0 0H31V30H52A35 35 0 1 1 52 100H0ZM31 54V76H46A11 11 0 1 0 46 54Z" fill-rule="evenodd"/>
+</g>
+</g>
+<text x="36" y="813" font-family="Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="2" fill="#82bed5" text-anchor="start">PROMIN   /   АГЕНТИ  /  ПРОЦЕСИ</text>
+<g transform="translate(520 763) scale(.49)">
+<circle cx="72" cy="23" r="18" fill="#f6b739"/>
+<path fill="#fff0cd" d="M3 94Q3 2 49 5 17 21 18 94ZM25 94Q24 31 47 22 35 41 40 94ZM47 94Q43 53 52 41 52 59 62 94Z" />
+<path fill="#fff0cd" d="M57 46Q89 49 94 26Q100 58 64 62Z" />
+</g>
+<text x="34" y="53" font-family="Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="2" fill="#fff0cd" text-anchor="start">СЕРІЯ   /   ОРБІТА</text>
+<text x="565" y="53" font-family="Arial, sans-serif" font-size="16" font-weight="700" letter-spacing="2" fill="#fff0cd" text-anchor="end">02  /  А</text>
+<rect width="600" height="840" opacity=".16" filter="url(#stock)" style="mix-blend-mode:multiply"/>
+</svg>

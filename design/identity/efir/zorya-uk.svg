@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 453 140" role="img" aria-label="Зоря">
+<title>Зоря</title>
+<g transform="translate(3 20)">
+<g transform="rotate(0 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(45 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(90 50 50)">
+<path fill="#ffc846" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(135 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(180 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(225 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(270 50 50)">
+<path fill="#ffc846" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(315 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<circle cx="50" cy="50" r="7" fill="#df4130"/>
+</g>
+<g transform="translate(121 32.56)">
+<g transform="translate(0 0) scale(1.011765 1.011765)">
+<g transform="translate(0 0) scale(.78 .75)">
+<path fill="#332038" d="M2 28Q4 -2 45 -2Q84 -2 84 26Q84 42 68 48Q87 54 87 70Q87 102 42 102Q2 102 0 69H30Q32 79 43 79Q55 79 55 69Q55 60 43 60H31V39H43Q53 39 53 30Q53 21 43 21Q34 21 32 28Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(72 0)">
+<path fill="#332038" d="M42 0A42 39 0 1 0 42 78A42 39 0 1 0 42 0M42 24A14 15 0 1 0 42 54A14 15 0 1 0 42 24" fill-rule="evenodd"/>
+</g>
+<g transform="translate(160 0)">
+<path fill="#332038" d="M0 100V36Q0 0 42 0Q84 0 84 39Q84 77 49 77Q37 77 28 70V100ZM42 24A14 15 0 1 0 42 54A14 15 0 1 0 42 24" fill-rule="evenodd"/>
+</g>
+<g transform="translate(248 0)">
+<path fill="#332038" d="M75 2V76H48V54H41L29 76H0L16 50Q2 44 2 26Q2 2 31 2ZM48 21H36A7.5 7.5 0 1 0 36 36H48Z" fill-rule="evenodd"/>
+</g>
+</g>
+</g>
+</svg>

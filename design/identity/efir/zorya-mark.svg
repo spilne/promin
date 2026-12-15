@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Zorya">
+<title>Zorya</title>
+<g transform="rotate(0 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(45 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(90 50 50)">
+<path fill="#ffc846" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(135 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(180 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(225 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(270 50 50)">
+<path fill="#ffc846" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(315 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<circle cx="50" cy="50" r="7" fill="#df4130"/>
+</svg>

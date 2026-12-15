@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 441 140" role="img" aria-label="Promin">
+<title>Promin</title>
+<g transform="translate(3 20)">
+<circle cx="72" cy="23" r="18" fill="#224991"/>
+<path fill="#101f48" d="M3 94Q3 2 49 5 17 21 18 94ZM25 94Q24 31 47 22 35 41 40 94ZM47 94Q43 53 52 41 52 59 62 94Z" />
+<path fill="#101f48" d="M57 46Q89 49 94 26Q100 58 64 62Z" />
+</g>
+<g transform="translate(121 30.42)">
+<g transform="translate(0 0) scale(0.553603 0.791652)">
+<g transform="translate(0 0)">
+<path fill="#101f48" d="M0 0H52A35 35 0 0 1 52 70H31V100H0ZM31 24V46H46A11 11 0 0 0 46 24Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(97 0)">
+<path fill="#101f48" d="M0 0H52Q88 0 88 33Q88 54 69 61L94 100H59L39 67H31V100H0ZM31 24V45H46A10.5 10.5 0 0 0 46 24Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(200 0)">
+<path fill="#101f48" d="M26 0H74Q100 0 100 24V76Q100 100 74 100H26Q0 100 0 76V24Q0 0 26 0M40 17Q34 17 34 26V74Q34 83 40 83H60Q66 83 66 74V26Q66 17 60 17Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(309 0)">
+<path fill="#101f48" d="M0 100V0H37L57.5 47 78 0H115V100H86V45L66 91H49L29 45V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(433 0)">
+<path fill="#101f48" d="M0 0H31V100H0Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(473 0)">
+<path fill="#101f48" d="M0 100V0H30L66 52V0H96V100H66L30 48V100Z" fill-rule="evenodd"/>
+</g>
+</g>
+</g>
+</svg>

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 840" role="img" aria-label="Zorya / ЗОРЯ">
+<title>Zorya / ЗОРЯ</title>
+<defs>
+<filter id="stock" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3" stitchTiles="stitch"/>
+</filter>
+</defs>
+<rect x="0" y="0" width="600" height="840" fill="#332038"/>
+<defs>
+<pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+<circle cx="3" cy="3" r="2" fill="#df4130"/>
+</pattern>
+</defs>
+<circle cx="290" cy="341" r="214" fill="url(#dots)"/>
+<g transform="translate(300 337) rotate(0)">
+<path fill="#df4130" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(45)">
+<path fill="#f48135" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(90)">
+<path fill="#ffc846" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(135)">
+<path fill="#f5dbad" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(180)">
+<path fill="#df4130" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(225)">
+<path fill="#f48135" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(270)">
+<path fill="#ffc846" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<g transform="translate(300 337) rotate(315)">
+<path fill="#f5dbad" d="M-12 -28Q-59 -90 -10 -220Q7 -130 49 -97Q26 -68 -12 -28Z" />
+</g>
+<path fill="#f5dbad" d="M411.00,337.00 324.61,347.19 378.49,415.49 310.19,361.61 300.00,448.00 289.81,361.61 221.51,415.49 275.39,347.19 189.00,337.00 275.39,326.81 221.51,258.51 289.81,312.39 300.00,226.00 310.19,312.39 378.49,258.51 324.61,326.81Z" />
+<circle cx="300" cy="337" r="26" fill="#df4130"/>
+<g transform="translate(36 613) scale(1.609907 1.609907)">
+<g transform="translate(0 0) scale(.78 .75)">
+<path fill="#f5dbad" d="M2 28Q4 -2 45 -2Q84 -2 84 26Q84 42 68 48Q87 54 87 70Q87 102 42 102Q2 102 0 69H30Q32 79 43 79Q55 79 55 69Q55 60 43 60H31V39H43Q53 39 53 30Q53 21 43 21Q34 21 32 28Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(72 0)">
+<path fill="#f5dbad" d="M42 0A42 39 0 1 0 42 78A42 39 0 1 0 42 0M42 24A14 15 0 1 0 42 54A14 15 0 1 0 42 24" fill-rule="evenodd"/>
+</g>
+<g transform="translate(160 0)">
+<path fill="#f5dbad" d="M0 100V36Q0 0 42 0Q84 0 84 39Q84 77 49 77Q37 77 28 70V100ZM42 24A14 15 0 1 0 42 54A14 15 0 1 0 42 24" fill-rule="evenodd"/>
+</g>
+<g transform="translate(248 0)">
+<path fill="#f5dbad" d="M75 2V76H48V54H41L29 76H0L16 50Q2 44 2 26Q2 2 31 2ZM48 21H36A7.5 7.5 0 1 0 36 36H48Z" fill-rule="evenodd"/>
+</g>
+</g>
+<g transform="translate(479 748) scale(.68)">
+<g transform="rotate(0 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(45 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(90 50 50)">
+<path fill="#ffc846" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(135 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(180 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(225 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(270 50 50)">
+<path fill="#ffc846" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(315 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<circle cx="50" cy="50" r="7" fill="#df4130"/>
+</g>
+<text x="35" y="43" font-family="Arial, sans-serif" font-size="15" font-weight="800" letter-spacing="1.6" fill="#f5dbad" text-anchor="start">ZORYA   /   ЦЕНТР КЕРУВАННЯ</text>
+<text x="564" y="43" font-family="Arial, sans-serif" font-size="15" font-weight="800" letter-spacing="1" fill="#f5dbad" text-anchor="end">03  /  Б</text>
+<rect x="35" y="60" width="530" height="3" fill="#f5dbad"/>
+<rect width="600" height="840" opacity=".16" filter="url(#stock)" style="mix-blend-mode:multiply"/>
+</svg>

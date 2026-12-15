@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 397 140" role="img" aria-label="Зоря">
+<title>Зоря</title>
+<g transform="translate(3 20)">
+<path fill="#f6b739" d="M99.00,49.00 58.49,57.49 50.00,98.00 41.51,57.49 1.00,49.00 41.51,40.51 50.00,0.00 58.49,40.51Z" />
+<ellipse cx="50" cy="49" rx="51" ry="19" transform="rotate(-36 50 49)" stroke="#fff0cd" stroke-width="6" fill="none"/>
+<circle cx="88" cy="21" r="7" fill="#f6b739"/>
+</g>
+<g transform="translate(121 21.09)">
+<g transform="translate(0 0) scale(0.684091 0.978250)">
+<g transform="translate(0 0)">
+<path fill="#fff0cd" d="M2 28Q4 -2 45 -2Q84 -2 84 26Q84 42 68 48Q87 54 87 70Q87 102 42 102Q2 102 0 69H30Q32 79 43 79Q55 79 55 69Q55 60 43 60H31V39H43Q53 39 53 30Q53 21 43 21Q34 21 32 28Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(96 0)">
+<path fill="#fff0cd" d="M26 0H74Q100 0 100 24V76Q100 100 74 100H26Q0 100 0 76V24Q0 0 26 0M40 17Q34 17 34 26V74Q34 83 40 83H60Q66 83 66 74V26Q66 17 60 17Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(205 0)">
+<path fill="#fff0cd" d="M0 0H52A35 35 0 0 1 52 70H31V100H0ZM31 24V46H46A11 11 0 0 0 46 24Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(302 0)">
+<path fill="#fff0cd" d="M94 0V100H63V67H55L35 100H0L25 61Q6 54 6 33Q6 0 42 0ZM63 24H48A10.5 10.5 0 1 0 48 45H63Z" fill-rule="evenodd"/>
+</g>
+</g>
+</g>
+</svg>

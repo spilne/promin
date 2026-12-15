@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Promin">
+<title>Promin</title>
+<path fill="none" d="M10 96V39A32 32 0 0 1 42 7H59A32 32 0 0 1 59 71H45" stroke="#df4130" stroke-width="9"/>
+<path fill="none" d="M22 96V39A20 20 0 0 1 42 19H59A20 20 0 0 1 59 59H45" stroke="#f48135" stroke-width="9"/>
+<path fill="none" d="M34 96V39A8 8 0 0 1 42 31H59A8 8 0 0 1 59 47H45" stroke="#ffc846" stroke-width="9"/>
+</svg>

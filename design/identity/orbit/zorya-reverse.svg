@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 397 140" role="img" aria-label="Zorya">
+<title>Zorya</title>
+<g transform="translate(3 20)">
+<path fill="#224991" d="M99.00,49.00 58.49,57.49 50.00,98.00 41.51,57.49 1.00,49.00 41.51,40.51 50.00,0.00 58.49,40.51Z" />
+<ellipse cx="50" cy="49" rx="51" ry="19" transform="rotate(-36 50 49)" stroke="#101f48" stroke-width="6" fill="none"/>
+<circle cx="88" cy="21" r="7" fill="#224991"/>
+</g>
+<g transform="translate(121 32.68)">
+<g transform="translate(0 0) scale(0.521965 0.746410)">
+<g transform="translate(0 0)">
+<path fill="#101f48" d="M1 0H86V23L40 74H87V100H0V77L46 26H1Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(96 0)">
+<path fill="#101f48" d="M26 0H74Q100 0 100 24V76Q100 100 74 100H26Q0 100 0 76V24Q0 0 26 0M40 17Q34 17 34 26V74Q34 83 40 83H60Q66 83 66 74V26Q66 17 60 17Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(205 0)">
+<path fill="#101f48" d="M0 0H52Q88 0 88 33Q88 54 69 61L94 100H59L39 67H31V100H0ZM31 24V45H46A10.5 10.5 0 0 0 46 24Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(308 0)">
+<path fill="#101f48" d="M0 0H36L50 35 65 0H100L66 63V100H34V63Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(417 0)">
+<path fill="#101f48" d="M0 100L33 0H69L102 100H69L65 83H37L33 100ZM42 61H60L51 26Z" fill-rule="evenodd"/>
+</g>
+</g>
+</g>
+</svg>

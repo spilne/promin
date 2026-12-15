@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 453 140" role="img" aria-label="Zorya">
+<title>Zorya</title>
+<g transform="translate(3 20)">
+<g transform="rotate(0 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(45 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(90 50 50)">
+<path fill="#725037" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(135 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(180 50 50)">
+<path fill="#df4130" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(225 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(270 50 50)">
+<path fill="#725037" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<g transform="rotate(315 50 50)">
+<path fill="#f48135" d="M47 39Q31 22 49 1Q52 16 62 20Q57 33 47 39Z" />
+</g>
+<circle cx="50" cy="50" r="7" fill="#df4130"/>
+</g>
+<g transform="translate(121 38.67)">
+<g transform="translate(0 0) scale(0.846632 0.846632)">
+<g transform="translate(0 0)">
+<path fill="#f5dbad" d="M2 2H72V23L39 55H73V76H0V55L33 23H2Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(77 0)">
+<path fill="#f5dbad" d="M42 0A42 39 0 1 0 42 78A42 39 0 1 0 42 0M42 24A14 15 0 1 0 42 54A14 15 0 1 0 42 24" fill-rule="evenodd"/>
+</g>
+<g transform="translate(165 0)">
+<path fill="#f5dbad" d="M0 76V37Q0 0 40 0H49V26H43Q28 26 28 41V76Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(218 0)">
+<path fill="#f5dbad" d="M0 2H28V40Q28 52 40 52Q52 52 52 40V2H80V67Q80 101 37 101H8V80H36Q52 80 52 67Q45 73 32 73Q0 73 0 42Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(302 0)">
+<path fill="#f5dbad" d="M84 76H58V68Q49 78 34 78Q0 78 0 40Q0 0 42 0Q84 0 84 41ZM42 24A14 15 0 1 0 42 54A14 15 0 1 0 42 24" fill-rule="evenodd"/>
+</g>
+</g>
+</g>
+</svg>

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 840" role="img" aria-label="Promin / ПРОМІНЬ">
+<title>Promin / ПРОМІНЬ</title>
+<defs>
+<filter id="stock" color-interpolation-filters="sRGB">
+<feTurbulence type="fractalNoise" baseFrequency=".55" numOctaves="3" stitchTiles="stitch"/>
+</filter>
+</defs>
+<rect x="0" y="0" width="600" height="840" fill="#eee6d2"/>
+<defs>
+<pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+<circle cx="3" cy="3" r="2" fill="#1c1c19"/>
+</pattern>
+</defs>
+<circle cx="302" cy="427" r="235" fill="url(#dots)"/>
+<circle cx="304" cy="427" r="211" fill="#d9341d"/>
+<path fill="#1c1c19" d="M405 335L-39.9 1208.2 -72.7 1190.7Z" />
+<path fill="#1c1c19" d="M405 335L-84.0 1184.3 -115.8 1165.1Z" />
+<path fill="#1c1c19" d="M405 335L-126.8 1158.1 -157.6 1137.4Z" />
+<path fill="#1c1c19" d="M405 335L-168.3 1129.8 -198.0 1107.6Z" />
+<path fill="#1c1c19" d="M405 335L-208.2 1099.5 -236.7 1075.7Z" />
+<path fill="#1c1c19" d="M405 335L-246.5 1067.1 -273.8 1041.9Z" />
+<path fill="#1c1c19" d="M405 335L-283.1 1032.8 -309.0 1006.2Z" />
+<path fill="#1c1c19" d="M405 335L-317.9 996.7 -342.5 968.8Z" />
+<path fill="#1c1c19" d="M405 335L-350.8 958.8 -373.9 929.7Z" />
+<path fill="#1c1c19" d="M405 335L-381.8 919.3 -403.3 889.1Z" />
+<path fill="#1c1c19" d="M405 335L-410.6 878.3 -430.6 847.0Z" />
+<path fill="#1c1c19" d="M405 335L-437.4 835.8 -455.7 803.6Z" />
+<path fill="#1c1c19" d="M405 335L-461.9 792.1 -478.6 758.9Z" />
+<path fill="#1c1c19" d="M405 335L-484.1 747.1 -499.1 713.1Z" />
+<path fill="#1c1c19" d="M405 335L-504.1 701.1 -517.3 666.4Z" />
+<path fill="#1c1c19" d="M-10 625L405 335 97 855H-10Z" />
+<path fill="#eee6d2" d="M-5 717L407 333 125 847H0Z" />
+<path fill="#d9341d" d="M-15 766L405 335 57 858H-15Z" />
+<path fill="#eee6d2" d="M514.58,352.68 416.70,351.20 387.32,444.58 388.80,346.70 295.42,317.32 393.30,318.80 422.68,225.42 421.20,323.30Z" />
+<circle cx="405" cy="335" r="19" fill="#1c1c19"/>
+<g transform="translate(36 108) skewY(-5)">
+<g transform="translate(0 0) scale(0.839172 0.738471)">
+<g transform="translate(0 0)">
+<path fill="#1c1c19" d="M0 100V0H94V100H63V25H31V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(97 0)">
+<path fill="#1c1c19" d="M0 0H52A35 35 0 0 1 52 70H31V100H0ZM31 24V46H46A11 11 0 0 0 46 24Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(188 0)">
+<path fill="#1c1c19" d="M50 -2A50 52 0 1 0 50 102A50 52 0 1 0 50 -2M50 25A18 25 0 1 0 50 75A18 25 0 1 0 50 25" fill-rule="evenodd"/>
+</g>
+<g transform="translate(291 0)">
+<path fill="#1c1c19" d="M0 100V0H37L57.5 47 78 0H115V100H86V45L66 91H49L29 45V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(409 0)">
+<path fill="#1c1c19" d="M0 0H31V100H0Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(443 0)">
+<path fill="#1c1c19" d="M0 100V0H31V36H63V0H94V100H63V63H31V100Z" fill-rule="evenodd"/>
+</g>
+<g transform="translate(540 0)">
+<path fill="#1c1c19" d="M0 0H31V30H52A35 35 0 1 1 52 100H0ZM31 54V76H46A11 11 0 1 0 46 54Z" fill-rule="evenodd"/>
+</g>
+</g>
+</g>
+<text x="38" y="45" font-family="Arial, sans-serif" font-size="15" font-weight="800" letter-spacing="1.3" fill="#1c1c19" text-anchor="start">PROMIN   /   АГЕНТИ  /  ПРОЦЕСИ</text>
+<text x="560" y="45" font-family="Arial, sans-serif" font-size="15" font-weight="800" letter-spacing="1" fill="#1c1c19" text-anchor="end">01  /  А</text>
+<g transform="translate(492 729) scale(.73)">
+<path fill="#1c1c19" d="M5 5H62A33 33 0 1 1 62 71H41L5 99V62L65 32 5 39Z" />
+<path fill="#1c1c19" d="M5 55V46L47 38Z" />
+</g>
+<text x="469" y="794" font-family="Arial, sans-serif" font-size="23" font-weight="900" letter-spacing="1" fill="#1c1c19" text-anchor="end">PROMIN</text>
+<rect width="600" height="840" opacity=".16" filter="url(#stock)" style="mix-blend-mode:multiply"/>
+</svg>
