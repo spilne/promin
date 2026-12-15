@@ -193,7 +193,9 @@ export class IncrementalAggregation {
           if (aggFn.filter && !aggFn.filter.fn(row)) continue;
           accumulate(group.accs[aggKey]!, aggFn, aggFn.expr.fn(row));
         } else {
-          accumulate(group.accs[aggKey]!, aggFn, row[aggKey]);
+          // A plain incremental count names an output (e.g. orderCount),
+          // not an input column. An exprAgg count evaluates its expression.
+          accumulate(group.accs[aggKey]!, aggFn, aggFn === "count" ? 1 : row[aggKey]);
         }
       }
       dirtyKeys.add(key);

@@ -13,6 +13,16 @@ Lazy, composable DataFrame with pluggable executors. Build query plans with a fl
 
 Operations are lazy — they build a logical plan. Terminal methods (`.collect()`, `.count()`) execute the plan through a `DataFrameExecutor`. The default `ArrayExecutor` runs everything in JS. The `DuckDBExecutor` (in `@promin/duckdb`) compiles plans to SQL with predicate/projection pushdown.
 
+In `groupBy().agg()`, `count` and `avg` ignore null and missing values.
+With no matching values, `sum` and `count` return zero and `avg` returns
+`null`. An empty input produces one aggregate row without grouping keys
+and no rows when you group by a column.
+
+For in-memory arrays, a single-source plan with a JavaScript callback
+runs in JavaScript so the callback can tell a missing property from an
+explicit `null`. Use column expressions to keep analytical plans in SQL
+when using DuckDB.
+
 ## Examples
 
 ### Filter, group, aggregate

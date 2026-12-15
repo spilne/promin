@@ -43,7 +43,7 @@ import { writeFileSync, unlinkSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import type { DataFrameExecutor, ExecutionCost, LogicalPlan, AggFn, WindowFn } from "@promin/data";
-import { DataFrame } from "@promin/data";
+import { ArrayExecutor, DataFrame } from "@promin/data";
 import { isCompilable, astToSql, quoteSqlIdentifier, sqlLiteral } from "@promin/data";
 import {
   rowsToArrow,
@@ -200,6 +200,7 @@ export class DuckDBExecutor implements DataFrameExecutor {
   }
 
   async execute<T>(plan: LogicalPlan): Promise<T[]> {
+    if (needsArraySemantics(plan)) return new ArrayExecutor().execute<T>(plan);
     const db = await this.getDb();
     const ctx = new CompilationContext(
       db,
@@ -892,19 +893,51 @@ class CompilationContext {
 // SQL helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Plain JS rows have no schema when empty. A callback over those rows can
+ * also distinguish a missing property from SQL NULL. Keep these unary plans
+ * in JS instead of round-tripping them through a temporary SQL table.
+ */
+function needsArraySemantics(plan: LogicalPlan): boolean {
+  let current = plan;
+  let callback = false;
+  while ("input" in current) {
+    if (
+      current._tag === "Map" ||
+      ((current._tag === "Filter" || current._tag === "WithColumn") && !current.expr)
+    ) {
+      callback = true;
+    }
+    current = current.input;
+  }
+  return (
+    current._tag === "Source" &&
+    !current.hint &&
+    !current.load &&
+    !current.stream &&
+    !("_duckdbTable" in current) &&
+    (current.data.length === 0 || callback)
+  );
+}
+
 /** Build a full SQL aggregate expression like `SUM("col")` or `COUNT(DISTINCT "col")`. */
 function aggFnToExpr(fn: AggFn, col: string): string {
   if (typeof fn === "object" && fn._tag === "expr") {
     if (!isCompilable(fn.expr.ast) || (fn.filter && !isCompilable(fn.filter.ast))) {
       throw new Error(`Aggregate "${col}" uses an expression that cannot be compiled to SQL`);
     }
-    const inner = aggFnToExpr(fn.agg, "__expr__").replace('"__expr__"', astToSql(fn.expr.ast));
-    return fn.filter ? `${inner} FILTER (WHERE ${astToSql(fn.filter.ast)})` : inner;
+    const inner = aggregateSql(fn.agg, astToSql(fn.expr.ast));
+    const filtered = fn.filter ? `${inner} FILTER (WHERE ${astToSql(fn.filter.ast)})` : inner;
+    return fn.agg === "sum" ? `COALESCE(${filtered}, 0)` : filtered;
   }
+  const sql = aggregateSql(fn, quoteSqlIdentifier(col));
+  return fn === "sum" ? `COALESCE(${sql}, 0)` : sql;
+}
+
+function aggregateSql(fn: AggFn, c: string): string {
   if (typeof fn === "object") {
     throw new Error("Custom aggregation functions are not supported in DuckDB executor");
   }
-  const c = quoteSqlIdentifier(col);
   switch (fn) {
     case "sum":
       return `SUM(${c})`;

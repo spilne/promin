@@ -2,10 +2,10 @@
 // Chunked executor — execute streamable plans chunk by chunk
 // ---------------------------------------------------------------------------
 
-import type { LogicalPlan, SourcePlan, GroupByPlan } from "./logical-plan.ts";
+import type { LogicalPlan, SourcePlan } from "./logical-plan.ts";
 import { classifyPlan } from "./plan-classifier.ts";
 import { ArrayExecutor } from "./array-executor.ts";
-import { createAccumulator, accumulate, finalize, type GroupAccumulator } from "./streaming-agg.ts";
+import { createGroups } from "./group-aggregation.ts";
 
 /**
  * Execute a plan in chunks, yielding arrays of rows.
@@ -32,74 +32,15 @@ export async function* executeChunked<T>(params: {
     return;
   }
 
-  if (streamability === "aggregating") {
-    // GroupBy with streamable input — per-chunk accumulation
-    const groupByPlan = plan as GroupByPlan;
-    const groupCols = groupByPlan.columns;
-    const aggs = groupByPlan.aggs;
-    const aggEntries = Object.entries(aggs);
-
-    // Extract source and streamable ops from the GroupBy's input
-    const { source, ops } = extractSourceAndOps(groupByPlan.input);
-
+  if (streamability === "aggregating" && plan._tag === "GroupBy") {
+    const { source, ops } = extractSourceAndOps(plan.input);
     const executor = new ArrayExecutor();
-    const singleGroupCol = groupCols.length === 1;
-
-    // Global accumulators across all chunks
-    const globalGroups = new Map<
-      string,
-      { keyValues: Record<string, unknown>; accs: GroupAccumulator[] }
-    >();
-
-    const consumeChunk = (chunk: unknown[]) => {
-      const chunkPlan = rebuildPlan({ _tag: "Source", data: chunk }, ops);
-      const rows = executor.executeSync(chunkPlan);
-
-      for (const row of rows) {
-        const r = row as Record<string, unknown>;
-        const key = singleGroupCol
-          ? String(r[groupCols[0]!])
-          : groupCols.map((c) => String(r[c])).join("\0");
-
-        let group = globalGroups.get(key);
-        if (!group) {
-          const keyValues: Record<string, unknown> = {};
-          for (const c of groupCols) keyValues[c] = r[c];
-          group = {
-            keyValues,
-            accs: aggEntries.map(([, fn]) => createAccumulator(fn)),
-          };
-          globalGroups.set(key, group);
-        }
-
-        for (let j = 0; j < aggEntries.length; j++) {
-          const [col, aggFn] = aggEntries[j]!;
-          if (typeof aggFn === "object" && aggFn._tag === "expr") {
-            if (aggFn.filter && !aggFn.filter.fn(r)) continue;
-            accumulate(group.accs[j]!, aggFn, aggFn.expr.fn(r));
-          } else {
-            accumulate(group.accs[j]!, aggFn, r[col]);
-          }
-        }
-      }
-    };
-
+    const groups = createGroups(plan);
     for await (const chunk of sourceChunks(source, chunkSize)) {
-      consumeChunk(chunk);
+      const input = rebuildPlan({ _tag: "Source", data: chunk }, ops);
+      groups.add(executor.executeSync(input));
     }
-
-    // Finalize all groups
-    const result: unknown[] = [];
-    for (const { keyValues, accs } of globalGroups.values()) {
-      const row: Record<string, unknown> = { ...keyValues };
-      for (let j = 0; j < aggEntries.length; j++) {
-        const [col, aggFn] = aggEntries[j]!;
-        row[col] = finalize(accs[j]!, aggFn);
-      }
-      result.push(row);
-    }
-
-    yield result as T[];
+    yield groups.rows() as T[];
     return;
   }
 

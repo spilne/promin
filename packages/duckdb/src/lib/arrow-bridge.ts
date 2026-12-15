@@ -80,12 +80,16 @@ export function resetArrowState(): void {
 export function rowsToArrow(rows: Record<string, unknown>[]): Uint8Array[] {
   if (rows.length === 0) return [];
 
-  // Extract column names from first row
-  const keys = Object.keys(rows[0]!);
-  const columns: Record<string, any> = {};
+  // A sparse column can first appear after the first row. Arrow treats
+  // undefined numeric cells as NaN, which would corrupt COUNT and AVG.
+  const keys = new Set<string>();
+  for (const row of rows) {
+    for (const key of Object.keys(row)) keys.add(key);
+  }
+  const columns: Record<string, any> = Object.create(null);
 
   for (const key of keys) {
-    const values = rows.map((r) => r[key]);
+    const values = rows.map((r) => (Object.hasOwn(r, key) ? (r[key] ?? null) : null));
     const arrowType = inferArrowType(values);
     columns[key] = arrowType ? vectorFromArray(values, arrowType) : vectorFromArray(values);
   }

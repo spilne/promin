@@ -382,6 +382,74 @@ describe("streaming groupBy aggregation", () => {
     expect((streamed[1] as any).v).toBeCloseTo((regular[1] as any).v, 5);
   });
 
+  it("matches null-aware aggregate semantics across chunks", async () => {
+    const df = DataFrame.fromArray([
+      { g: "a", v: null },
+      { g: "a", v: 4 },
+      { g: "b", v: null },
+    ]);
+    const grouped = df.groupBy("g").agg({
+      v: "count",
+      sum: exprAgg({ expr: col("v"), agg: "sum" }),
+      avg: exprAgg({ expr: col("v"), agg: "avg" }),
+      min: exprAgg({ expr: col("v"), agg: "min" }),
+      max: exprAgg({ expr: col("v"), agg: "max" }),
+      first: exprAgg({ expr: col("v"), agg: "first" }),
+      last: exprAgg({ expr: col("v"), agg: "last" }),
+    });
+    const regular = await grouped.collect();
+    const streamed = await grouped.stream({ chunkSize: 1 }).toArray().run();
+    expect(streamed).toEqual(regular);
+    expect(streamed.find((r) => r.g === "a")).toMatchObject({
+      v: 1,
+      sum: 4,
+      avg: 4,
+      min: 4,
+      max: 4,
+      first: null,
+      last: 4,
+    });
+    expect(streamed.find((r) => r.g === "b")).toMatchObject({
+      v: 0,
+      sum: 0,
+      avg: null,
+      min: null,
+      max: null,
+      first: null,
+      last: null,
+    });
+  });
+
+  it("emits SQL-style aggregate values for an empty ungrouped input", async () => {
+    const df = DataFrame.fromArray([{ v: 1 }]).filter(col("v").gt(2));
+    const result = await df
+      .groupBy()
+      .agg({
+        count: exprAgg({ expr: col("v"), agg: "count" }),
+        sum: exprAgg({ expr: col("v"), agg: "sum" }),
+        avg: exprAgg({ expr: col("v"), agg: "avg" }),
+        min: exprAgg({ expr: col("v"), agg: "min" }),
+        max: exprAgg({ expr: col("v"), agg: "max" }),
+        first: exprAgg({ expr: col("v"), agg: "first" }),
+        last: exprAgg({ expr: col("v"), agg: "last" }),
+      })
+      .stream({ chunkSize: 1 })
+      .toArray()
+      .run();
+
+    expect(result).toEqual([
+      {
+        count: 0,
+        sum: 0,
+        avg: null,
+        min: null,
+        max: null,
+        first: null,
+        last: null,
+      },
+    ]);
+  });
+
   it("streaming min matches non-streaming", async () => {
     const data = Array.from({ length: 80 }, (_, i) => ({
       g: i < 40 ? "a" : "b",

@@ -353,7 +353,7 @@ export class DataFrame<T> {
   // AGGREGATION
   // =========================================================================
 
-  groupBy<K extends keyof T & string>(...columns: K[]): GroupedDataFrame<T, K> {
+  groupBy<K extends keyof T & string = never>(...columns: K[]): GroupedDataFrame<T, K> {
     return new GroupedDataFrame(this._plan, columns, this._executor);
   }
 

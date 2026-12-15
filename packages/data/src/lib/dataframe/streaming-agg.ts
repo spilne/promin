@@ -46,9 +46,8 @@ export function createAccumulator(agg: AggFn): GroupAccumulator {
 /** Accumulate a single value into a group accumulator. */
 export function accumulate(acc: GroupAccumulator, agg: AggFn, value: unknown): void {
   const resolved = resolveAgg(agg);
-  acc.count++;
-
   if (value != null) {
+    acc.count++;
     const num = Number(value);
     if (!Number.isNaN(num)) {
       acc.sum += num;
@@ -56,11 +55,11 @@ export function accumulate(acc: GroupAccumulator, agg: AggFn, value: unknown): v
       if (num < acc.min) acc.min = num;
       if (num > acc.max) acc.max = num;
     }
-    acc.distinct.add(value);
+    if (resolved === "countDistinct") acc.distinct.add(value);
   }
 
-  if (acc.first === undefined) acc.first = value;
-  acc.last = value;
+  if (acc.first === undefined) acc.first = value ?? null;
+  acc.last = value ?? null;
 
   if (typeof resolved === "object" && resolved._tag === "custom") {
     acc.customAcc = resolved.accumulate(acc.customAcc, value);
@@ -99,13 +98,13 @@ export function finalize(acc: GroupAccumulator, agg: AggFn): unknown {
     case "avg":
       return acc.count > 0 ? acc.sum / acc.count : null;
     case "min":
-      return acc.min === Infinity ? undefined : acc.min;
+      return acc.min === Infinity ? null : acc.min;
     case "max":
-      return acc.max === -Infinity ? undefined : acc.max;
+      return acc.max === -Infinity ? null : acc.max;
     case "first":
-      return acc.first;
+      return acc.first ?? null;
     case "last":
-      return acc.last;
+      return acc.last ?? null;
     case "collect":
       return acc.values;
     case "median": {
