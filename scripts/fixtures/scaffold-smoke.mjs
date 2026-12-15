@@ -1,5 +1,7 @@
 // Copied into a freshly scaffolded consumer by smoke-package-exports.ts.
 import assert from "node:assert/strict";
+import { ProminConfigSchema } from "@promin/cli";
+import config from "./promin.config.ts";
 import { LocalAgent } from "@promin/agent";
 import {
   createWorkflowRunner,
@@ -11,9 +13,20 @@ import {
 } from "@promin/workflow";
 import { assistant } from "./src/agents/assistant.ts";
 import { welcome } from "./src/workflows/welcome.ts";
-import { scriptedWeatherLlm } from "./src/llms/scripted-weather.ts";
 import lookupWeather from "./src/tools/lookup-weather.ts";
 import { forecast } from "./src/lib/weather.ts";
+
+const project = ProminConfigSchema.parse(config);
+assert.equal(project.name, process.argv[2]);
+const manifest = await Bun.file(new URL("./package.json", import.meta.url)).json();
+assert.equal(manifest.name, "promin-demo-kyiv");
+const model = project.models.find((entry) => entry.provider === "scripted");
+assert.ok(model, "The generated configuration must register an offline model");
+
+const multipart = await model.llm.chat({
+  messages: [{ role: "user", content: [{ type: "text", text: "Weather in Odesa?" }] }],
+});
+assert.equal(multipart.toolCalls[0].input.city, "Odesa");
 
 const clock = FakeWallClock.create(0);
 const registry = new InMemoryWorkflowVersionRegistry();
@@ -24,7 +37,7 @@ assert.deepEqual(role.tools, [lookupWeather.name]);
 const agent = new LocalAgent({
   agent: {
     name: assistant.id,
-    llm: scriptedWeatherLlm(),
+    llm: model.llm,
     systemPrompt: role.systemPrompt,
     tools: { [lookupWeather.name]: lookupWeather },
   },

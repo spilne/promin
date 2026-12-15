@@ -69,6 +69,17 @@ describe("renderTemplate", () => {
     JSON.parse(files.find((f) => f.path === "tsconfig.json")!.content);
   });
 
+  it("keeps multiline display names inside a single heading or comment", async () => {
+    const projectName = "Kyiv\r\nSecond line";
+    const files = await renderTemplate({ variables: { ...variables, projectName } });
+    for (const path of ["Dockerfile", "compose.yaml", "README.md"]) {
+      expect(files.find((file) => file.path === path)!.content).toContain("Kyiv Second line");
+    }
+    expect(files.find((file) => file.path === "promin.config.ts")!.content).toContain(
+      JSON.stringify(projectName),
+    );
+  });
+
   it("escapes quoted and backslashed display names in the generated TypeScript config", async () => {
     const projectName = 'My "Demo" \\ App';
     const files = await renderTemplate({ variables: { ...variables, projectName } });

@@ -1,4 +1,4 @@
-import type { LLMProvider } from "@promin/agent";
+import { contentText, type LLMProvider } from "@promin/agent";
 
 /** The city a question names: its last capitalized word(s), else Lisbon. */
 function cityOf(question: string): string {
@@ -16,8 +16,8 @@ export function scriptedWeatherLlm(): LLMProvider {
   return {
     async chat({ messages }) {
       const last = messages.at(-1);
-      if (last?.role === "tool") return { content: last.content, finishReason: "stop" };
-      const question = messages.findLast((m) => m.role === "user")?.content ?? "";
+      if (last?.role === "tool") return { content: contentText(last.content), finishReason: "stop" };
+      const question = contentText(messages.findLast((m) => m.role === "user")?.content ?? "");
       return {
         content: null,
         finishReason: "tool_calls",

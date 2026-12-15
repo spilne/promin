@@ -132,9 +132,17 @@ try {
   }
   const create = packed.packages.find((p) => p.manifest.name === "create-promin");
   if (create) {
+    const projectName = 'Promin "Demo" \\ Kyiv';
     // `npm create promin` runs the scaffolder on Node, from the tarball alone.
     await run(
-      ["node", join(create.unpacked, "dist/bin/create-promin.js"), "scaffolded", "--yes"],
+      [
+        "node",
+        join(create.unpacked, "dist/bin/create-promin.js"),
+        "scaffolded",
+        "--name",
+        projectName,
+        "--yes",
+      ],
       packed.directory,
     );
     for (const file of [
@@ -147,7 +155,9 @@ try {
       await access(join(packed.directory, "scaffolded", file));
     const smoke = join(packed.directory, "scaffolded", "scaffold-smoke.mjs");
     await cp(join(ROOT, "scripts/fixtures/scaffold-smoke.mjs"), smoke);
-    await run(["bun", smoke], packed.directory);
+    const project = join(packed.directory, "scaffolded");
+    await run(["bun", resolve(ROOT, "node_modules/typescript/bin/tsc"), "--noEmit"], project);
+    await run(["bun", smoke, projectName], project);
   }
   const runtimeCheck = [
     'const { workflow, createWorkflowRunner, InMemoryWorkflowStorage } = await import("@promin/workflow");',

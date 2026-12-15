@@ -71,6 +71,8 @@ export function substitute(params: {
 }): string {
   const values: Readonly<Record<string, string>> = {
     ...params.variables,
+    // Headings and build-file comments must stay on one line.
+    projectNameLine: params.variables.projectName.replace(/[\r\n\u2028\u2029]+/g, " "),
     projectNameLiteral: JSON.stringify(params.variables.projectName),
   };
   return params.source.replace(/\{\{\s*([A-Za-z]+)\s*\}\}/g, (match, name: string) => {
