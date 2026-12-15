@@ -124,6 +124,51 @@ describe("LocalAgentThread.resume", () => {
     expect(await thread.pendingApprovals!()).toEqual([]);
   });
 
+  it("keeps the requesting identity for a tool approved after a restart", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const memory = new InMemoryMemoryStore();
+    const approvals = new InMemoryPendingApprovalStore();
+    const securityContext = {
+      actor: { kind: "service-account", id: "support" },
+      effective: { kind: "user", id: "alice" },
+    } as const;
+    const scopes: unknown[] = [];
+    const guarded = tool({
+      name: "guarded",
+      description: "Read a scoped value after approval",
+      parameters: z.object({ x: z.string() }),
+      requireApproval: true,
+      execute: async ({ x }, ctx) => {
+        scopes.push(ctx?.scope);
+        return x;
+      },
+    });
+    const open = (responses: LLMResponse[]) =>
+      new LocalAgent({
+        namespaceId: "acme",
+        resourceId: "alice",
+        memory,
+        approvals,
+        runner: createWorkflowRunner({ storage }),
+        agent: { name: "support", llm: mockLLM(responses), tools: { guarded } },
+      });
+    const responses = guardedThenAnswer("check", "done");
+    const first = await open(responses.slice(0, 1)).thread("ticket", { securityContext });
+    await expect(first.send({ task: "check" })).rejects.toThrow(/suspended|signal/i);
+    expect(scopes).toHaveLength(0);
+    const restarted = await open(responses.slice(1)).thread("ticket");
+    const answer = await restarted.resume!("check", { approved: true, by: "bob" });
+    expect(await answer.text).toBe("done");
+    expect(scopes).toEqual([
+      expect.objectContaining({
+        namespaceId: "acme",
+        resourceId: "alice",
+        threadId: "ticket",
+        securityContext,
+      }),
+    ]);
+  });
+
   it("propagates a reject decision into a tool-result rejection", async () => {
     const { agent } = buildAgent({
       llmResponses: guardedThenAnswer("tc-2", "stopped because rejected"),

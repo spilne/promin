@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { FakeWallClock, InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
-import { TurnKeyConflictError } from "../errors.ts";
+import { ThreadTurnNotFoundError, TurnKeyConflictError } from "../errors.ts";
 import { LocalAgent, threadTurnWorkflowId } from "../local-agent.ts";
 import { InMemoryMemoryStore } from "../../memory/in-memory-memory-store.ts";
 import type { AppendMessagesOptions, StoredMessage, ThreadKey } from "../../memory/types.ts";
@@ -83,6 +83,69 @@ describe("LocalAgent thread turn — deterministic turn id", () => {
     expect(await retry.text).toBe("pong");
     expect(llm.calls).toHaveLength(1);
     expect((await storage.loadWorkflow("delivery-1"))?.namespace).toBe("acme");
+  });
+
+  it("a new agent instance retries a durable turn with its stored identity", async () => {
+    const identity = { actor: { kind: "user" as const, id: "alice" } };
+    const llm = scriptedLLM([{ content: "pong", finishReason: "stop" }]);
+    const memory = new InMemoryMemoryStore();
+    const storage = new InMemoryWorkflowStorage();
+    const firstAgent = makeAgent({ llm, memory, storage }).agent;
+    const first = await (
+      await firstAgent.thread("t-1", { securityContext: identity })
+    ).send({ task: "ping" }, { turnKey: "restart-1" });
+    const secondAgent = makeAgent({ llm, memory, storage }).agent;
+    const retry = await (
+      await secondAgent.thread("t-1")
+    ).send({ task: "ping" }, { turnKey: "restart-1" });
+
+    expect(await first.text).toBe("pong");
+    expect(await retry.text).toBe("pong");
+    expect(llm.calls).toHaveLength(1);
+    expect(
+      (
+        await storage.loadWorkflow(
+          threadTurnWorkflowId({
+            namespaceId: "acme",
+            threadId: "t-1",
+            turnKey: "restart-1",
+          }),
+        )
+      )?.securityContext,
+    ).toEqual(identity);
+  });
+
+  it("an explicit different identity cannot retry another identity's turn", async () => {
+    const llm = scriptedLLM([{ content: "pong", finishReason: "stop" }]);
+    const memory = new InMemoryMemoryStore();
+    const storage = new InMemoryWorkflowStorage();
+    const agent = makeAgent({ llm, memory, storage }).agent;
+    const thread = await agent.thread("t-1", {
+      securityContext: { actor: { kind: "user", id: "alice" } },
+    });
+    await thread.send({ task: "ping" }, { turnKey: "identity-conflict" });
+    const other = await agent.thread("t-1", {
+      securityContext: { actor: { kind: "user", id: "mallory" } },
+    });
+
+    const runId = threadTurnWorkflowId({
+      namespaceId: "acme",
+      threadId: "t-1",
+      turnKey: "identity-conflict",
+    });
+    const conflict = { _tag: "RunSecurityContextConflictError" };
+    await expect(
+      other.send({ task: "ping" }, { turnKey: "identity-conflict" }),
+    ).rejects.toMatchObject(conflict);
+    await expect(
+      other.recoverTurn!(runId, { securityContext: { actor: { kind: "user", id: "alice" } } }),
+    ).rejects.toMatchObject(conflict);
+    const unrelated = await agent.thread("t-2");
+    await expect(unrelated.send({ task: "ping" }, { runId })).rejects.toBeInstanceOf(
+      ThreadTurnNotFoundError,
+    );
+    await expect(unrelated.recoverTurn!(runId)).rejects.toBeInstanceOf(ThreadTurnNotFoundError);
+    expect(llm.calls).toHaveLength(1);
   });
 
   it("a turn key or run id reused for a different task is refused", async () => {

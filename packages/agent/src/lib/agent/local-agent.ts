@@ -52,7 +52,11 @@ import type {
   WorkflowStatus,
 } from "@promin/workflow";
 import type { z } from "zod";
-import { normalizeRunSecurityContext, sameRunSecurityContext } from "@promin/workflow/storage-kit";
+import {
+  assertRunSecurityContextCompatible,
+  normalizeRunSecurityContext,
+  sameRunSecurityContext,
+} from "@promin/workflow/storage-kit";
 import {
   agentAction,
   type AgentActionConfig,
@@ -1434,7 +1438,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   }
 
   /** ToolScope surfaced via `ctx.scope` to scope-aware tools per call. */
-  private toolScope(): import("../tool.ts").ToolScope {
+  private toolScope(
+    securityContext: RunSecurityContext | undefined,
+  ): import("../tool.ts").ToolScope {
     return {
       namespaceId: this.deps.key.namespaceId,
       ...(this.deps.key.resourceId !== undefined && {
@@ -1442,8 +1448,8 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       }),
       threadId: this.deps.key.threadId,
       agentId: this.deps.agentId,
-      ...(this.deps.securityContext !== undefined && {
-        securityContext: this.deps.securityContext,
+      ...(securityContext !== undefined && {
+        securityContext,
       }),
     };
   }
@@ -1502,6 +1508,28 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     });
   }
 
+  /** Check both the bound caller and any explicit retry identity before replay. */
+  private assertTurnOwner(run: WorkflowState, opts?: AgentInvokeOpts): void {
+    const owner = threadTurnOfRun(run.metadata);
+    const { key, agentId, securityContext } = this.deps;
+    if (
+      !owner ||
+      owner.threadId !== key.threadId ||
+      owner.agentId !== agentId ||
+      owner.resourceId !== key.resourceId ||
+      run.namespace !== key.namespaceId
+    ) {
+      throw new ThreadTurnNotFoundError({ threadId: key.threadId, runId: run.workflowId });
+    }
+    for (const requested of [securityContext, opts?.securityContext]) {
+      assertRunSecurityContextCompatible({
+        workflowId: run.workflowId,
+        stored: run.securityContext,
+        requested,
+      });
+    }
+  }
+
   /**
    * Carry on a turn of this thread that its process left unfinished: run
    * its workflow again under the same id, on the input it was started
@@ -1513,24 +1541,14 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   async recoverTurn(runId: string, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
     const capture = makeCapture(opts);
     const existing = await this.deps.runner.storage.loadWorkflow(runId);
-    const turn = existing ? threadTurnOfRun(existing.metadata) : null;
-    if (
-      !existing ||
-      !turn ||
-      turn.threadId !== this.deps.key.threadId ||
-      turn.agentId !== this.deps.agentId ||
-      (existing.namespace ?? this.deps.key.namespaceId) !== this.deps.key.namespaceId
-    ) {
-      throw new ThreadTurnNotFoundError({
-        threadId: this.deps.key.threadId,
-        runId,
-      });
-    }
+    if (!existing) throw new ThreadTurnNotFoundError({ threadId: this.deps.key.threadId, runId });
+    this.assertTurnOwner(existing, opts);
     const promise = this.runWorkflow({
       workflowId: runId,
       input: existing.input as AgentRunInput,
       persona: this.persona(),
       capture,
+      securityContext: existing.securityContext,
     }).then(async (result) => {
       await this.afterTurn();
       return result;
@@ -1670,6 +1688,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
         input: root.input as AgentRunInput,
         persona,
         capture: makeCapture(),
+        securityContext: root.securityContext,
       });
       await this.afterTurn();
     } catch {
@@ -1878,6 +1897,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
           input: turn.input as AgentRunInput,
           persona,
           capture,
+          securityContext: turn.securityContext,
         },
       });
     } catch (err) {
@@ -1920,6 +1940,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       input: AgentRunInput;
       persona: string | undefined;
       capture: RunCapture;
+      securityContext?: RunSecurityContext;
     };
   }): Promise<AgentResult> {
     const storage = this.deps.runner.storage;
@@ -2000,6 +2021,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
 
     const existing = await this.deps.runner.storage.loadWorkflow(workflowId);
     if (existing) {
+      this.assertTurnOwner(existing, opts);
       // A retry of a turn that already started: its input is fixed, and
       // must be for the same task.
       assertSameTask({
@@ -2013,6 +2035,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
         input: existing.input as AgentRunInput,
         persona,
         capture,
+        securityContext: existing.securityContext,
         ...(opts?.runMetadata && { runMetadata: opts.runMetadata }),
         ...(input.source !== undefined && { source: input.source }),
       });
@@ -2086,6 +2109,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       },
       persona,
       capture,
+      securityContext: this.deps.securityContext,
       ...(opts?.runMetadata && { runMetadata: opts.runMetadata }),
       retrieverFailures: knowledge.failures,
       ...(input.source !== undefined && { source: input.source }),
@@ -2100,6 +2124,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     input: AgentRunInput;
     persona: string | undefined;
     capture: RunCapture;
+    securityContext?: RunSecurityContext;
     source?: AgentInputSource;
     /** Context-mode retrievers that failed while the turn was prepared. */
     retrieverFailures?: ReadonlyArray<RetrieverFailure>;
@@ -2113,7 +2138,9 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     const wf = buildTurnWorkflow<TOutput>({
       engine: { ...this.deps.engine, systemPrompt: persona },
       bus,
-      scope: this.toolScope(),
+      // A restarted worker may have opened this thread without the
+      // initiating identity. Rebuild the scope from the durable run row.
+      scope: this.toolScope(params.securityContext),
       signal: capture.abort.signal,
       fence: capture.fence,
       transcript: this.transcript({ source, fence: capture.fence }),
@@ -2143,8 +2170,8 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       workflowId,
       input,
       namespace: this.deps.key.namespaceId,
-      ...(this.deps.securityContext !== undefined && {
-        securityContext: this.deps.securityContext,
+      ...(params.securityContext !== undefined && {
+        securityContext: params.securityContext,
       }),
     })) as AgentResult;
   }
