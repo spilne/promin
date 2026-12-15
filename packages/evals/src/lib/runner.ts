@@ -290,9 +290,17 @@ export interface EvalMatrixResult {
 /** Run one dataset against several targets and diff each against the first. */
 export async function runMatrix(config: EvalMatrixConfig): Promise<EvalMatrixResult> {
   const { targets, persist, ...shared } = config;
+  const snapshot: EvalCase[] = [];
+  for await (const evalCase of config.dataset.cases()) snapshot.push(evalCase);
+  const dataset: EvalDataset = {
+    id: config.dataset.id,
+    async *cases() {
+      yield* snapshot;
+    },
+  };
   const summaries: EvalRunSummary[] = [];
   for (const target of targets) {
-    summaries.push(await runEval({ ...shared, target, ...(persist && { persist }) }));
+    summaries.push(await runEval({ ...shared, dataset, target, ...(persist && { persist }) }));
   }
   const baseline = summaries[0];
   const diffs =
@@ -506,7 +514,8 @@ async function scoreOutput(params: {
     }
     scores.push({ ...score, passed: score.value >= threshold, threshold, required });
   }
-  const passed = scores.filter((s) => s.required).every((s) => s.passed);
+  const passed =
+    output.error === undefined && scores.filter((s) => s.required).every((s) => s.passed);
   return { scores, passed };
 }
 

@@ -9,6 +9,7 @@ import type { Workflow } from "../durable-pipeline.ts";
 import type { WorkflowStorage } from "../workflow-storage.ts";
 import {
   InProcessStepExecutor,
+  prepareSettledCleanup,
   type StepExecutionRequest,
   type StepExecutionResult,
   type StepExecutor,
@@ -77,6 +78,19 @@ export class RoutingStepExecutor implements StepExecutor {
         local?.forWorkflow?.(workflow) ??
         local ??
         new InProcessStepExecutor({ workflow, storage: storage!, clock: clock ?? SystemWallClock }),
+    });
+  }
+
+  async prepareDiscardSettled(params: {
+    readonly workflowId: string;
+    readonly stepNames: readonly string[];
+  }): Promise<() => Promise<void>> {
+    const remote = params.stepNames.filter((name) => this.remoteSteps.has(name));
+    if (remote.length === 0) return async () => {};
+    return prepareSettledCleanup({
+      executor: this.config.remote,
+      workflowId: params.workflowId,
+      stepNames: remote,
     });
   }
 

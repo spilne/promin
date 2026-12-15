@@ -162,6 +162,24 @@ export type StepExecutionResult =
       readonly cause?: unknown;
     };
 
+/** Refuse a legacy bulk discard before any checkpoint can be cleared. */
+export async function prepareSettledCleanup(params: {
+  readonly executor?: StepExecutor;
+  readonly workflowId: string;
+  readonly stepNames: readonly string[];
+}): Promise<() => Promise<void>> {
+  const { executor, workflowId, stepNames } = params;
+  if (executor?.prepareDiscardSettled) {
+    return executor.prepareDiscardSettled({ workflowId, stepNames });
+  }
+  if (executor?.discardSettled) {
+    throw new Error(
+      `Cannot resume "${workflowId}" safely. Implement prepareDiscardSettled on the step executor.`,
+    );
+  }
+  return async () => {};
+}
+
 export interface StepExecutor {
   /**
    * Run a single step body and return its terminal result. Implementations
@@ -187,12 +205,14 @@ export interface StepExecutor {
    */
   forWorkflow?(workflow: Workflow<unknown, unknown>): StepExecutor;
   /**
-   * Forget any outcome the executor holds for `stepNames` of `workflowId`
-   * but has not reported yet. The runner calls it before resetting those
-   * steps (`resume({ fromStep })`), so a re-run dispatches them afresh
-   * instead of taking an outcome from before the reset. Queue-backed
-   * executors consume the steps' settled, unconsumed tasks.
+   * Snapshot outcomes without mutating them. Only invoke the returned cleanup
+   * after the fenced reset succeeds. It must never discard a replacement task.
    */
+  prepareDiscardSettled?(params: {
+    readonly workflowId: string;
+    readonly stepNames: readonly string[];
+  }): Promise<() => Promise<void>>;
+  /** @deprecated Implement prepareDiscardSettled for safe resume. */
   discardSettled?(params: {
     readonly workflowId: string;
     readonly stepNames: readonly string[];

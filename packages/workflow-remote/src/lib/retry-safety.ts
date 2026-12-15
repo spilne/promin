@@ -70,7 +70,6 @@ const ALWAYS_SAFE_STORAGE_METHODS: ReadonlySet<StorageMethod> = new Set<StorageM
   "setWorkflowMetadata",
   "releaseLock",
   "heartbeat",
-  "resetSteps",
   "appendEntry",
   "appendPendingEntry",
   "completePendingEntry",

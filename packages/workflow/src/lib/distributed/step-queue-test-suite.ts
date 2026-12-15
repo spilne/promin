@@ -289,6 +289,28 @@ export function stepQueueTestSuite(
         expect(await q.enqueue(task("wf-consume", "s"))).not.toBe(id);
       });
 
+      it("snapshots only active settled task ids and cannot consume their replacements", async () => {
+        const q = await getQueue();
+        if (!q.settledTaskIds) return;
+        const params = { workflowId: "wf-snapshot", stepNames: ["a", "c"] };
+        const a = await q.enqueue(task(params.workflowId, "a"));
+        await q.enqueue(task(params.workflowId, "b"));
+        await q.enqueue(task(params.workflowId, "c"));
+        const settle = async () => {
+          for (const t of await q.claim({ workerId: "w", limit: 2, stepNames: ["a", "b"] })) {
+            await q.complete({ taskId: t.id, claimToken: t.claimToken!, result: 1, durationMs: 1 });
+          }
+        };
+        await settle();
+        const ids = await q.settledTaskIds(params);
+        expect(ids).toEqual([a]);
+        expect(await q.consume({ taskId: a })).toBe(true);
+        const replacement = await q.enqueue(task(params.workflowId, "a"));
+        await settle();
+        for (const taskId of ids) expect(await q.consume({ taskId })).toBe(false);
+        expect(await q.settledTaskIds(params)).toEqual([replacement]);
+      });
+
       it("consumeSettled consumes the settled tasks of the named steps only", async () => {
         const q = await getQueue();
         const a = await q.enqueue(task("wf-cs", "a"));

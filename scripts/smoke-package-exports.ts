@@ -182,8 +182,19 @@ try {
     join(packed.directory, "consumer.ts"),
     [
       'import { workflow } from "@promin/workflow";',
+      'import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";',
       'import { succeed } from "@spilne/perfect-core";',
       'export const flow = workflow<number>({ name: "consumer" }).step("double", ({ input }) => succeed(input * 2)).build();',
+      "const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });",
+      'void runner.run({ workflow: flow, workflowId: "valid-run", input: 21 });',
+      'void runner.runSafe({ workflow: flow, workflowId: "valid-safe", input: 21 });',
+      'void runner.start({ workflow: flow, workflowId: "valid-start", input: 21 });',
+      "// @ts-expect-error direct workflow calls must preserve the workflow input type",
+      'void runner.run({ workflow: flow, workflowId: "invalid-run", input: "wrong" });',
+      "// @ts-expect-error runSafe must preserve the workflow input type",
+      'void runner.runSafe({ workflow: flow, workflowId: "invalid-safe", input: "wrong" });',
+      "// @ts-expect-error start must preserve the workflow input type",
+      'void runner.start({ workflow: flow, workflowId: "invalid-start", input: "wrong" });',
     ].join("\n"),
   );
   await writeFile(

@@ -162,6 +162,36 @@ describe("runEval", () => {
     expect(score?.reason).toContain("target boom");
   });
 
+  it("fails target errors even when no scorers are required", async () => {
+    const thrown = await runEval({
+      dataset: inlineDataset({ cases: [{ id: "throw", input: "x" }] }),
+      target: fnTarget({
+        fn: () => {
+          throw new Error("target boom");
+        },
+      }),
+      scorers: [],
+    });
+    expect(thrown.caseResults[0]?.samples[0]?.output.error).toContain("target boom");
+    expect(thrown.caseResults[0]?.passed).toBe(false);
+    expect(thrown.passRate).toBe(0);
+
+    const clock = FakeWallClock.create(0);
+    const timedOutRun = runEval({
+      dataset: inlineDataset({ cases: [{ id: "timeout", input: "x" }] }),
+      target: { id: "hang", run: () => new Promise<EvalOutput>(() => {}) },
+      scorers: [],
+      caseTimeoutMs: 5,
+      clock,
+    });
+    await until(() => clock.pendingCount() > 0);
+    clock.advance(5);
+    const timedOut = await timedOutRun;
+    expect(timedOut.caseResults[0]?.samples[0]?.output.error).toContain("timed out");
+    expect(timedOut.caseResults[0]?.passed).toBe(false);
+    expect(timedOut.passRate).toBe(0);
+  });
+
   it("reports each case as soon as it finishes, before the run completes", async () => {
     const gated = gatedTarget();
     const reported: string[] = [];
@@ -319,6 +349,31 @@ describe("runEvalCase", () => {
 });
 
 describe("runMatrix + diffRuns", () => {
+  it("reads the dataset once and reuses the snapshot for every target", async () => {
+    let calls = 0;
+    const dataset = {
+      id: "counter",
+      async *cases(): AsyncGenerator<EvalCase> {
+        calls += 1;
+        yield { id: "same", input: calls, expected: 1 };
+      },
+    };
+    const result = await runMatrix({
+      dataset,
+      targets: [
+        fnTarget({ id: "identity-a", fn: (input) => input }),
+        fnTarget({ id: "identity-b", fn: (input) => input }),
+      ],
+      scorers: [exactMatch],
+    });
+
+    expect(calls).toBe(1);
+    expect(
+      result.summaries.map((summary) => summary.caseResults[0]?.samples[0]?.output.output),
+    ).toEqual([1, 1]);
+    expect(result.diffs[0]?.regressions).toEqual([]);
+  });
+
   it("diffs each target against the first and flags regressions", async () => {
     const { summaries, diffs } = await runMatrix({
       dataset: inlineDataset({ cases }),

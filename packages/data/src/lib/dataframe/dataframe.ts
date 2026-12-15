@@ -50,6 +50,18 @@ import type { DataDiffResult, DiffOptions, SchemaDiffResult } from "../data-diff
 
 const DEFAULT_EXECUTOR = new ArrayExecutor();
 
+type JoinType = "inner" | "left" | "right" | "full" | "semi" | "anti";
+type NullablePartial<T> = { [K in keyof T]?: T[K] | null };
+type JoinResult<T, U, Type extends JoinType> = Type extends "semi" | "anti"
+  ? T
+  : Type extends "left"
+    ? T & NullablePartial<U>
+    : Type extends "right"
+      ? NullablePartial<T> & U
+      : Type extends "full"
+        ? NullablePartial<T> & NullablePartial<U>
+        : T & U;
+
 export class DataFrame<T> {
   /** @internal */
   constructor(
@@ -410,13 +422,13 @@ export class DataFrame<T> {
   // JOINS
   // =========================================================================
 
-  join<U>(
+  join<U, Type extends JoinType = "inner">(
     other: DataFrame<U>,
     params: {
       on: ((keyof T & keyof U) & string) | ((keyof T & keyof U) & string)[];
-      type?: "inner" | "left" | "right" | "full" | "semi" | "anti";
+      type?: Type;
     },
-  ): DataFrame<T & U> {
+  ): DataFrame<JoinResult<T, U, Type>> {
     return new DataFrame(
       {
         _tag: "Join",

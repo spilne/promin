@@ -69,7 +69,10 @@ export function substitute(params: {
   readonly variables: TemplateVariables;
   readonly file?: string;
 }): string {
-  const values: Readonly<Record<string, string>> = { ...params.variables };
+  const values: Readonly<Record<string, string>> = {
+    ...params.variables,
+    projectNameLiteral: JSON.stringify(params.variables.projectName),
+  };
   return params.source.replace(/\{\{\s*([A-Za-z]+)\s*\}\}/g, (match, name: string) => {
     const value = values[name];
     if (value === undefined) {

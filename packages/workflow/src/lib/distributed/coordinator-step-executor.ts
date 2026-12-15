@@ -21,6 +21,7 @@
 //   unfenced global sweep per in-flight step.
 // ---------------------------------------------------------------------------
 
+import { prepareSettledCleanup } from "../durable/runner/step-executor.ts";
 import type { StepKind, Workflow } from "../durable/durable-pipeline.ts";
 import {
   InProcessStepExecutor,
@@ -68,6 +69,13 @@ export class CoordinatorStepExecutor implements StepExecutor {
       clock: this.clock,
       workflow,
     });
+  }
+
+  async prepareDiscardSettled(params: {
+    readonly workflowId: string;
+    readonly stepNames: readonly string[];
+  }): Promise<() => Promise<void>> {
+    return prepareSettledCleanup({ executor: this.queueExecutor, ...params });
   }
 
   async discardSettled(params: {

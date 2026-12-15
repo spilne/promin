@@ -41,11 +41,12 @@ import {
   WorkflowLockError,
   WorkflowTripwireError,
   TripwireStorageMissingError,
+  WorkflowVersionMismatchError,
 } from "./durable-pipeline-error.ts";
 import type { WorkflowSuspendedError, WorkflowTimeoutError } from "./durable-pipeline-error.ts";
 import type { WorkflowVersionRegistry } from "./workflow-version-registry.ts";
 import { normalizeRunSecurityContext, type RunSecurityContext } from "./run-security-context.ts";
-import type { StepExecutor } from "./runner/step-executor.ts";
+import { prepareSettledCleanup, type StepExecutor } from "./runner/step-executor.ts";
 import { emitTrace, type WorkflowTracer } from "./workflow-tracer.ts";
 import { recoverWorkflows, type RecoveryResult, type RecoveryStrategy } from "./runner/recovery.ts";
 import { resolveRunDefinition } from "./runner/definition-resolver.ts";
@@ -131,8 +132,14 @@ export type WorkflowRunSafeResult<Output, E extends TaggedError = never> =
 /** `WorkflowRunnerRunParams` for a given definition (the `{ workflow }` shape). */
 export type WorkflowRunParamsFor<W> = Omit<
   Extract<WorkflowRunnerRunParams, { readonly workflow: unknown }>,
-  "workflow"
-> & { readonly workflow: W };
+  "workflow" | "input"
+> & {
+  readonly workflow: W;
+  readonly input: W extends Workflow<infer Input, unknown, infer _Error> ? Input : never;
+};
+
+/** Registry lookup is intentionally untyped because the definition is resolved at runtime. */
+type WorkflowRunnerRegistryRunParams = Extract<WorkflowRunnerRunParams, { readonly name: string }>;
 
 /**
  * Params for `WorkflowRunner.run` / `runSafe`. Two shapes:
@@ -157,6 +164,8 @@ export type WorkflowRunnerRunParams =
       readonly force?: boolean;
       /** Optional namespace used for workflow creation and idempotency-key scoping. */
       readonly namespace?: string;
+      /** Per-run metadata merged over metadata declared by the workflow. */
+      readonly metadata?: Readonly<Record<string, unknown>>;
       /** Stable actor/effective references persisted on first creation. */
       readonly securityContext?: RunSecurityContext;
       /**
@@ -210,6 +219,8 @@ export type WorkflowRunnerRunParams =
       readonly force?: boolean;
       /** Optional namespace used for workflow creation and idempotency-key scoping. */
       readonly namespace?: string;
+      /** Per-run metadata merged over metadata declared by the workflow. */
+      readonly metadata?: Readonly<Record<string, unknown>>;
       /** See the `{ workflow }` shape. */
       readonly securityContext?: RunSecurityContext;
       readonly idempotencyKey?: string;
@@ -391,20 +402,20 @@ export interface WorkflowRunner {
    * is typed by the workflow's output, and it rejects with a
    * `WorkflowRunError<E>` of the workflow's typed errors.
    */
-  run<Output, E extends TaggedError = never>(
-    params: WorkflowRunParamsFor<Workflow<unknown, Output, E>>,
+  run<Output, E extends TaggedError = never, Input = unknown>(
+    params: WorkflowRunParamsFor<Workflow<Input, Output, E>>,
   ): Promise<Output>;
-  run(params: WorkflowRunnerRunParams): Promise<unknown>;
+  run(params: WorkflowRunnerRegistryRunParams): Promise<unknown>;
   /**
    * Run a workflow and return `{ data, error }` instead of throwing. For a
    * `{ workflow }` call, `data` is the workflow's output and `error` a
    * `WorkflowRunError<E>` of its typed errors.
    */
-  runSafe<Output, E extends TaggedError = never>(
-    params: WorkflowRunParamsFor<Workflow<unknown, Output, E>>,
+  runSafe<Output, E extends TaggedError = never, Input = unknown>(
+    params: WorkflowRunParamsFor<Workflow<Input, Output, E>>,
   ): Promise<WorkflowRunSafeResult<Output, E>>;
   runSafe(
-    params: WorkflowRunnerRunParams,
+    params: WorkflowRunnerRegistryRunParams,
   ): Promise<
     | { data: unknown; error: null }
     | { data: null; error: WorkflowRunSafeError; failure: WorkflowFailure }
@@ -559,10 +570,10 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
     this.runAdmissionExemptions.add(workflow);
   }
 
-  run<Output, E extends TaggedError = never>(
-    params: WorkflowRunParamsFor<Workflow<unknown, Output, E>>,
+  run<Output, E extends TaggedError = never, Input = unknown>(
+    params: WorkflowRunParamsFor<Workflow<Input, Output, E>>,
   ): Promise<Output>;
-  run(params: WorkflowRunnerRunParams): Promise<unknown>;
+  run(params: WorkflowRunnerRegistryRunParams): Promise<unknown>;
   run(params: WorkflowRunnerRunParams): Promise<unknown> {
     return this._run({ run: params });
   }
@@ -641,6 +652,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
       force,
       ...(gate !== undefined && { onLocked: gate.onLocked }),
       ...(namespace !== undefined && { namespace }),
+      ...(runParams.metadata !== undefined && { metadata: runParams.metadata }),
       ...(securityContext !== undefined && { securityContext }),
       ...(runParams.signal !== undefined && { signal: runParams.signal }),
       ...(runParams.useStoredInput === true && { useStoredInput: true }),
@@ -650,11 +662,11 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
     });
   }
 
-  runSafe<Output, E extends TaggedError = never>(
-    params: WorkflowRunParamsFor<Workflow<unknown, Output, E>>,
+  runSafe<Output, E extends TaggedError = never, Input = unknown>(
+    params: WorkflowRunParamsFor<Workflow<Input, Output, E>>,
   ): Promise<WorkflowRunSafeResult<Output, E>>;
   runSafe(
-    params: WorkflowRunnerRunParams,
+    params: WorkflowRunnerRegistryRunParams,
   ): Promise<
     | { data: unknown; error: null }
     | { data: null; error: WorkflowRunSafeError; failure: WorkflowFailure }
@@ -744,11 +756,6 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
       );
     }
 
-    const state = await storage.loadWorkflow(workflowId);
-    if (!state) {
-      throw new Error(`Cannot resume workflow "${workflowId}" — not found in storage.`);
-    }
-
     // Validate fromStep exists on the DAG. Step-name lookup is on the
     // workflow's _definition (storage doesn't know topology).
     const def = workflow._definition;
@@ -789,11 +796,40 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
       });
     }
     const guard = lock.token !== undefined ? { fenceToken: lock.token } : undefined;
+    let state: WorkflowState;
     try {
-      // Outcomes a queue still holds for these steps belong to the runs being
-      // reset: drop them so the re-run dispatches the steps again.
-      await this.stepExecutor?.discardSettled?.({ workflowId, stepNames: [...downstream] });
-      await storage.resetSteps({ workflowId, stepNames: [...downstream] });
+      // Resolve the authoritative identity while holding the run lock. A
+      // mismatched definition must leave every persisted result untouched.
+      const stored = await storage.loadWorkflow(workflowId);
+      if (!stored) {
+        throw new Error(`Cannot resume workflow "${workflowId}" — not found in storage.`);
+      }
+      if (stored.workflowName !== workflow.name) {
+        throw new Error(
+          `Cannot resume "${workflowId}" with workflow "${workflow.name}" — ` +
+            `the stored run belongs to "${stored.workflowName}".`,
+        );
+      }
+      if (stored.version !== workflow.version) {
+        throw new WorkflowVersionMismatchError({
+          workflowId,
+          expected: workflow.version ?? "(none)",
+          actual: stored.version ?? "(none)",
+          message:
+            `Workflow "${workflowId}" was created with version "${stored.version ?? "(none)"}" ` +
+            `but current code is version "${workflow.version ?? "(none)"}".`,
+        });
+      }
+
+      const stepNames = [...downstream];
+      const discard = await prepareSettledCleanup({
+        executor: this.stepExecutor,
+        workflowId,
+        stepNames,
+      });
+      await storage.resetSteps({ workflowId, stepNames, guard });
+      await discard();
+      state = stored;
     } finally {
       await storage.releaseLock({ workflowId, guard }).catch(() => {});
     }
@@ -884,6 +920,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
     input: unknown;
     force?: boolean;
     namespace?: string;
+    metadata?: Readonly<Record<string, unknown>>;
     securityContext?: RunSecurityContext;
     idempotencyKey?: string;
     idempotencyExpiresAt?: Date;
@@ -896,6 +933,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
   }): Promise<unknown> {
     const ctx = orchestrationContextFor({
       workflow: params.workflow,
+      ...(params.metadata !== undefined && { metadata: params.metadata }),
       runtime: {
         storage: params.storage,
         clock: this.clock,

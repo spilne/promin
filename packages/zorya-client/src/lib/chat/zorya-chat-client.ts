@@ -211,7 +211,8 @@ export class ZoryaChatClient {
   /**
    * A page of a thread's messages, oldest first: forward from `fromSeq`
    * (messages are numbered 1, 2, 3, … per thread), else the newest
-   * `limit` (up to `toSeq`). Default `limit`: 500.
+   * `limit` (up to `toSeq`). Default `limit`: 500. The server accepts at
+   * most 1,000 messages per page; larger values are clamped to that limit.
    */
   async listMessages(params: {
     readonly threadId: string;
@@ -219,16 +220,17 @@ export class ZoryaChatClient {
     readonly fromSeq?: number;
     readonly toSeq?: number;
   }): Promise<ChatMessagePage> {
+    const limit = Math.min(1_000, Math.max(1, Math.trunc(params.limit ?? 500)));
     const page = await this.json<{ threadId: string; messages: ChatMessagePage["messages"] }>({
       method: "GET",
       path: this.threadPath(params.threadId, "messages"),
       query: {
-        ...(params.limit !== undefined && { limit: String(params.limit) }),
+        limit: String(limit),
         ...(params.fromSeq !== undefined && { fromSeq: String(params.fromSeq) }),
         ...(params.toSeq !== undefined && { toSeq: String(params.toSeq) }),
       },
     });
-    const full = params.limit !== undefined && page.messages.length === params.limit;
+    const full = page.messages.length === limit;
     return {
       threadId: page.threadId,
       messages: page.messages,
@@ -371,10 +373,10 @@ export class ZoryaChatClient {
   }
 
   /**
-   * Approve or reject a pending tool call and stream the resumed turn (the
-   * same turn: its event ids continue). Iterating is optional — the turn
-   * resumes either way; a chat UI on the AI SDK can instead call
-   * `sendMessage()` on its chat to stream the continuation there.
+   * Create a lazy stream that approves or rejects a pending tool call and
+   * reads the resumed turn (the same turn: its event ids continue). The
+   * POST is sent when iteration begins. If you do not need the stream, use
+   * `await approve(...)` to submit immediately without consuming events.
    */
   decideApproval(params: {
     readonly threadId: string;

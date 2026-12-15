@@ -102,6 +102,43 @@ describe("workflow fresh run (onExpiry: fresh-run)", () => {
     expect(history[0].result).toEqual({ data: "result-1" });
   });
 
+  it("stores the effective input alongside a forced fresh run result", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const runner = createWorkflowRunner({ storage });
+    const wf = workflow<string>({ name: "forced-input" })
+      .step("echo", ({ input }) => input)
+      .build();
+
+    await runner.run({ workflow: wf, workflowId: "forced-input-1", input: "A" });
+    const result = await runner.run({
+      workflow: wf,
+      workflowId: "forced-input-1",
+      input: "B",
+      force: true,
+    });
+    const state = await storage.loadWorkflow("forced-input-1");
+    expect(result).toBe("B");
+    expect(state?.input).toBe("B");
+    expect(state?.result).toBe("B");
+  });
+
+  it("stores the effective input alongside an expired-idempotency fresh run", async () => {
+    const clock = FakeWallClock.create(T0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const runner = createWorkflowRunner({ storage, clock });
+    const wf = workflow<string>({ name: "expired-input" })
+      .step("echo", ({ input }) => input)
+      .build({ idempotency: { ttl: 1, onExpiry: "fresh-run" } });
+
+    await runner.run({ workflow: wf, workflowId: "expired-input-1", input: "A" });
+    clock.advance(10);
+    const result = await runner.run({ workflow: wf, workflowId: "expired-input-1", input: "B" });
+    const state = await storage.loadWorkflow("expired-input-1");
+    expect(result).toBe("B");
+    expect(state?.input).toBe("B");
+    expect(state?.result).toBe("B");
+  });
+
   it("multi-step workflow re-executes all steps", async () => {
     const clock = FakeWallClock.create(T0);
     const storage = new InMemoryWorkflowStorage({ clock });

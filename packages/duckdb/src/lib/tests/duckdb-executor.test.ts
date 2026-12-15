@@ -144,6 +144,39 @@ describe("DuckDBExecutor", () => {
     });
   });
 
+  describe("windows", () => {
+    const source = [
+      { id: 1, v: 1 },
+      { id: 2, v: 2 },
+    ];
+
+    it("compiles lag and cumulative windows against the ordered column", async () => {
+      const arrayFrame = DataFrame.fromArray(source);
+      const duckFrame = DataFrame.fromArray(source).withExecutor(duckdb) as DataFrame<any>;
+      const arrayLag = await arrayFrame
+        .withWindowColumn("prev", { orderBy: "v", fn: "lag" })
+        .sort("id")
+        .collect();
+      const lag = await duckFrame
+        .withWindowColumn("prev", { orderBy: "v", fn: "lag" })
+        .sort("id")
+        .collect();
+      const arrayTotals = await arrayFrame
+        .withWindowColumn("running", { orderBy: "v", fn: "running_total" })
+        .sort("id")
+        .collect();
+      const totals = await duckFrame
+        .withWindowColumn("running", { orderBy: "v", fn: "running_total" })
+        .sort("id")
+        .collect();
+
+      expect(lag.map((row) => row.prev)).toEqual(arrayLag.map((row) => row.prev));
+      expect(lag.map((row) => row.prev)).toEqual([null, 1]);
+      expect(totals.map((row) => row.running)).toEqual(arrayTotals.map((row) => row.running));
+      expect(totals.map((row) => row.running)).toEqual([1, 3]);
+    });
+  });
+
   describe("distinct", () => {
     it("distinct all columns", async () => {
       const result = await df([{ v: 1 }, { v: 2 }, { v: 1 }, { v: 3 }])

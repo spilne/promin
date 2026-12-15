@@ -211,12 +211,21 @@ function splitFilterAtJoin(plan: LogicalPlan): LogicalPlan | null {
   const forLeft: ExprAst[] = [];
   const forRight: ExprAst[] = [];
   const stay: ExprAst[] = [];
+  const joinType = (join as JoinPlan).type;
   for (const c of conjuncts) {
     const cols = collectColumns(c);
     const inLeft = cols.every((col) => leftCols.has(col));
     const inRight = cols.every((col) => rightCols.has(col));
-    if (inLeft && !inRight) forLeft.push(c);
-    else if (inRight && !inLeft) forRight.push(c);
+    // A predicate on the nullable side of an outer join must remain above
+    // the join: pushing it down would turn rejected matches into unmatched
+    // rows, which then pass through the outer join.
+    if (
+      inLeft &&
+      !inRight &&
+      (joinType === "inner" || joinType === "left" || joinType === "semi" || joinType === "anti")
+    )
+      forLeft.push(c);
+    else if (inRight && !inLeft && (joinType === "inner" || joinType === "right")) forRight.push(c);
     else stay.push(c);
   }
 

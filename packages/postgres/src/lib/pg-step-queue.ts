@@ -849,6 +849,23 @@ export class PgStepQueue implements StepQueue {
     return rows.length > 0;
   }
 
+  async settledTaskIds(params: {
+    workflowId: string;
+    stepNames: readonly string[];
+  }): Promise<string[]> {
+    if (params.stepNames.length === 0) return [];
+    const rows = await execRaw(
+      this.db,
+      sql`
+      SELECT id FROM wf_step_queue
+      WHERE workflow_id = ${params.workflowId}
+        AND step_name = ANY(${sql.raw(textArrayLiteral(params.stepNames))})
+        AND status IN ('completed', 'failed') AND consumed_at IS NULL
+    `,
+    );
+    return rows.map((row) => String(row.id));
+  }
+
   async consumeSettled(params: {
     workflowId: string;
     stepNames: readonly string[];

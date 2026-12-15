@@ -1722,10 +1722,11 @@ export class SqliteWorkflowStorage
     })();
   }
 
-  async resetSteps({ workflowId, stepNames }: ResetStepsParams): Promise<void> {
+  async resetSteps({ workflowId, stepNames, guard }: ResetStepsParams): Promise<void> {
     if (stepNames.length === 0) return;
     const names = [...stepNames];
     this.db.transaction((): void => {
+      this._checkFence({ workflowId, guard });
       // Unknown workflow → throw, matching InMemoryWorkflowStorage so
       // every backend shares one contract (the runner guards existence
       // before calling, so this is a defensive check).

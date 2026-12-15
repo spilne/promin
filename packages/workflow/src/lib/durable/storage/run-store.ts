@@ -184,7 +184,7 @@ export interface StartFreshRunParams extends FencedWrite {
 }
 
 /** Params of `resetSteps`. */
-export interface ResetStepsParams {
+export interface ResetStepsParams extends FencedWrite {
   readonly workflowId: string;
   /**
    * Explicit set to reset. The caller computes the downstream set from the

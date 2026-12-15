@@ -335,9 +335,18 @@ export interface StepQueue {
   consume(params: { taskId: string }): Promise<boolean>;
 
   /**
+   * Snapshot the unconsumed, terminal task IDs for the named steps without
+   * changing the queue. Required by StepQueueExecutor for safe manual resume.
+   * The caller consumes only these IDs after storage accepts the reset.
+   */
+  settledTaskIds?(params: {
+    workflowId: string;
+    stepNames: readonly string[];
+  }): Promise<readonly string[]>;
+
+  /**
    * Consume every settled, unconsumed task of `stepNames` in `workflowId`,
-   * so their outcomes are not taken by a later dispatch (the runner calls
-   * it before resetting steps). Returns how many tasks it consumed.
+   * so their outcomes are not taken by a later dispatch. Returns how many tasks it consumed.
    */
   consumeSettled(params: { workflowId: string; stepNames: readonly string[] }): Promise<number>;
 

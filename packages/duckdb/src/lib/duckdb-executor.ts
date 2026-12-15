@@ -799,8 +799,13 @@ class CompilationContext {
           ? `PARTITION BY ${quoteSqlIdentifier(plan.partitionBy)}`
           : "";
         const orderClause = `ORDER BY ${quoteSqlIdentifier(plan.orderBy)}`;
-        const windowFn = windowFnToSql(plan.fn, plan.args);
-        return `SELECT *, ${windowFn} OVER (${partitionClause} ${orderClause}) AS ${quoteSqlIdentifier(plan.name)} FROM (${input})`;
+        const windowFn = windowFnToSql(plan.fn, plan.orderBy, plan.args);
+        const frame = ["sum", "avg", "min", "max", "running_total", "first", "last"].includes(
+          plan.fn,
+        )
+          ? " ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
+          : "";
+        return `SELECT *, ${windowFn} OVER (${partitionClause} ${orderClause}${frame}) AS ${quoteSqlIdentifier(plan.name)} FROM (${input})`;
       }
 
       case "Concat": {
@@ -928,8 +933,10 @@ function joinTypeToSql(type: string): string {
 
 function windowFnToSql(
   fn: WindowFn,
+  column: string,
   args?: { offset?: number; n?: number; default?: unknown },
 ): string {
+  const c = quoteSqlIdentifier(column);
   switch (fn) {
     case "row_number":
       return "ROW_NUMBER()";
@@ -938,23 +945,22 @@ function windowFnToSql(
     case "dense_rank":
       return "DENSE_RANK()";
     case "lag":
-      return `LAG("${fn}", ${args?.offset ?? 1}, ${args?.default !== undefined ? `'${args.default}'` : "NULL"})`;
+      return `LAG(${c}, ${args?.offset ?? 1}, ${sqlLiteral(args?.default ?? null)})`;
     case "lead":
-      return `LEAD("${fn}", ${args?.offset ?? 1}, ${args?.default !== undefined ? `'${args.default}'` : "NULL"})`;
+      return `LEAD(${c}, ${args?.offset ?? 1}, ${sqlLiteral(args?.default ?? null)})`;
     case "sum":
-      return "SUM(*)";
-    case "avg":
-      return "AVG(*)";
-    case "min":
-      return "MIN(*)";
-    case "max":
-      return "MAX(*)";
     case "running_total":
-      return "SUM(*) OVER (ROWS UNBOUNDED PRECEDING)";
+      return `SUM(${c})`;
+    case "avg":
+      return `AVG(${c})`;
+    case "min":
+      return `MIN(${c})`;
+    case "max":
+      return `MAX(${c})`;
     case "first":
-      return "FIRST_VALUE(*)";
+      return `FIRST_VALUE(${c})`;
     case "last":
-      return "LAST_VALUE(*)";
+      return `LAST_VALUE(${c})`;
     case "ntile":
       return `NTILE(${args?.n ?? 4})`;
   }

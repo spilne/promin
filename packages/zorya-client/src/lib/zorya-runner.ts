@@ -74,21 +74,7 @@ export class ZoryaRunner {
     input: Input,
     opts: ZoryaRunOptions = {},
   ): Promise<Output> {
-    const workflowId = opts.workflowId ?? buildWorkflowId(workflow.name);
-    if (opts.namespace || opts.metadata) {
-      // Pre-create the row when caller wants tenant scoping or metadata.
-      // The runner's internal createWorkflow is idempotent on workflowId,
-      // so the duplicate isn't a problem.
-      await this.runner.storage.createWorkflow({
-        workflowId,
-        workflowName: workflow.name,
-        input,
-        namespace: opts.namespace,
-        metadata: opts.metadata,
-        version: workflow.version,
-      });
-    }
-    return (await this.runner.run({ workflow, workflowId, input })) as Output;
+    return this.runner.run(this.runParams({ workflow, input, opts }));
   }
 
   /**
@@ -101,20 +87,9 @@ export class ZoryaRunner {
     input: Input,
     opts: ZoryaRunOptions = {},
   ): Promise<{ data: Output; error: null } | { data: null; error: unknown }> {
-    const workflowId = opts.workflowId ?? buildWorkflowId(workflow.name);
-    if (opts.namespace || opts.metadata) {
-      await this.runner.storage.createWorkflow({
-        workflowId,
-        workflowName: workflow.name,
-        input,
-        namespace: opts.namespace,
-        metadata: opts.metadata,
-        version: workflow.version,
-      });
-    }
-    const out = await this.runner.runSafe({ workflow, workflowId, input });
-    if (out.error) return { data: null, error: out.error };
-    return { data: out.data as Output, error: null };
+    const out = await this.runner.runSafe(this.runParams({ workflow, input, opts }));
+    if (out.error !== null) return { data: null, error: out.error };
+    return { data: out.data, error: null };
   }
 
   /**
@@ -128,8 +103,21 @@ export class ZoryaRunner {
     input: Input,
     opts: ZoryaRunOptions = {},
   ): Promise<WorkflowHandle<Output>> {
-    const workflowId = opts.workflowId ?? buildWorkflowId(workflow.name);
-    return this.runner.start({ workflow, workflowId, input });
+    return this.runner.start(this.runParams({ workflow, input, opts }));
+  }
+
+  private runParams<Input, Output>(params: {
+    readonly workflow: Workflow<Input, Output>;
+    readonly input: Input;
+    readonly opts: ZoryaRunOptions;
+  }) {
+    return {
+      workflow: params.workflow,
+      workflowId: params.opts.workflowId ?? buildWorkflowId(params.workflow.name),
+      input: params.input,
+      ...(params.opts.namespace !== undefined && { namespace: params.opts.namespace }),
+      ...(params.opts.metadata !== undefined && { metadata: params.opts.metadata }),
+    };
   }
 }
 

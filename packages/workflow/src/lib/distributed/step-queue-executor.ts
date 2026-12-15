@@ -228,6 +228,19 @@ export class StepQueueExecutor implements StepExecutor {
     return held.map(throttleWait);
   }
 
+  async prepareDiscardSettled(params: {
+    readonly workflowId: string;
+    readonly stepNames: readonly string[];
+  }): Promise<() => Promise<void>> {
+    if (!this.stepQueue.settledTaskIds) {
+      throw new Error("Resuming queued steps requires a queue that implements settledTaskIds");
+    }
+    const ids = await this.stepQueue.settledTaskIds(params);
+    return async () => {
+      for (const taskId of ids) await this.stepQueue.consume({ taskId });
+    };
+  }
+
   /** Consume the steps' settled tasks, so a reset step is dispatched afresh. */
   async discardSettled(params: {
     readonly workflowId: string;

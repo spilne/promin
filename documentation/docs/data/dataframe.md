@@ -20,31 +20,24 @@ Operations are lazy — they build a logical plan. Terminal methods (`.collect()
 ```typescript
 import { DataFrame, col, lit } from "@promin/data";
 
-const result = await DataFrame.fromRows(sales)
+const result = await DataFrame.fromArray(sales)
   .filter(col("amount").gt(lit(100)))
   .groupBy("region")
-  .agg({
-    total: { column: "amount", fn: "sum" },
-    count: { column: "*", fn: "count" },
-  })
-  .sort("total", "desc")
+  .agg({ amount: "sum" })
+  .sort("amount", "desc")
   .limit(10)
   .collect();
 ```
 
-### Expression builder with when/then
+### Conditional columns
 
 ```typescript
-import { DataFrame, col, lit, when } from "@promin/data";
+import { DataFrame, col, when } from "@promin/data";
 
-const df = DataFrame.fromRows(users)
+const df = DataFrame.fromArray(users)
   .withColumn(
     "tier",
-    when(col("score").gt(lit(90)))
-      .then(lit("gold"))
-      .when(col("score").gt(lit(70)))
-      .then(lit("silver"))
-      .otherwise(lit("bronze")),
+    when(col("score").gt(90), "gold").when(col("score").gt(70), "silver").otherwise("bronze"),
   )
   .select("name", "tier");
 ```
@@ -53,38 +46,44 @@ const df = DataFrame.fromRows(users)
 
 ```typescript
 const result = await orders
-  .join(customers, { on: "customerId", kind: "left" })
+  .join(customers, { on: "customerId", type: "left" })
   .select("orderId", "customerName", "amount")
   .collect();
 ```
 
+For `left`, `right`, and `full` joins, columns from a side that may be absent
+are optional and nullable in the result type. Check those values before use.
+`semi` and `anti` joins return only the left-side columns.
+
 ### Window functions
 
 ```typescript
-import { DataFrame, col } from "@promin/data";
+import { DataFrame } from "@promin/data";
 
-const ranked = await DataFrame.fromRows(scores)
-  .withColumn(
-    "rank",
-    col("score")
-      .rank()
-      .over({ partitionBy: ["category"], orderBy: ["score"] }),
-  )
+const ranked = await DataFrame.fromArray(scores)
+  .withWindowColumn("rank", {
+    partitionBy: "category",
+    orderBy: "score",
+    fn: "dense_rank",
+  })
   .collect();
 ```
 
 ### File sources
 
 ```typescript
-import { CsvFile, ParquetFile } from "@promin/data";
-
-// In-memory (hyparquet for Parquet)
-const df = await DataFrame.from(ParquetFile("data.parquet"));
-
-// With DuckDB (native file reading, much faster for large files)
+import { DataFrame, ParquetFile } from "@promin/data";
 import { DuckDBExecutor } from "@promin/duckdb";
-const executor = await DuckDBExecutor.create();
-const df = DataFrame.fromFile("data.parquet", { executor });
+
+const source = DataFrame.fromFile(ParquetFile("data.parquet"));
+const sample = await source.head(10);
+
+const executor = new DuckDBExecutor();
+try {
+  const nativeSample = await source.withExecutor(executor).head(10);
+} finally {
+  await executor.close();
+}
 ```
 
 ### Data profiling
@@ -127,7 +126,7 @@ The default chunk size is 10,000 rows. Smaller chunks reduce peak memory; larger
 import { DataFrame, CsvFile, col, lit } from "@promin/data";
 
 // Process a large dataset without loading everything into memory
-await DataFrame.fromFile(CsvFile("events.csv"))
+await DataFrame.fromFile<{ type: string; userId: string; timestamp: string }>(CsvFile("events.csv"))
   .filter(col("type").eq(lit("click")))
   .select("userId", "timestamp")
   .stream({ chunkSize: 5000 })
@@ -158,8 +157,8 @@ const firesPerSchedule = await df.groupBy("scheduleId").agg({ firedAt: "count" }
 - **Filter/Select**: filter, select, distinct, limit, sample, head, tail
 - **Transform**: withColumn, rename, cast, explode, pivot, unpivot, drop
 - **Aggregate**: groupBy + agg (sum, avg, min, max, count, first, last, collect)
-- **Window**: rank, denseRank, rowNumber, lead, lag, ntile, cumSum, movingAvg, percentRank
-- **Join**: inner, left, right, full, cross, semi, anti
+- **Window**: rank, dense_rank, row_number, lead, lag, ntile, running_total, sum, avg, min, max, first, last
+- **Join**: inner, left, right, full, semi, anti
 - **Set ops**: union, concat, intersection, difference
 - **Statistics**: median, std, variance, quantile, correlation, covariance
 - **Rolling/Cumulative**: rolling aggregates, cumulative sum/min/max/product

@@ -1670,10 +1670,12 @@ export class PostgresWorkflowStorage
     });
   }
 
-  async resetSteps({ workflowId, stepNames }: ResetStepsParams): Promise<void> {
+  async resetSteps({ workflowId, stepNames, guard }: ResetStepsParams): Promise<void> {
     if (stepNames.length === 0) return;
     const names = [...stepNames];
     await this.db.transaction(async (tx) => {
+      const token = this.fenceTokenOf(guard);
+      if (token) await this.assertFence({ db: tx as unknown as DrizzleDb, workflowId, token });
       // Step / task rows are keyed per `run`; only the live run resets.
       // Unknown workflow → throw, matching InMemoryWorkflowStorage so
       // every backend shares one contract (the runner guards existence

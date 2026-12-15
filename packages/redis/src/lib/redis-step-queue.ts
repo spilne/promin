@@ -1248,6 +1248,21 @@ export class RedisStepQueue implements StepQueue {
     return Number(ok) === 1;
   }
 
+  async settledTaskIds(params: {
+    workflowId: string;
+    stepNames: readonly string[];
+  }): Promise<string[]> {
+    const ids: string[] = [];
+    for (const stepName of params.stepNames) {
+      const id = await this.redis.get(this.activeKey(params.workflowId, stepName));
+      if (!id) continue;
+      const task = await this.get(String(id));
+      if (task && !task.consumedAt && (task.status === "completed" || task.status === "failed"))
+        ids.push(task.id);
+    }
+    return ids;
+  }
+
   async consumeSettled(params: {
     workflowId: string;
     stepNames: readonly string[];

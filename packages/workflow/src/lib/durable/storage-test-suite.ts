@@ -1971,6 +1971,40 @@ export function storageTestSuite(
         await s.releaseLock({ workflowId: "fence-stale", guard: { fenceToken: freshToken } });
       });
 
+      it("a stale token cannot reset steps after another owner takes the lease", async () => {
+        const s = await getStorage();
+        if (!s.resetSteps) return;
+        await s.createWorkflow({ workflowId: "fence-reset", workflowName: "t", input: {} });
+        await s.saveStepResult({
+          workflowId: "fence-reset",
+          stepName: "keep",
+          result: "preserved",
+          durationMs: 1,
+          startedAt: new Date(),
+        });
+        const stale = await s.tryLock({ workflowId: "fence-reset", lockDurationMs: 1 });
+        expect(stale.acquired).toBe(true);
+        expect(stale.token).toBeDefined();
+        await lockLapsed({ storage: s, workflowId: "fence-reset" });
+        const fresh = await (
+          await getPeer(s)
+        ).tryLock({
+          workflowId: "fence-reset",
+          lockDurationMs: 30_000,
+        });
+        expect(fresh.acquired).toBe(true);
+
+        await expect(
+          s.resetSteps({
+            workflowId: "fence-reset",
+            stepNames: ["keep"],
+            guard: { fenceToken: stale.token },
+          }),
+        ).rejects.toMatchObject({ _tag: "FenceTokenMismatchError" });
+        expect((await s.loadWorkflow("fence-reset"))?.steps.keep?.result).toBe("preserved");
+        await s.releaseLock({ workflowId: "fence-reset", guard: { fenceToken: fresh.token } });
+      });
+
       it("tryLockAndLoad round-trips the token to saveStepResult", async () => {
         const s = await getStorage();
         await s.createWorkflow({ workflowId: "fence-lal", workflowName: "t", input: {} });

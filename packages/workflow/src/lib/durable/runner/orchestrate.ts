@@ -666,6 +666,23 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
     });
   }
 
+  // Don't mutate a pinned run (including its input) if its definition has
+  // changed. Drain resolution happens before this point and supplies the
+  // matching prior definition when configured.
+  if (state && ctx.version && state.version !== ctx.version) {
+    throw new WorkflowVersionMismatchError({
+      workflowId,
+      expected: ctx.version,
+      actual: state.version ?? "(none)",
+      message:
+        `Workflow "${workflowId}" was created with version "${state.version ?? "(none)"}" ` +
+        `but current code is version "${ctx.version}". ` +
+        `To resume this workflow, either use \`onVersionMismatch: "drain"\` + ` +
+        `\`previousVersions: [v${state.version ?? "N"}]\` on the workflow config, or ` +
+        `register both versions in a WorkflowVersionRegistry.`,
+    });
+  }
+
   // Double-check idempotency under the lock — prevents a race with a
   // concurrent run that completed after the pre-check.
   if (idempotency && state?.completedAt) {
@@ -673,7 +690,14 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
     if (cached) return cached.result;
     const onExpiry = idempotency.onExpiry ?? "fresh-run";
     if (onExpiry === "fresh-run" && (state.status === "completed" || state.status === "failed")) {
-      await ctx.storage.startFreshRun({ workflowId, guard, expectedRun: state.run });
+      await ctx.storage.startFreshRun({
+        workflowId,
+        guard,
+        expectedRun: state.run,
+        nextInput: {
+          value: cycle.params.useStoredInput === true ? state.input : input,
+        },
+      });
       state = await ctx.storage.loadWorkflow(workflowId);
     }
   }
@@ -686,7 +710,7 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
     });
   }
 
-  // 2. Create the run, or check the stored version of an existing one.
+  // 2. Create the run if absent.
   // A run that never started (created by a parent or a producer) is not a resume.
   let resumedRun = state != null && state.status !== "pending";
   if (!state) {
@@ -719,22 +743,6 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
       state = createResult.existing;
     } else {
       state = await ctx.storage.loadWorkflow(workflowId);
-    }
-  } else if (ctx.version) {
-    // Version mismatch check — only when builder explicitly sets a version
-    const storedVersion = state.version;
-    if (storedVersion !== ctx.version) {
-      throw new WorkflowVersionMismatchError({
-        workflowId,
-        expected: ctx.version,
-        actual: storedVersion ?? "(none)",
-        message:
-          `Workflow "${workflowId}" was created with version "${storedVersion ?? "(none)"}" ` +
-          `but current code is version "${ctx.version}". ` +
-          `To resume this workflow, either use \`onVersionMismatch: "drain"\` + ` +
-          `\`previousVersions: [v${storedVersion ?? "N"}]\` on the workflow config, or ` +
-          `register both versions in a WorkflowVersionRegistry.`,
-      });
     }
   }
 
@@ -774,7 +782,12 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
       rejectEndedRun(state);
       return completedRunResult({ ctx, state });
     }
-    await ctx.storage.startFreshRun({ workflowId, guard, expectedRun: state.run });
+    await ctx.storage.startFreshRun({
+      workflowId,
+      guard,
+      expectedRun: state.run,
+      nextInput: { value: input },
+    });
     state = await ctx.storage.loadWorkflow(workflowId);
     loaded.state = state;
     resumedRun = false;

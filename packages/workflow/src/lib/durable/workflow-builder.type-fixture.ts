@@ -90,14 +90,15 @@ export const _erased: Workflow<unknown, unknown> = checkout;
 
 export async function _runTyping(): Promise<void> {
   const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });
+  const input: Order = { id: "1", sku: "sku", amount: 1 };
 
   // `run` resolves with the workflow's output.
-  const out: string = await runner.run({ workflow: checkout, workflowId: "w", input: {} });
+  const out: string = await runner.run({ workflow: checkout, workflowId: "w", input });
   // @ts-expect-error — the output is a string
-  const wrong: number = await runner.run({ workflow: checkout, workflowId: "w", input: {} });
+  const wrong: number = await runner.run({ workflow: checkout, workflowId: "w", input });
 
   // `runSafe` types `data` by the output and lists the typed errors first.
-  const r = await runner.runSafe({ workflow: checkout, workflowId: "w", input: {} });
+  const r = await runner.runSafe({ workflow: checkout, workflowId: "w", input });
   if (r.error === null) {
     const data: string = r.data;
     void data;

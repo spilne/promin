@@ -126,6 +126,49 @@ describe("runner.resume — replay from a specific step", () => {
     ).rejects.toThrow(/resetSteps/);
   });
 
+  it("checks the stored workflow version before clearing any saved steps", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const runner = createWorkflowRunner({ storage });
+    const v1 = workflow<number>({ name: "resume-version" })
+      .version("1")
+      .step("a", ({ input }) => succeed(input + 1))
+      .step("b", ({ prev }) => succeed(prev + 1))
+      .build();
+    const v2 = workflow<number>({ name: "resume-version" })
+      .version("2")
+      .step("a", ({ input }) => succeed(input + 10))
+      .step("b", ({ prev }) => succeed(prev + 10))
+      .build();
+
+    await runner.run({ workflow: v1, workflowId: "resume-version-1", input: 1 });
+    const before = await storage.loadWorkflow("resume-version-1");
+    await expect(
+      runner.resume({ workflow: v2, workflowId: "resume-version-1", fromStep: "a" }),
+    ).rejects.toMatchObject({ _tag: "WorkflowVersionMismatchError" });
+    const after = await storage.loadWorkflow("resume-version-1");
+    expect(after?.status).toBe(before?.status);
+    expect(after?.result).toBe(before?.result);
+    expect(after?.steps).toEqual(before?.steps);
+  });
+
+  it("rejects an unversioned definition for a run pinned to a version", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const runner = createWorkflowRunner({ storage });
+    const pinned = workflow<number>({ name: "resume-pinned" })
+      .version("1")
+      .step("a", ({ input }) => succeed(input))
+      .build();
+    const unversioned = workflow<number>({ name: "resume-pinned" })
+      .step("a", ({ input }) => succeed(input + 1))
+      .build();
+    await runner.run({ workflow: pinned, workflowId: "resume-pinned-1", input: 1 });
+
+    await expect(
+      runner.resume({ workflow: unversioned, workflowId: "resume-pinned-1", fromStep: "a" }),
+    ).rejects.toMatchObject({ _tag: "WorkflowVersionMismatchError" });
+    expect((await storage.loadWorkflow("resume-pinned-1"))?.steps.a?.result).toBe(1);
+  });
+
   it("throws when the workflow doesn't exist in storage", async () => {
     const storage = new InMemoryWorkflowStorage();
     const runner = createWorkflowRunner({ storage });

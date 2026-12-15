@@ -191,8 +191,11 @@ What fencing does guarantee:
   the next attempt of a retry gets a new task; a task carries its run
   number, so a fresh run (`startFreshRun`, `force` on an ended run,
   continue-as-new) never takes an earlier run's outcome; and
-  `runner.resume({ fromStep })` consumes the reset steps' leftover outcomes
-  first (`StepExecutor.discardSettled`), so they run again. Resetting steps
+  `runner.resume({ fromStep })` snapshots leftover outcomes by task ID
+  (`StepQueue.settledTaskIds`) and consumes those IDs after the fenced reset.
+  A delayed cleanup therefore cannot consume a new task for the same step.
+  Custom executors that hold outcomes must implement `prepareDiscardSettled`.
+  Resetting steps
   through storage directly (`resetSteps`) skips that last step.
 - **Poison tasks are dead-lettered.** Each claim counts a delivery
   (`release` does not). Once a task has been delivered `maxDeliveries` times

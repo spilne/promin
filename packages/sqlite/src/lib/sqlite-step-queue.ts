@@ -770,6 +770,22 @@ export class SqliteStepQueue implements StepQueue {
     return this._changes() > 0;
   }
 
+  async settledTaskIds(params: {
+    workflowId: string;
+    stepNames: readonly string[];
+  }): Promise<string[]> {
+    if (params.stepNames.length === 0) return [];
+    const keys = params.stepNames.map((stepName) => this._activeKey(params.workflowId, stepName));
+    return this.db
+      .query<{ id: string }>(
+        `SELECT id FROM ${this._table}
+       WHERE active_key IN (${keys.map(() => "?").join(", ")})
+         AND status IN ('completed', 'failed') AND consumed_at IS NULL`,
+      )
+      .all(...keys)
+      .map(({ id }) => id);
+  }
+
   async consumeSettled(params: {
     workflowId: string;
     stepNames: readonly string[];

@@ -5,7 +5,7 @@ import { scriptedWeatherLlm } from "./src/llms/scripted-weather.ts";
 // they help. Secrets never go in this file: provider keys, DATABASE_URL and
 // the operator keys come from the environment (see .env.example).
 export default defineConfig({
-  name: "{{projectName}}",
+  name: {{projectNameLiteral}},
   port: Number(process.env.PORT ?? 4100),
   dirs: {
     agents: "src/agents",

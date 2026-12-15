@@ -8,6 +8,32 @@ registration. `ZoryaWorker` drives queued workflow starts, and `ZoryaRunner`
 adapts remote workflow execution. The package also exports the worker control
 socket and the `runAgentTask` helper for running an agent task through Zorya.
 
+## Running a workflow
+
+Use `run` to await the output, `runSafe` to handle a returned error, or
+`start` to get a handle while execution continues. All three accept the same
+options for a new run. For example, to start a workflow and read its result
+later in the same process, pass your workflow definition and input to the
+runner.
+
+```ts
+import { ZoryaRunner } from "@promin/zorya-client";
+
+const runner = new ZoryaRunner({ client });
+const handle = await runner.start(
+  verifyOrder,
+  { orderId: 42 },
+  {
+    namespace: "store",
+    metadata: { source: "checkout" },
+  },
+);
+const result = await handle.result();
+```
+
+The runner executes the workflow in your process and saves its state to
+Zorya. Use a worker if execution must continue after this process exits.
+
 ## Worker agent streams
 
 `runAgentTask` publishes the agent's structured session events to the worker
@@ -73,8 +99,9 @@ for await (const event of chat.streamMessage({
 - **Threads.** `createThread`, `listThreads` (cursor paged), `getThread`
   (title, metadata and the approvals its turns wait for), `renameThread`.
 - **Messages.** `listMessages({ threadId, fromSeq, limit })` reads a page
-  oldest first (messages are numbered 1, 2, 3, … per thread);
-  `pageMessages` iterates over every page.
+  oldest first. Messages are numbered from 1 per thread. A page defaults
+  to 500 messages and holds at most 1,000. Use `pageMessages({ threadId })`
+  to iterate through the complete history.
 - **Sending.** `content` is a string or the text, image and file parts of
   `MessageContent` (`@promin/agent/browser`, re-exported from `./chat`).
   `sendMessage` waits for the turn (its answer, or the approvals it stopped
@@ -105,10 +132,11 @@ mediaType })` (`data`: `Blob`, `Uint8Array` or `ArrayBuffer`) stores the
   address, for an `<img src>` when the browser authenticates by cookie.
   Large inline images and files are moved into the store by the server
   anyway, so uploading first only keeps them out of the turn's request.
-- **Approvals and cancel.** `listApprovals`; `decideApproval` decides one
-  and streams the resumed turn (its event ids continue); `approve` decides
-  without reading the stream. `cancelTurn` stops a running turn: closing a
-  stream only detaches from it.
+- **Approvals and cancellation.** Use `listApprovals` to find pending calls.
+  To submit a decision immediately, use `await chat.approve(decision)`.
+  To follow the resumed turn, iterate `chat.decideApproval(decision)` instead.
+  The stream sends the decision when iteration starts. Closing the stream
+  detaches the reader. Call `cancelTurn` to stop the turn.
 - **Errors.** A refusal throws `ZoryaChatError` with the HTTP `status`, the
   server's `code` and `requestId`; `ZoryaApprovalPendingError` (409, with
   the pending `approvals`), `ZoryaTurnInProgressError` and

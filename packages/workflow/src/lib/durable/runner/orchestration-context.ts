@@ -170,6 +170,8 @@ export function orchestrationContextFor(params: {
   readonly workflow: Workflow<unknown, unknown>;
   readonly runtime: OrchestrationRuntime;
   readonly hooks?: WorkflowHooks;
+  /** Per-run metadata layered over the definition's metadata. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }): WorkflowOrchestrationContext {
   const { workflow, runtime } = params;
   const def = workflow._definition;
@@ -180,7 +182,8 @@ export function orchestrationContextFor(params: {
     version: workflow.version,
     idempotency: workflow.idempotency,
     type: def.type,
-    metadata: def.metadata,
+    metadata:
+      params.metadata !== undefined ? { ...def.metadata, ...params.metadata } : def.metadata,
     steps: withDefaultStepTimeout({
       steps: def.steps,
       defaultMs:

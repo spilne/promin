@@ -619,10 +619,11 @@ export class InMemoryWorkflowStorage
     return wf.run;
   }
 
-  async resetSteps({ workflowId, stepNames }: ResetStepsParams): Promise<void> {
+  async resetSteps({ workflowId, stepNames, guard }: ResetStepsParams): Promise<void> {
     const wf = this.workflows.get(workflowId);
     if (!wf) throw new Error(`Workflow ${workflowId} not found`);
     if (stepNames.length === 0) return;
+    this.checkFence({ workflowId, guard });
 
     // Drop the listed steps from the workflow's step map. The DAG executor
     // re-creates them on the next run() — we don't keep "pending" stubs

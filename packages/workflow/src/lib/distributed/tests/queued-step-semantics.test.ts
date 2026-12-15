@@ -794,6 +794,60 @@ describe("adopting settled outcomes — a crashed coordinator's settled task is 
     expect(box.result).toBeUndefined();
   });
 
+  it("losing the lease during resume preserves both the checkpoint and queued outcome", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const queue = new InMemoryStepQueue({ clock });
+    const wf = workflow<number>({ name: "resume-lease" })
+      .step("s", ({ input }) => input + 1)
+      .build();
+    const workflowId = "lease";
+    await createWorkflowRunner({ storage, clock }).run({ workflow: wf, workflowId, input: 1 });
+    const taskId = await queue.enqueue({ workflowId, stepName: "s", run: 1, input: 1 });
+    const [task] = await queue.claim({ workerId: "w", limit: 1 });
+    await queue.complete({ taskId, claimToken: task!.claimToken!, result: 2, durationMs: 1 });
+    const runner = createWorkflowRunner({
+      storage,
+      clock,
+      stepExecutor: new StepQueueExecutor({ stepQueue: queue, storage, clock }),
+    });
+    const snapshot = queue.settledTaskIds.bind(queue);
+    queue.settledTaskIds = async (params) => {
+      const ids = await snapshot(params);
+      clock.advance(30_001);
+      const other = await storage.tryLock({ workflowId, lockDurationMs: 30_000 });
+      expect(other.acquired).toBe(true);
+      return ids;
+    };
+    await expect(runner.resume({ workflow: wf, workflowId, fromStep: "s" })).rejects.toMatchObject({
+      _tag: "FenceTokenMismatchError",
+    });
+    const state = await storage.loadWorkflow(workflowId);
+    expect(state?.status).toBe("completed");
+    expect(state?.steps.s?.result).toBe(2);
+    expect((await queue.get(taskId))?.consumedAt).toBeUndefined();
+  });
+
+  it("a delayed reset cleanup cannot consume a new outcome in the same slot", async () => {
+    const queue = new InMemoryStepQueue();
+    const executor = new StepQueueExecutor({
+      stepQueue: queue,
+      storage: new InMemoryWorkflowStorage(),
+    });
+    const settle = async () => {
+      const taskId = await queue.enqueue({ workflowId: "r", stepName: "s", input: 1, run: 1 });
+      const [task] = await queue.claim({ workerId: "w", limit: 1 });
+      await queue.complete({ taskId, claimToken: task!.claimToken!, result: 1, durationMs: 1 });
+      return taskId;
+    };
+    const first = await settle();
+    const discard = await executor.prepareDiscardSettled({ workflowId: "r", stepNames: ["s"] });
+    expect(await queue.consume({ taskId: first })).toBe(true);
+    const replacement = await settle();
+    await discard();
+    expect((await queue.get(replacement))?.consumedAt).toBeUndefined();
+  });
+
   it("discardSettled (runner.resume) consumes a leftover so a reset step runs again", async () => {
     const clock = FakeWallClock.create(0);
     const storage = new InMemoryWorkflowStorage({ clock });

@@ -14,6 +14,8 @@ import { InMemoryMemoryStore } from "../../memory/in-memory-memory-store.ts";
 import type { LLMProvider } from "../../llm-provider.ts";
 import type { Message } from "../../message.ts";
 import { isReferenceDataMessage } from "../../reference-data.ts";
+import { tool } from "../../tool.ts";
+import { z } from "zod";
 
 function recordingLLM(): { llm: LLMProvider; calls: Message[][] } {
   const calls: Message[][] = [];
@@ -63,6 +65,59 @@ describe("LocalAgent — client context", () => {
     expect(messages[1]!.content).toContain('<reference-data source="client-context">');
     expect(messages[1]!.content).toContain("Job J-12 is blocked at customs.");
     expect(messages[2]!.content).toBe("Why is this one late?");
+  });
+
+  it("uses per-call namespace and resource for the resolver and tool on invoke and stream", async () => {
+    const scopes: unknown[] = [];
+    const contextScopes: unknown[] = [];
+    let calls = 0;
+    const scopedTool = tool({
+      name: "inspect_scope",
+      description: "Read the current scope",
+      parameters: z.object({}),
+      execute: async (_input, ctx) => {
+        scopes.push(ctx?.scope);
+        return "scope read";
+      },
+    });
+    const llm: LLMProvider = {
+      chat: async (params) => {
+        if (params.messages.at(-1)?.role === "tool")
+          return { content: "done", finishReason: "stop" };
+        calls++;
+        return {
+          content: null,
+          finishReason: "tool_calls",
+          toolCalls: [{ id: `scope-${calls}`, name: "inspect_scope", input: {} }],
+        };
+      },
+    };
+    const agent = new LocalAgent({
+      agent: { name: "scope", llm, tools: { inspect_scope: scopedTool } },
+      runner: createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }),
+      memory: new InMemoryMemoryStore(),
+      namespaceId: "configured-tenant",
+      resourceId: "configured-user",
+      clientContext: {
+        resolve: ({ namespaceId, resourceId }) => {
+          contextScopes.push({ namespaceId, resourceId });
+          return "scoped view";
+        },
+      },
+    });
+    const opts = { namespaceId: "requested-tenant", resourceId: "requested-user" };
+
+    await agent.invoke({ task: "inspect", clientContext: { page: "/" } }, opts);
+    await agent.stream({ task: "inspect", clientContext: { page: "/" } }, opts).text;
+
+    expect(contextScopes).toEqual([
+      { namespaceId: "requested-tenant", resourceId: "requested-user" },
+      { namespaceId: "requested-tenant", resourceId: "requested-user" },
+    ]);
+    expect(scopes).toEqual([
+      expect.objectContaining({ namespaceId: "requested-tenant", resourceId: "requested-user" }),
+      expect.objectContaining({ namespaceId: "requested-tenant", resourceId: "requested-user" }),
+    ]);
   });
 
   it("resolves per thread turn and keeps the context out of the thread's history", async () => {

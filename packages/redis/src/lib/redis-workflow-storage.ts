@@ -193,6 +193,7 @@ const FENCED_TRANSITION_STATUS_LUA = fencedLua(TRANSITION_STATUS_LUA);
 const FENCED_HASH_FIELD_CAS_LUA = fencedLua(HASH_FIELD_CAS_LUA);
 const FENCED_START_FRESH_RUN_LUA = fencedLua(START_FRESH_RUN_LUA);
 const FENCED_APPEND_ENTRY_LUA = fencedLua(APPEND_ENTRY_LUA);
+const FENCED_RESET_STEPS_LUA = fencedLua(RESET_STEPS_LUA);
 const FENCED_APPEND_PENDING_LUA = fencedLua(APPEND_PENDING_LUA);
 const FENCED_COMPLETE_PENDING_LUA = fencedLua(COMPLETE_PENDING_LUA);
 const FENCED_DISCARD_ENTRIES_LUA = fencedLua(DISCARD_ENTRIES_LUA);
@@ -2436,7 +2437,7 @@ export class RedisWorkflowStorage
    * their compensation ledger, and a terminal run moves back to `running`
    * — one script, compare-and-set against the rows read first.
    */
-  async resetSteps({ workflowId, stepNames }: ResetStepsParams): Promise<void> {
+  async resetSteps({ workflowId, stepNames, guard }: ResetStepsParams): Promise<void> {
     if (stepNames.length === 0) return;
     const wfKey = this.keys.wf(workflowId);
     const reset = new Set(stepNames);
@@ -2451,19 +2452,21 @@ export class RedisWorkflowStorage
         if (step.compensationStatus === undefined) continue;
         ledgerSwaps.push(name, json, this.serializeStepState(withoutCompensationLedger(step)));
       }
-      const reply = (await this.redis.eval(
-        RESET_STEPS_LUA,
-        2,
-        wfKey,
-        this.keys.journalSteps(workflowId),
-        wfKey,
-        this.keys.journalBase(workflowId),
-        run,
-        this.serializeDate(this.clock.now()),
-        String(stepNames.length),
-        ...stepNames,
-        ...ledgerSwaps,
-      )) as [number, string[]?, IndexSnapshot?];
+      const reply = (await this.evalFenced({
+        script: FENCED_RESET_STEPS_LUA,
+        workflowId,
+        guard,
+        keys: [wfKey, this.keys.journalSteps(workflowId)],
+        args: [
+          wfKey,
+          this.keys.journalBase(workflowId),
+          run,
+          this.serializeDate(this.clock.now()),
+          String(stepNames.length),
+          ...stepNames,
+          ...ledgerSwaps,
+        ],
+      })) as [number, string[]?, IndexSnapshot?];
       const outcome = Number(reply[0]);
       if (outcome === -1) throw new Error(`Workflow ${workflowId} not found`);
       if (outcome === 0) continue;

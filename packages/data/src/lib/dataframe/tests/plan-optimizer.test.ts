@@ -165,6 +165,25 @@ describe("optimizer — filter pushdown", () => {
   });
 });
 
+describe("optimizer — outer join predicate pushdown", () => {
+  it("keeps nullable-side predicates above a left join", async () => {
+    const left = DataFrame.fromArray([{ id: 1 }, { id: 2 }]);
+    const right = DataFrame.fromArray([{ id: 1, v: 0 }]);
+    const filtered = left.join(right, { on: "id", type: "left" }).filter(col("v").gt(0));
+    const optimized = optimizePlan((filtered as any).plan);
+
+    expect(optimized._tag).toBe("Filter");
+    expect((optimized as any).input._tag).toBe("Join");
+    expect(await filtered.collect()).toEqual([]);
+    expect(
+      await left
+        .join(right, { on: "id", type: "left" })
+        .filter((row: any) => row.v > 0)
+        .collect(),
+    ).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Filter split at Join
 // ---------------------------------------------------------------------------

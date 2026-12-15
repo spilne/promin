@@ -1067,7 +1067,11 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
    * journals the result, so the retrievers run once per delegated call.
    */
   async prepareTurn(input: AgentInput): Promise<PreparedTurn> {
-    const { input: turnInput } = await this.turnInput(input);
+    const { input: turnInput } = await this.turnInput({
+      input,
+      namespaceId: this.config.namespaceId,
+      resourceId: this.config.resourceId,
+    });
     return { agentId: this.agentId(), input: turnInput };
   }
 
@@ -1085,6 +1089,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   }): ReturnType<typeof agentAction> {
     return this.oneShotWorkflow({
       namespaceId: this.config.namespaceId,
+      resourceId: this.config.resourceId,
       bus: params.bus ?? new SessionEventBus(),
       signal: params.signal,
       ...(params.approvalIndex && { approvalIndex: params.approvalIndex }),
@@ -1137,6 +1142,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
 
   private oneShotWorkflow(params: {
     namespaceId: string | undefined;
+    resourceId: string | undefined;
     securityContext?: RunSecurityContext;
     bus: SessionEventBus;
     signal: AbortSignal;
@@ -1149,8 +1155,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     // Tools come from buildTools so the network tools auto-attach for
     // one-shot invoke too. No threadId here (one-shot is stateless), so
     // the layered memory tool stays off for invoke.
-    const { namespaceId } = params;
-    const resourceId = this.config.resourceId;
+    const { namespaceId, resourceId } = params;
     const engine: AgentEngineConfig<TOutput> = {
       ...this.config.agent,
       ...this.blobAwareLlm(namespaceId),
@@ -1195,13 +1200,16 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
    * input as a fenced reference-data message right before the task, so a
    * replay sees the same context without searching again.
    */
-  private async turnInput(
-    input: AgentInput,
-    securityContext?: RunSecurityContext,
-  ): Promise<{
+  private async turnInput(params: {
+    input: AgentInput;
+    securityContext?: RunSecurityContext;
+    namespaceId: string | undefined;
+    resourceId: string | undefined;
+  }): Promise<{
     input: TurnInput;
     retrieverFailures: ReadonlyArray<RetrieverFailure>;
   }> {
+    const { input, namespaceId, resourceId, securityContext } = params;
     const knowledge = await buildRetrieverContext({
       retrievers: this.config.retrievers,
       query: contentText(input.task),
@@ -1211,7 +1219,8 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     const viewing = await buildClientContext({
       config: this.config.clientContext,
       clientContext: input.clientContext,
-      ...(this.config.namespaceId !== undefined && { namespaceId: this.config.namespaceId }),
+      ...(namespaceId !== undefined && { namespaceId }),
+      ...(resourceId !== undefined && { resourceId }),
       ...(securityContext !== undefined && { securityContext }),
     });
     const messages: Message[] = [...(input.messages ?? [])];
@@ -1233,6 +1242,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     bus.subscribe((e) => recordEvent(capture, e));
 
     const namespaceId = opts?.namespaceId ?? this.config.namespaceId;
+    const resourceId = opts?.resourceId ?? this.config.resourceId;
     const input = await this.offloadInput({ input: params.input, namespaceId });
     const securityContext =
       opts?.securityContext === undefined
@@ -1240,9 +1250,13 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         : normalizeRunSecurityContext(opts.securityContext);
     // A one-shot run counts against its namespace's budget (it has no thread).
     const budgets = namespaceId !== undefined ? this.config.budgets : undefined;
-    const wf = this.oneShotWorkflow({
+    const scope = {
       namespaceId,
+      resourceId,
       ...(securityContext !== undefined && { securityContext }),
+    };
+    const wf = this.oneShotWorkflow({
+      ...scope,
       bus,
       signal: capture.abort.signal,
       ...(opts?.onApprovalRequired && {
@@ -1283,7 +1297,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     }
     const ceiling =
       budgets && namespaceId !== undefined ? await admitTurn({ budgets, namespaceId }) : undefined;
-    const prepared = await this.turnInput(input, securityContext);
+    const prepared = await this.turnInput({ input, ...scope });
     emitRetrieverFailures({ bus, failures: prepared.retrieverFailures });
     return (await this.config.runner.run({
       workflow: wf,

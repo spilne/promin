@@ -47,7 +47,8 @@ export type FenceToken = string;
  * `heartbeat`, `releaseLock` (a stale token releases nothing),
  * `saveStepAttempt`, `checkpointStep`, `beginCompensation`,
  * `saveStepCompensation`, and the journal writes `appendEntry`,
- * `appendPendingEntry`, `completePendingEntry` and `discardJournalEntries`.
+ * `appendPendingEntry`, `completePendingEntry`, `discardJournalEntries`,
+ * and `resetSteps`.
  */
 export interface FenceGuard {
   readonly fenceToken?: FenceToken;

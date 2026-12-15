@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { THIRD_PARTY_VERSIONS, toPackageName, ScaffoldError } from "../scaffold.ts";
 import {
   outputPath,
@@ -66,6 +67,23 @@ describe("renderTemplate", () => {
     const dockerfile = files.find((f) => f.path === "Dockerfile")!.content;
     expect(dockerfile).toContain('"start"]');
     JSON.parse(files.find((f) => f.path === "tsconfig.json")!.content);
+  });
+
+  it("escapes quoted and backslashed display names in the generated TypeScript config", async () => {
+    const projectName = 'My "Demo" \\ App';
+    const files = await renderTemplate({ variables: { ...variables, projectName } });
+    const config = files.find((f) => f.path === "promin.config.ts")!.content;
+    const transpiled = ts.transpileModule(config, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext },
+      reportDiagnostics: true,
+    });
+
+    expect(
+      transpiled.diagnostics?.filter(
+        (diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error,
+      ),
+    ).toEqual([]);
+    expect(config).toContain(`name: ${JSON.stringify(projectName)},`);
   });
 });
 

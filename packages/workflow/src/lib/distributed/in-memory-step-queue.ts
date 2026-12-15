@@ -389,6 +389,20 @@ export class InMemoryStepQueue implements StepQueue {
     return true;
   }
 
+  async settledTaskIds(params: {
+    workflowId: string;
+    stepNames: readonly string[];
+  }): Promise<string[]> {
+    const ids: string[] = [];
+    for (const stepName of params.stepNames) {
+      const id = this.activeByKey.get(this.activeKey(params.workflowId, stepName));
+      if (id === undefined) continue;
+      const task = this.tasks.get(id);
+      if (task?.status === "completed" || task?.status === "failed") ids.push(id);
+    }
+    return ids;
+  }
+
   async consumeSettled(params: {
     workflowId: string;
     stepNames: readonly string[];

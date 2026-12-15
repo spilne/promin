@@ -173,7 +173,7 @@ export async function resetStepsUnderLock(params: {
   }
   const guard = lock.token !== undefined ? { fenceToken: lock.token } : undefined;
   try {
-    await storage.resetSteps({ workflowId, stepNames });
+    await storage.resetSteps({ workflowId, stepNames, guard });
   } finally {
     await storage.releaseLock({ workflowId, guard }).catch(() => {});
   }
