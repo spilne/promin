@@ -814,6 +814,21 @@ async function resolveDeclaredSecrets(
   return out;
 }
 
+/** The completed stages of the compact fluent tool definition. */
+export interface ToolDefinitionBuilder<TInput> {
+  execute<TOutput>(
+    callback: (input: TInput, ctx?: ToolExecuteContext) => TOutput | Promise<TOutput>,
+  ): AgentTool<TInput, TOutput>;
+}
+
+export interface NamedToolBuilder {
+  description(description: string): DescribedToolBuilder;
+}
+
+export interface DescribedToolBuilder {
+  input<TInput>(schema: z.ZodType<TInput>): ToolDefinitionBuilder<TInput>;
+}
+
 /**
  * Identity helper that infers `TInput` and `TOutput` from the Zod `parameters`
  * schema and the `execute` return type, giving full type-safety on the callback.
@@ -828,10 +843,38 @@ async function resolveDeclaredSecrets(
  * });
  * ```
  */
+export function tool<TInput, TOutput, Name extends string>(
+  config: AgentTool<TInput, TOutput> & { name: Name },
+): AgentTool<TInput, TOutput> & { name: Name };
+/** Start an immutable tool definition. The input schema types the execute callback. */
+export function tool(name: string): NamedToolBuilder;
+/** Keep explicit type arguments and ReturnType<typeof tool> on the object form. */
 export function tool<TInput, TOutput>(
   config: AgentTool<TInput, TOutput>,
-): AgentTool<TInput, TOutput> {
-  return config;
+): AgentTool<TInput, TOutput>;
+export function tool<TInput, TOutput>(
+  configOrName: AgentTool<TInput, TOutput> | string,
+): AgentTool<TInput, TOutput> | NamedToolBuilder {
+  if (typeof configOrName !== "string") return configOrName;
+  const name = configOrName;
+  return {
+    description(description) {
+      return {
+        input(parameters) {
+          return {
+            execute(callback) {
+              return {
+                name,
+                description,
+                parameters,
+                execute: async (input, ctx) => callback(input, ctx),
+              };
+            },
+          };
+        },
+      };
+    },
+  };
 }
 
 export interface ApprovalDecision {

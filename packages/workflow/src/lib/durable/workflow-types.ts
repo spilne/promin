@@ -161,6 +161,7 @@ export type WorkflowErrorOf<W> = W extends Workflow<any, any, infer E> ? E : nev
  * @internal
  */
 export interface WorkflowDefinitionInternals {
+  readonly parseInput?: (value: unknown) => unknown;
   readonly steps: ReadonlyArray<StepDefinition>;
   readonly type?: string;
   readonly metadata?: Record<string, unknown>;
@@ -440,6 +441,8 @@ export interface CompensateConfig {
 
 /** Parameters of `workflow()`. */
 export interface WorkflowParams<Input> {
+  /** Pure synchronous validation of original input on execution and resume. */
+  readonly parseInput?: (value: unknown) => Input;
   readonly name: string;
   readonly hooks?: WorkflowHooks;
   readonly type?: string;

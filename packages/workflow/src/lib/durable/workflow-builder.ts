@@ -1031,6 +1031,7 @@ export class WorkflowBuilder<
     const steps = stepsToArray(this.s.steps);
     const definition: WorkflowDefinitionInternals = {
       steps,
+      ...(config.parseInput && { parseInput: config.parseInput }),
       type: config.type,
       metadata: config.metadata,
       retry: config.retry,
@@ -1132,7 +1133,27 @@ export class WorkflowBuilder<
 // Constructor functions
 // ---------------------------------------------------------------------------
 
-export function workflow<Input>(params: WorkflowParams<Input>): WorkflowBuilder<Input> {
+// Only a fresh, named workflow can change its input type. Once the first
+// step or version has captured Input, the rest of the chain stays typed.
+export class NamedWorkflowBuilder<Input> extends WorkflowBuilder<Input> {
+  constructor(private readonly workflowName: string) {
+    super({
+      config: { name: workflowName, onVersionMismatch: "strict" },
+      steps: emptySteps(),
+      lastStepName: null,
+    });
+  }
+
+  /** Parse the original input before each execution or resume. Use a pure, synchronous schema. */
+  input<T>(schema: { parse(value: unknown): T }): WorkflowBuilder<T> {
+    return workflow({ name: this.workflowName, parseInput: (value) => schema.parse(value) });
+  }
+}
+
+export function workflow<Input>(name: string): NamedWorkflowBuilder<Input>;
+export function workflow<Input>(params: WorkflowParams<Input>): WorkflowBuilder<Input>;
+export function workflow<Input>(params: WorkflowParams<Input> | string): WorkflowBuilder<Input> {
+  if (typeof params === "string") return new NamedWorkflowBuilder<Input>(params);
   if (params.onVersionMismatch === "drain" && !params.previousVersions?.length) {
     throw new WorkflowError({
       workflowId: "",

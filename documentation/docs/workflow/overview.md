@@ -58,6 +58,28 @@ answered from storage instead of running twice. For durable state, replace
 
 ## Fluent authoring
 
+Use `workflow<Order>("checkout")` if you already know the input type. To
+validate incoming data and infer the input type, start with a name and call
+`.input(schema)` before adding steps. Any synchronous schema with a
+`parse(value)` method works, including Zod.
+
+```ts
+import { workflow } from "@promin/workflow";
+import { z } from "zod";
+
+const greet = workflow("greet")
+  .input(z.object({ name: z.string().trim().min(1) }))
+  .step("welcome", ({ input }) => `Hello, ${input.name}!`);
+
+const greeting = await greet.execute({ name: " Ada " });
+```
+
+The runner parses the original input before steps execute, including on
+resume. It stores the original input and skips parsing when returning a
+completed result. Use a deterministic parser without side effects. A rejected
+input fails the run before any step executes. The object form accepts
+`workflow({ name, parseInput })` alongside versioning and retry settings.
+
 A step function returns an `Eff` (typed failures, retried per policy), a
 Promise or a plain value, so plain async code needs no wrapping. Reusable
 runs of steps are fragments, and a bound workflow carries its runner:

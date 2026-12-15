@@ -12,6 +12,7 @@ import type { WorkersProvider } from "../routes/workers.ts";
 import { ZoryaServerBuilder } from "../server-builder.ts";
 import { ZoryaInsecureConfigError, type Logger, type ZoryaServerConfig } from "../server-config.ts";
 import { ZoryaServer } from "../server.ts";
+import { zorya } from "../../index.ts";
 import type { RetainedSubagents, ZoryaAgents } from "../services/agents/index.ts";
 import type { ZoryaDags } from "../services/dags/index.ts";
 import type { ZoryaEvals } from "../services/evals/index.ts";
@@ -56,11 +57,27 @@ afterEach(async () => {
 describe("ZoryaServer.builder()", () => {
   it("returns a ZoryaServerBuilder", () => {
     expect(ZoryaServer.builder()).toBeInstanceOf(ZoryaServerBuilder);
+    expect(zorya()).toBeInstanceOf(ZoryaServerBuilder);
+  });
+
+  it("forks a builder without sharing later configuration changes", () => {
+    const original = ZoryaServer.builder()
+      .workflows(localWorkflows())
+      .insecure()
+      .channel({ id: "base" });
+    const branch = original.fork().channel({ id: "branch" });
+
+    expect(original.buildConfig().channels?.map(({ id }) => id)).toEqual(["base"]);
+    expect(branch.buildConfig().channels?.map(({ id }) => id)).toEqual(["base", "branch"]);
+
+    original.channel({ id: "later" });
+    expect(branch.buildConfig().channels?.map(({ id }) => id)).toEqual(["base", "branch"]);
   });
 
   it("requires workflows", () => {
     expect(() => ZoryaServer.builder().insecure().build()).toThrow("workflows() is required");
     expect(() => ZoryaServer.builder().buildConfig()).toThrow("workflows() is required");
+    expect(() => zorya().buildConfig()).toThrow("workflows() is required");
   });
 
   it("sets every config field", () => {

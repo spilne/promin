@@ -182,6 +182,10 @@ import type {
   ThreadSummary,
 } from "./types.ts";
 
+function asAgentInput(input: AgentInput | string): AgentInput {
+  return typeof input === "string" ? { task: input } : input;
+}
+
 export interface LocalAgentConfig<TOutput = any> {
   /**
    * Engine settings every turn runs with — the `agentAction` config minus
@@ -516,20 +520,23 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
 
   // --- One-shot ---------------------------------------------------------
 
-  async invoke(input: AgentInput, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
+  async invoke(
+    input: AgentInput | string,
+    opts?: AgentInvokeOpts,
+  ): Promise<AgentRunOutput<TOutput>> {
     const capture = makeCapture(opts);
     const result = await this.runOnce({
-      input,
+      input: asAgentInput(input),
       ...(opts && { opts }),
       capture,
     });
     return resolvedOutput<TOutput>({ result, capture });
   }
 
-  stream(input: AgentInput, opts?: AgentInvokeOpts): AgentRunOutput<TOutput> {
+  stream(input: AgentInput | string, opts?: AgentInvokeOpts): AgentRunOutput<TOutput> {
     const capture = makeCapture(opts);
     return liveOutput<TOutput>({
-      promise: this.runOnce({ input, ...(opts && { opts }), capture }),
+      promise: this.runOnce({ input: asAgentInput(input), ...(opts && { opts }), capture }),
       capture,
     });
   }
@@ -616,7 +623,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
   async thread(
     threadId: string,
     opts: ThreadOptions = {},
-  ): Promise<AgentThread<AgentInput, TOutput>> {
+  ): Promise<AgentThread<AgentInput | string, TOutput>> {
     const scope = this.resolveTurnContext(opts);
     const { namespaceId, resourceId, securityContext } = scope;
     if (!namespaceId) {
@@ -723,7 +730,7 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
       readonly namespaceId?: string;
       readonly resourceId?: string;
     } = {},
-  ): Promise<AgentThread<AgentInput, TOutput>> {
+  ): Promise<AgentThread<AgentInput | string, TOutput>> {
     const memory = this.config.memory;
     if (!memory) throw new Error("LocalAgent.forkThread requires a MemoryStore");
     if (!newThreadId || newThreadId === parentThreadId) {
@@ -1454,20 +1461,20 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     };
   }
 
-  async send(input: AgentInput, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
+  async send(input: AgentInput | string, opts?: AgentInvokeOpts): Promise<AgentRunOutput<TOutput>> {
     const capture = makeCapture(opts);
     const result = await this.runTurn({
-      input,
+      input: asAgentInput(input),
       ...(opts && { opts }),
       capture,
     });
     return resolvedOutput<TOutput>({ result, capture });
   }
 
-  stream(input: AgentInput, opts?: AgentInvokeOpts): AgentRunOutput<TOutput> {
+  stream(input: AgentInput | string, opts?: AgentInvokeOpts): AgentRunOutput<TOutput> {
     const capture = makeCapture(opts);
     return liveOutput<TOutput>({
-      promise: this.runTurn({ input, ...(opts && { opts }), capture }),
+      promise: this.runTurn({ input: asAgentInput(input), ...(opts && { opts }), capture }),
       capture,
     });
   }

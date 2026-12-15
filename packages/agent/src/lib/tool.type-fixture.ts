@@ -71,6 +71,30 @@ const _bareTool = tool({
 });
 void _bareTool;
 
+// Fluent tool builder stages are required and infer both ends of execute.
+const _fluent = tool("search")
+  .description("Search records.")
+  .input(z.object({ query: z.string() }))
+  .execute(({ query }) => query.length);
+const _fluentInput: string = _fluent.parameters.parse({ query: "x" }).query;
+const _fluentOutput: Promise<number> = _fluent.execute({ query: "x" });
+void _fluentInput;
+void _fluentOutput;
+
+// @ts-expect-error description is required before input
+tool("incomplete").input(z.object({}));
+// @ts-expect-error execute is required before a tool is produced
+const unfinished: typeof _fluent = tool("x").description("x").input(z.object({}));
+void unfinished;
+const wrongInput = tool("wrongInput")
+  .description("Bad input.")
+  .input(z.object({ query: z.string() }));
+// @ts-expect-error execute receives the schema's inferred input
+wrongInput.execute(({ missing }) => missing);
+// @ts-expect-error the returned tool keeps its inferred output type
+const _wrongOutput: Promise<string> = _fluent.execute({ query: "x" });
+void _wrongOutput;
+
 // ─── Limits of compile-time enforcement ────────────────────────────────
 // TS parameter variance is permissive — declaring `ctx?: ScopedToolContext`
 // or `ctx: ScopedToolContext` (instead of ElevatedToolContext) inside an

@@ -31,6 +31,9 @@ type ErrorOf<B> = B extends WorkflowBuilder<any, any, any, infer E> ? E : never;
 class Declined extends TaggedError("Declined")<{ readonly reason: string }>() {}
 
 const base = workflow<{ id: string }>({ name: "fluent-fixture" });
+const namedBase = workflow<{ id: string }>("fluent-name-fixture");
+const namedStep = namedBase.step("len", ({ input }) => input.id.length);
+assertType<Equal<CurrentOf<typeof namedStep>, number>>(true);
 
 // ---------------------------------------------------------------------------
 // 1. Step bodies
@@ -130,3 +133,12 @@ const bound = createWorkflowApp({ storage: new InMemoryWorkflowStorage() }).work
 export const _boundRun: Promise<number> = bound.run({ workflowId: "w", input: { id: "x" } });
 // @ts-expect-error — input is typed by the workflow
 bound.run({ workflowId: "w", input: { id: 1 } });
+
+const parsed = workflow("parsed")
+  .input({ parse: (value: unknown) => ({ id: String(value) }) })
+  .step("id", ({ input }) => input.id.length);
+assertType<Equal<CurrentOf<typeof parsed>, number>>(true);
+// @ts-expect-error The schema fixes the input type before the first step.
+parsed.execute({ id: 1 });
+// @ts-expect-error Existing step callbacks have already captured the input type.
+parsed.input({ parse: String });

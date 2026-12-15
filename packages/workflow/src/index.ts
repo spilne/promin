@@ -18,7 +18,12 @@
 // ---------------------------------------------------------------------------
 
 // Authoring
-export { workflow, flow, type WorkflowBuilder } from "./lib/durable/workflow-builder.ts";
+export {
+  workflow,
+  flow,
+  type NamedWorkflowBuilder,
+  type WorkflowBuilder,
+} from "./lib/durable/workflow-builder.ts";
 export { step, WorkflowFragment, type FragmentFits } from "./lib/durable/workflow-fragment.ts";
 export type {
   Workflow,

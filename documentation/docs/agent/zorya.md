@@ -75,7 +75,7 @@ A minimal host of your own:
 
 ```ts
 import { workflow } from "@promin/workflow";
-import { LocalWorkflows, ZoryaServer } from "@promin/zorya";
+import { LocalWorkflows, zorya } from "@promin/zorya";
 import { createSqliteZoryaStack } from "@promin/zorya/sqlite";
 
 const hello = workflow<{ name: string }>({ name: "hello" })
@@ -90,7 +90,7 @@ const workflows = new LocalWorkflows({
   definitions: { hello },
 });
 
-const server = ZoryaServer.builder()
+const server = zorya()
   .workflows(workflows)
   .apiKeys([process.env.ZORYA_API_KEY!])
   .build();
@@ -98,6 +98,11 @@ server.listen({ port: 4100 });
 await server.ready();
 process.on("SIGTERM", () => void server.stop().then(() => process.exit(0)));
 ```
+
+`zorya()` starts the same builder as `ZoryaServer.builder()`. Server setters
+update that builder in place. Use `base.fork()` before changing a preset.
+Each fork has independent settings and shares the services already attached
+to the base, including storage and runners.
 
 ## Architecture
 

@@ -6,6 +6,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 
 ## Table of contents
 
+- [Build an agent](#build-an-agent)
 - [Core concepts](#core-concepts)
 - [LocalAgent — conversations](#localagent--conversations)
   - [What the user is looking at](#what-the-user-is-looking-at)
@@ -43,6 +44,37 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 - [Observability](#observability)
 
 ---
+
+## Build an agent
+
+Start with a name and a model. Add tools when the model needs to call your code.
+
+```ts
+import { agent, openai, tool } from "@promin/agent";
+import { z } from "zod";
+
+const convert = tool("celsius")
+  .description("Convert Fahrenheit to Celsius.")
+  .input(z.object({ fahrenheit: z.number() }))
+  .execute(({ fahrenheit }) => ((fahrenheit - 32) * 5) / 9);
+
+const base = agent("weather").model(openai("gpt-4o")).maxSteps(4);
+const assistant = base.instructions("Give a short answer.").tools(convert).build();
+const result = await assistant.invoke("What is 68°F in Celsius?");
+console.log(await result.text);
+```
+
+Set `OPENAI_API_KEY` for this example. A preset like `base` can produce
+independent variants. Each `.tools(...tools)` adds tools by name and rejects
+duplicates. Use `.output(schema)` for typed structured output and
+`.configure({ budget, guardrails })` for other engine settings.
+
+Each `.build()` gets a fresh in-memory runner by default. Pass
+`.build({ runner, memory, namespaceId, approvals })` to use your own stores.
+Local agents accept a string for `invoke`, `stream` and thread turns. Use
+`{ task, messages }` for additional context. The object forms
+`new LocalAgent({...})` and `tool({...})` remain available, including tool
+settings such as `requireApproval` and `revalidate`.
 
 ## Core concepts
 

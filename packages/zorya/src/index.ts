@@ -1,7 +1,7 @@
 // Public API exports
 
 export { ZoryaServer } from "./server/server.ts";
-export { ZoryaServerBuilder } from "./server/server-builder.ts";
+export { ZoryaServerBuilder, zorya } from "./server/server-builder.ts";
 export { createZoryaFetchHandler, createZoryaNodeHandler } from "./server/http-adapters.ts";
 export { createZoryaOpenApiDocument, type ZoryaOpenApiOptions } from "./server/openapi.ts";
 export {

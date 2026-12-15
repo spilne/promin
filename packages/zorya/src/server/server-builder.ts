@@ -63,6 +63,13 @@ import {
 export class ZoryaServerBuilder {
   private config: Partial<ZoryaServerConfig> = {};
 
+  /** Create an independent builder branch with the configuration set so far. */
+  fork(): ZoryaServerBuilder {
+    const branch = new ZoryaServerBuilder();
+    branch.config = { ...this.config };
+    return branch;
+  }
+
   /** Required. Workflow execution and state: runs, definitions, triggers, metrics. */
   workflows(workflows: ZoryaWorkflows): this {
     return this.set({ workflows });
@@ -353,4 +360,9 @@ export class ZoryaServerBuilder {
     this.config = { ...this.config, ...fields };
     return this;
   }
+}
+
+/** Fluent shorthand for `ZoryaServer.builder()`. */
+export function zorya(): ZoryaServerBuilder {
+  return ZoryaServer.builder();
 }

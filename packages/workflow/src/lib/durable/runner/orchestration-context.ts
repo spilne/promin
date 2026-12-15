@@ -62,6 +62,7 @@ export interface RunLockOptions {
  * Built by `orchestrationContextFor()` for every run, drain and child.
  */
 export interface WorkflowOrchestrationContext {
+  readonly parseInput?: (value: unknown) => unknown;
   readonly storage: WorkflowStorage;
   readonly name: string;
   readonly version?: string;
@@ -181,6 +182,7 @@ export function orchestrationContextFor(params: {
     name: workflow.name,
     version: workflow.version,
     idempotency: workflow.idempotency,
+    parseInput: def.parseInput,
     type: def.type,
     metadata:
       params.metadata !== undefined ? { ...def.metadata, ...params.metadata } : def.metadata,

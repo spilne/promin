@@ -89,6 +89,13 @@ describe("StepSeq", () => {
 });
 
 describe("WorkflowBuilder state", () => {
+  it("accepts a workflow name directly and preserves the object form", () => {
+    const byName = workflow<number>("direct-name");
+    const byParams = workflow<number>({ name: "object-name" });
+    expect(byName.build().name).toBe("direct-name");
+    expect(byParams.build().name).toBe("object-name");
+  });
+
   it("a 5000-step chain appends in place: one backing array for every builder", () => {
     let b: WorkflowBuilder<number, any, any, any> = workflow<number>({ name: "long" });
     const builders: WorkflowBuilder<number, any, any, any>[] = [];
@@ -147,5 +154,38 @@ describe("WorkflowBuilder state", () => {
     expect(wf._definition.onVersionMismatch).toBe("strict");
     expect(b.build().version).toBeUndefined();
     expect(b.build().idempotency).toBeUndefined();
+  });
+});
+
+describe("workflow input schema", () => {
+  const schema = {
+    parse(value: unknown) {
+      if (typeof value !== "string" || !value.trim()) throw new Error("expected a name");
+      return value.trim();
+    },
+  };
+  it("validates before steps on direct and stored runs, preserving original input", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const runner = createWorkflowRunner({ storage });
+    const seen: string[] = [];
+    const builder = workflow("greet")
+      .input(schema)
+      .step("hello", ({ input }) => {
+        seen.push(input);
+        return "hi " + input;
+      });
+    expect(await builder.execute(" Eva ")).toBe("hi Eva");
+    const def = builder.build();
+    await storage.createWorkflow({ workflowId: "g", workflowName: "greet", input: " Sam " });
+    expect(
+      await runner.run({ workflow: def, workflowId: "g", input: "unused", useStoredInput: true }),
+    ).toBe("hi Sam");
+    expect((await storage.loadWorkflow("g"))?.input).toBe(" Sam ");
+    expect(await runner.run({ workflow: def, workflowId: "g", input: "" })).toBe("hi Sam");
+    await expect(runner.run({ workflow: def, workflowId: "bad", input: " " })).rejects.toThrow(
+      "expected a name",
+    );
+    expect((await storage.loadWorkflow("bad"))?.status).toBe("failed");
+    expect(seen).toEqual(["Eva", "Sam"]);
   });
 });

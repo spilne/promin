@@ -392,6 +392,7 @@ export {
   TurnKeyConflictError,
   ThreadTurnNotFoundError,
 } from "./agent/errors.ts";
+export { agent, AgentBuilder } from "./agent/agent-builder.ts";
 export type { LocalAgentConfig } from "./agent/local-agent.ts";
 
 export { frameTask } from "./agent/frame-task.ts";
@@ -903,6 +904,9 @@ export {
 export { agentToolJsonSchema, normalizeToolJsonSchema } from "./tool-json-schema.ts";
 export type {
   AgentTool,
+  NamedToolBuilder,
+  DescribedToolBuilder,
+  ToolDefinitionBuilder,
   ApprovalDecision,
   AutoApprove,
   ClientEffect,

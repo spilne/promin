@@ -166,6 +166,13 @@ try {
     "const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });",
     'const result = await runner.run({ workflow: flow, workflowId: "packed-1", input: 21 });',
     "if (result !== 42) throw new Error(`Packed workflow returned ${result}`);",
+    'const { agent, tool } = await import("@promin/agent");',
+    'const { z } = await import("zod");',
+    'const double = tool("double").description("Double a number").input(z.object({ n: z.number() })).execute(({ n }) => n * 2);',
+    'const bot = agent("helper").tools(double).model({ chat: async () => ({ content: "ok", finishReason: "stop" }) }).build();',
+    'if (await (await bot.invoke("hello")).text !== "ok") throw new Error("Packed agent invocation failed");',
+    'const parsed = workflow("parsed").input(z.object({n:z.number()})).step("compute", ({input}) => double.execute(input));',
+    'if (await parsed.execute({n:21}) !== 42) throw new Error("Packed typed workflow failed");',
   ];
   await writeFile(join(packed.directory, "smoke.mjs"), [...imports, ...runtimeCheck].join("\n"));
   await writeFile(
@@ -196,6 +203,21 @@ try {
     join(packed.directory, "consumer.ts"),
     [
       'import { workflow } from "@promin/workflow";',
+      'import { agent, tool, type LLMProvider } from "@promin/agent";',
+      'import { z } from "zod";',
+      // Intermediate builders must also be nameable when a library exports presets.
+      'export const named = workflow("named");',
+      'export const described = tool("double").description("Double a number");',
+      "export const typed = described.input(z.object({n:z.number()}));",
+      "export const double = typed.execute(({n}) => n * 2);",
+      'export const parsed = named.input(z.object({n:z.number()})).step("compute", ({input}) => double.execute(input));',
+      "declare const model: LLMProvider;",
+      'export const preset = agent("helper").model(model).tools(double);',
+      'const answer: Promise<string> = preset.build().invoke("hello").then(run => run.text);',
+      "// @ts-expect-error the builder requires a provider",
+      'agent("missing").build();',
+      "// @ts-expect-error schema input must survive the package boundary",
+      'void parsed.execute({n:"wrong"});',
       'import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";',
       'import { succeed } from "@spilne/perfect-core";',
       'export const flow = workflow<number>({ name: "consumer" }).step("double", ({ input }) => succeed(input * 2)).build();',

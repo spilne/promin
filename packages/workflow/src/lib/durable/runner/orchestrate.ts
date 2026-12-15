@@ -846,6 +846,41 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
     });
   }
 
+  // Parse after admission and terminal replay, before any user step. Keep
+  // stored input unchanged so normalization never compounds across resumes.
+  if (ctx.parseInput) {
+    try {
+      input = ctx.parseInput(input);
+      if (input instanceof Promise) {
+        void input.catch(() => {});
+        throw new Error("expected a synchronous input parser");
+      }
+      cycle.phase.input = input;
+    } catch (cause) {
+      const error = new WorkflowError({
+        workflowId,
+        message: `Invalid input for workflow "${ctx.name}": ${errorMessage(cause)}`,
+      });
+      return rollBackAndFail({
+        ctx,
+        lock,
+        clock,
+        workflowId,
+        input: cycle.phase.input,
+        dagNodes,
+        guard,
+        workflowStartTime,
+        error,
+        errorMsg: error.message,
+        errorTag: error._tag,
+        resumed: false,
+        cancelled: false,
+        failureSink: cycle.params.failureSink,
+        traceRef,
+      });
+    }
+  }
+
   // The deadline runs from the run's persisted start, so a resume after a
   // sleep or signal wait does not restart it.
   const deadlineMs =

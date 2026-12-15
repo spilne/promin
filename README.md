@@ -22,36 +22,27 @@ A `LocalAgent` with one typed tool and a conversation thread. Each `send` is one
 <!-- @embed examples/agent-quickstart.ts -->
 
 ```ts
-import { InMemoryMemoryStore, LocalAgent, openai, tool } from "@promin/agent";
-import { createWorkflowRunner, InMemoryWorkflowStorage } from "@promin/workflow";
+import { agent, InMemoryMemoryStore, openai, tool } from "@promin/agent";
 import { z } from "zod";
 
 const apiKey = process.env.OPENAI_API_KEY;
 if (!apiKey) throw new Error("Set OPENAI_API_KEY before running bun run demo:agent");
 
-const currentTime = tool({
-  name: "currentTime",
-  description: "Get the current UTC time.",
-  parameters: z.object({}),
-  execute: async () => new Date().toISOString(),
-});
+const currentTime = tool("currentTime")
+  .description("Get the current UTC time.")
+  .input(z.object({}))
+  .execute(() => new Date().toISOString());
 
-const agent = new LocalAgent({
-  agent: {
-    name: "quickstart-agent",
-    llm: openai(process.env.OPENAI_MODEL ?? "gpt-4o", { apiKey }),
-    systemPrompt: "Answer clearly. Use the currentTime tool when asked for the time.",
-    tools: { currentTime },
-  },
-  runner: createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }),
-  memory: new InMemoryMemoryStore(),
-  namespaceId: "quickstart",
-});
+const assistant = agent("quickstart-agent")
+  .model(openai(process.env.OPENAI_MODEL ?? "gpt-4o", { apiKey }))
+  .instructions("Answer clearly. Use the currentTime tool when asked for the time.")
+  .tools(currentTime)
+  .build({ memory: new InMemoryMemoryStore(), namespaceId: "quickstart" });
 
-const thread = await agent.thread("first-conversation", { resourceId: "demo-user" });
-const first = await thread.send({ task: "What time is it in UTC?" });
+const thread = await assistant.thread("first-conversation", { resourceId: "demo-user" });
+const first = await thread.send("What time is it in UTC?");
 console.log(await first.text);
-const second = await thread.send({ task: "What did I ask you in my first message?" });
+const second = await thread.send("What did I ask you in my first message?");
 console.log(await second.text);
 ```
 
@@ -67,6 +58,19 @@ Next:
 - **Run the control plane.** `bun run build:ui && ZORYA_INSECURE=1 bun run demo:server`, then open `http://localhost:4100` to browse agents, threads, traces, approvals, workflows and evals.
 - **Follow the guide.** [Getting started](https://spilne.github.io/promin/docs/getting-started/) walks through agent, evals, Zorya and workflows, and [Concepts](https://spilne.github.io/promin/docs/getting-started/concepts) maps promin's terms to common agent-framework vocabulary.
 
+## Reusing a builder
+
+| Start with | How to reuse it |
+| --- | --- |
+| `agent(name)`, `tool(name)`, `workflow(name)`, `flow(name)`, `memoryProfile(options)` | Save a preset and chain from it. Each branch keeps its own settings. |
+| `zorya()` or `ZoryaServer.builder()` | Call `.fork()` before changing a preset. Forks share attached services. |
+| `ZoryaWorker.builder()`, `McpEndpoint.builder()`, `RecoveryStrategy.builder()`, `stateMachine(options)`, `machine(options)` | Setters change the builder in place. Create a fresh builder for each variant. |
+
+Use the object forms when assembling settings dynamically. For example,
+`tool({ name, description, parameters, execute, requireApproval: true })`
+adds approval to a tool. A fluent tool ends at `.execute(fn)`. Agents and
+durable workflows end at `.build()`.
+
 ## Durable workflows
 
 Agents run on `@promin/workflow`, and you can use it on its own: typed DAG steps, journaled steps, durable sleep and signals, child workflows, sagas, state machines, distributed workers and schedules.
@@ -76,7 +80,7 @@ import { createWorkflowRunner, InMemoryWorkflowStorage, workflow } from "@promin
 
 declare function submitCheck(input: { userId: string }): Promise<{ checkId: string }>;
 
-const kyc = workflow<{ userId: string }>({ name: "kyc" })
+const kyc = workflow<{ userId: string }>("kyc")
   .step("submit-check", ({ input }) => submitCheck(input))
   .waitForSignal<{ passed: boolean }>("result", {
     signalName: "check-done",
