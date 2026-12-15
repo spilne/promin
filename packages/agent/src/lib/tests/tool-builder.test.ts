@@ -28,4 +28,51 @@ describe("fluent tool builder", () => {
     expect(a.parameters).toBe(schema);
     expect(b.parameters).toBe(schema);
   });
+
+  test("configures options immutably after input", () => {
+    const input = z.object({ id: z.number() });
+    const base = tool("lookup").description("Look up.").input(input);
+    const configured = base.configure({ requireApproval: true, idempotent: true, timeoutMs: 250 });
+    const a = configured.execute(({ id }) => id);
+    const b = base.execute(({ id }) => id);
+    const c = configured.configure({ requireApproval: false }).execute(({ id }) => id);
+
+    expect(a).toMatchObject({ requireApproval: true, idempotent: true, timeoutMs: 250 });
+    expect(b).not.toHaveProperty("requireApproval");
+    expect(b).not.toHaveProperty("idempotent");
+    expect(b).not.toHaveProperty("timeoutMs");
+    expect(c.requireApproval).toBe(false);
+    expect(a.parameters).toBe(input);
+    expect(a.name).toBe("lookup");
+  });
+
+  test("ignores extra runtime keys passed to configure", () => {
+    const built = tool("safe")
+      .description("Safe.")
+      .input(z.object({}))
+      .configure({ name: "overridden", execute: "overridden", parameters: "overridden" } as never)
+      .execute(() => "ok");
+
+    expect(built.name).toBe("safe");
+    expect(typeof built.execute).toBe("function");
+    expect(built.parameters.parse({})).toEqual({});
+  });
+
+  test("rejects blank fluent names", () => {
+    expect(() => tool("  ")).toThrow(/name must not be blank/i);
+  });
+
+  test("supports zero argument tools and preserves async output", async () => {
+    const ping = tool("ping")
+      .description("Ping.")
+      .execute(async () => "pong");
+
+    const gated = tool("ping")
+      .description("Ping.")
+      .configure({ requireApproval: true })
+      .execute(() => "pong");
+    expect(gated.requireApproval).toBe(true);
+    expect(ping.parameters.parse({})).toEqual({});
+    await expect(ping.execute({})).resolves.toBe("pong");
+  });
 });

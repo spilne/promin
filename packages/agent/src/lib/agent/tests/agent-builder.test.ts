@@ -66,6 +66,14 @@ describe("agent presets", () => {
     expect(llm.calls[0]!.maxTokens).toBe(512);
   });
 
+  it("checks configured limits just like the dedicated setter", () => {
+    for (const maxSteps of [0, -1, 1.5, NaN, Infinity]) {
+      expect(() => agent("helper").configure({ maxSteps })).toThrow(
+        'Agent "helper" requires maxSteps to be a positive integer',
+      );
+    }
+  });
+
   it("rejects invalid settings and duplicate tools at the point of use", () => {
     expect(() => agent(" ")).toThrow("name");
     expect(() => agent("a").maxSteps(0)).toThrow("positive integer");

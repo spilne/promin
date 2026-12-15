@@ -67,6 +67,11 @@ const greet = workflow("greet")
 const greeting = await greet.execute({ name: " Ada " });
 ```
 
+For a one-off run, `flow("greet").input(schema)` supports the same chain.
+Both builders use fresh in-memory storage for each `.execute(input)`.
+To resume a run later, pass `.build()` to a runner with persistent storage
+and reuse the workflow ID.
+
 The runner parses the original input before steps execute, including on
 resume. It stores the original input and skips parsing when returning a
 completed result. Use a deterministic parser without side effects. A rejected

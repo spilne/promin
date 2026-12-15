@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type { RunPrincipalRef, RunSecurityContext } from "@promin/workflow";
 import type { SubAgentDelegation } from "./delegation/types.ts";
 import type { ToolAuditEntry, ToolAuditLogger } from "./tool-audit/types.ts";
@@ -814,8 +814,12 @@ async function resolveDeclaredSecrets(
   return out;
 }
 
-/** The completed stages of the compact fluent tool definition. */
+type ToolOptions = Pick<AgentTool, "requireApproval" | "idempotent" | "timeoutMs">;
+
+/** A reusable tool preset with a known input type. */
 export interface ToolDefinitionBuilder<TInput> {
+  /** Return a new preset. Only mark a tool idempotent if replaying its call is safe. */
+  configure(options: ToolOptions): ToolDefinitionBuilder<TInput>;
   execute<TOutput>(
     callback: (input: TInput, ctx?: ToolExecuteContext) => TOutput | Promise<TOutput>,
   ): AgentTool<TInput, TOutput>;
@@ -825,7 +829,8 @@ export interface NamedToolBuilder {
   description(description: string): DescribedToolBuilder;
 }
 
-export interface DescribedToolBuilder {
+export interface DescribedToolBuilder extends ToolDefinitionBuilder<Record<string, never>> {
+  /** Omit this step for tools that take no arguments. */
   input<TInput>(schema: z.ZodType<TInput>): ToolDefinitionBuilder<TInput>;
 }
 
@@ -857,21 +862,45 @@ export function tool<TInput, TOutput>(
 ): AgentTool<TInput, TOutput> | NamedToolBuilder {
   if (typeof configOrName !== "string") return configOrName;
   const name = configOrName;
+  if (name.trim().length === 0) throw new Error("Tool name must not be blank.");
   return {
     description(description) {
+      const empty = () => makeToolDefinitionBuilder(name, description, z.object({}));
       return {
+        configure: (options) => empty().configure(options),
         input(parameters) {
-          return {
-            execute(callback) {
-              return {
-                name,
-                description,
-                parameters,
-                execute: async (input, ctx) => callback(input, ctx),
-              };
-            },
-          };
+          return makeToolDefinitionBuilder(name, description, parameters);
         },
+        execute(callback) {
+          return empty().execute(callback);
+        },
+      };
+    },
+  };
+}
+
+function makeToolDefinitionBuilder<TInput>(
+  name: string,
+  description: string,
+  parameters: z.ZodType<TInput>,
+  options: ToolOptions = {},
+): ToolDefinitionBuilder<TInput> {
+  return {
+    configure({ requireApproval, idempotent, timeoutMs }) {
+      return makeToolDefinitionBuilder(name, description, parameters, {
+        ...options,
+        ...(requireApproval !== undefined && { requireApproval }),
+        ...(idempotent !== undefined && { idempotent }),
+        ...(timeoutMs !== undefined && { timeoutMs }),
+      });
+    },
+    execute(callback) {
+      return {
+        name,
+        description,
+        parameters,
+        ...options,
+        execute: async (input, ctx) => callback(input, ctx),
       };
     },
   };

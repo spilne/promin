@@ -1,12 +1,10 @@
 import { agent, InMemoryMemoryStore, openai, tool } from "@promin/agent";
-import { z } from "zod";
 
 const apiKey = process.env.OPENAI_API_KEY;
 if (!apiKey) throw new Error("Set OPENAI_API_KEY before running bun run demo:agent");
 
 const currentTime = tool("currentTime")
   .description("Get the current UTC time.")
-  .input(z.object({}))
   .execute(() => new Date().toISOString());
 
 const assistant = agent("quickstart-agent")

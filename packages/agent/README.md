@@ -15,6 +15,7 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
   - [Engine contract](#engine-contract)
   - [Budgets](#budgets)
 - [Tools](#tools)
+  - [Tool builder](#tool-builder)
   - [tool()](#tool)
   - [Output schema and conflicts](#output-schema-and-conflicts)
   - [Many tools: tool search](#many-tools-tool-search)
@@ -67,14 +68,17 @@ console.log(await result.text);
 Set `OPENAI_API_KEY` for this example. A preset like `base` can produce
 independent variants. Each `.tools(...tools)` adds tools by name and rejects
 duplicates. Use `.output(schema)` for typed structured output and
-`.configure({ budget, guardrails })` for other engine settings.
+`.configure({ budget, guardrails })` for other engine settings. The default
+limit is 20 model steps per turn. Both `.maxSteps(n)` and
+`.configure({ maxSteps: n })` require a positive integer.
 
 Each `.build()` gets a fresh in-memory runner by default. Pass
 `.build({ runner, memory, namespaceId, approvals })` to use your own stores.
 Local agents accept a string for `invoke`, `stream` and thread turns. Use
-`{ task, messages }` for additional context. The object forms
-`new LocalAgent({...})` and `tool({...})` remain available, including tool
-settings such as `requireApproval` and `revalidate`.
+`{ task, messages }` for additional context. Use `new LocalAgent({...})` when
+assembling the full configuration dynamically.
+
+See the [tool builder](#tool-builder) for approval, timeout and retry options.
 
 ## Core concepts
 
@@ -431,19 +435,56 @@ const agent = new LocalAgent({
 
 ## Tools
 
-### tool()
+### Tool builder
 
-Type-safe wrapper that infers input/output from the Zod schema:
+Call `.execute(fn)` to finish a tool. The handler can return a value or a
+promise. A tool with no arguments gets an empty object schema by default.
 
 ```ts
 import { tool } from "@promin/agent";
 import { z } from "zod";
 
-const calculator = tool({
-  name: "calculate",
-  description: "Evaluate a simple arithmetic expression.",
-  parameters: z.object({ expression: z.string() }),
-  execute: async ({ expression }) => eval(expression), // illustrative
+const now = tool("now")
+  .description("Read the current UTC time.")
+  .execute(() => new Date().toISOString());
+
+const lookup = tool("lookup")
+  .description("Look up a product by ID.")
+  .input(z.object({ id: z.string() }));
+
+declare function findProduct(id: string, signal?: AbortSignal): Promise<string>;
+
+const product = lookup
+  .configure({ idempotent: true, timeoutMs: 5_000 })
+  .execute(({ id }, ctx) => findProduct(id, ctx?.signal));
+```
+
+Each `.configure()` returns a new preset. The original `lookup` keeps its defaults.
+
+- `requireApproval: true` requests a decision under the agent's approval policy.
+- `timeoutMs` overrides the agent's `toolTimeoutMs`. By default there is no
+  timeout. Forward `ctx?.signal` so the underlying operation can stop.
+- `idempotent: true` lets the engine repeat an interrupted call after a crash.
+  Use it for safe reads or operations that deduplicate by `ctx.toolCallId`.
+  The default leaves an interrupted call's outcome unknown.
+
+Use `tool({ name, description, parameters, execute, ... })` for additional
+options such as `revalidate` or `outputSchema`. The object form calls the
+input schema `parameters`.
+
+### tool()
+
+The object form infers input from the Zod schema and output from the handler.
+
+```ts
+import { tool } from "@promin/agent";
+import { z } from "zod";
+
+const add = tool({
+  name: "add",
+  description: "Add two numbers.",
+  parameters: z.object({ a: z.number(), b: z.number() }),
+  execute: async ({ a, b }) => a + b,
 });
 ```
 

@@ -42,10 +42,9 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
     return new AgentBuilder({ ...this.settings, tools: Object.fromEntries(tools) }, this.provider);
   }
 
+  /** Limit model steps per turn. Defaults to 20. */
   maxSteps(maxSteps: number): AgentBuilder<Output, Model> {
-    if (!Number.isSafeInteger(maxSteps) || maxSteps < 1)
-      throw new Error("maxSteps must be a positive integer");
-    return new AgentBuilder({ ...this.settings, maxSteps }, this.provider);
+    return this.configure({ maxSteps });
   }
 
   output<T>(outputSchema: z.ZodType<T>): AgentBuilder<T, Model> {
@@ -56,7 +55,11 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
   configure(
     options: Omit<Settings<Output>, "name" | "tools" | "outputSchema">,
   ): AgentBuilder<Output, Model> {
-    return new AgentBuilder({ ...this.settings, ...options }, this.provider);
+    const settings = { ...this.settings, ...options };
+    const { maxSteps } = settings;
+    if (maxSteps !== undefined && (!Number.isSafeInteger(maxSteps) || maxSteps < 1))
+      throw new Error(`Agent "${settings.name}" requires maxSteps to be a positive integer`);
+    return new AgentBuilder(settings, this.provider);
   }
 
   build(

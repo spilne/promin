@@ -11,7 +11,7 @@ import {
   type StepSeq,
 } from "../builder-state.ts";
 import type { StepDefinition } from "../step-definition.ts";
-import { workflow, type WorkflowBuilder } from "../workflow-builder.ts";
+import { flow, workflow, type WorkflowBuilder } from "../workflow-builder.ts";
 import { InMemoryWorkflowStorage } from "../in-memory-storage.ts";
 import { createWorkflowRunner } from "../workflow-runner.ts";
 
@@ -164,6 +164,25 @@ describe("workflow input schema", () => {
       return value.trim();
     },
   };
+  it("preserves flow hooks and isolates schemas on a shared preset", async () => {
+    const completed: unknown[] = [];
+    const base = flow("hello", {
+      onWorkflowComplete: ({ result }) => {
+        completed.push(result);
+      },
+    });
+    const greet = base.input(schema).step("welcome", ({ input }) => input.toUpperCase());
+    await expect(greet.execute("  Ada ")).resolves.toBe("ADA");
+    await expect(greet.execute(" ")).rejects.toThrow('Invalid input for workflow "hello"');
+    expect(completed).toEqual(["ADA"]);
+    expect(base.build()._definition.parseInput).toBeUndefined();
+  });
+
+  it("rejects blank names before creating a named preset", () => {
+    expect(() => flow(" ")).toThrow("non-empty name");
+    expect(() => workflow("")).toThrow("non-empty name");
+  });
+
   it("validates before steps on direct and stored runs, preserving original input", async () => {
     const storage = new InMemoryWorkflowStorage();
     const runner = createWorkflowRunner({ storage });

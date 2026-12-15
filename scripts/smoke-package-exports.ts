@@ -160,7 +160,7 @@ try {
     await run(["bun", smoke, projectName], project);
   }
   const runtimeCheck = [
-    'const { workflow, createWorkflowRunner, InMemoryWorkflowStorage } = await import("@promin/workflow");',
+    'const { flow: localFlow, workflow, createWorkflowRunner, InMemoryWorkflowStorage } = await import("@promin/workflow");',
     'const { succeed } = await import("@spilne/perfect-core");',
     'const flow = workflow({ name: "packed-smoke" }).step("double", ({ input }) => succeed(input * 2)).build();',
     "const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage() });",
@@ -168,7 +168,10 @@ try {
     "if (result !== 42) throw new Error(`Packed workflow returned ${result}`);",
     'const { agent, tool } = await import("@promin/agent");',
     'const { z } = await import("zod");',
-    'const double = tool("double").description("Double a number").input(z.object({ n: z.number() })).execute(({ n }) => n * 2);',
+    'const double = tool("double").description("Double a number").input(z.object({ n: z.number() })).configure({ idempotent: true }).execute(({ n }) => n * 2);',
+    'const ping = tool("ping").description("Ping").execute(() => "pong");',
+    'if (!double.idempotent || await ping.execute({}) !== "pong") throw new Error("Packed tool defaults failed");',
+    'if (await localFlow("double").input(z.number()).step("double", ({input}) => input * 2).execute(21) !== 42) throw new Error("Packed flow failed");',
     'const bot = agent("helper").tools(double).model({ chat: async () => ({ content: "ok", finishReason: "stop" }) }).build();',
     'if (await (await bot.invoke("hello")).text !== "ok") throw new Error("Packed agent invocation failed");',
     'const parsed = workflow("parsed").input(z.object({n:z.number()})).step("compute", ({input}) => double.execute(input));',
@@ -202,14 +205,19 @@ try {
   await writeFile(
     join(packed.directory, "consumer.ts"),
     [
-      'import { workflow } from "@promin/workflow";',
+      'import { workflow, flow as localFlow } from "@promin/workflow";',
       'import { agent, tool, type LLMProvider } from "@promin/agent";',
       'import { z } from "zod";',
       // Intermediate builders must also be nameable when a library exports presets.
       'export const named = workflow("named");',
       'export const described = tool("double").description("Double a number");',
       "export const typed = described.input(z.object({n:z.number()}));",
-      "export const double = typed.execute(({n}) => n * 2);",
+      'export const ping = tool("ping").description("Ping").execute(async () => "pong");',
+      "const pong: Promise<string> = ping.execute({});",
+      'export const local = localFlow("local").input(z.number()).step("double", ({ input }) => input * 2);',
+      "// @ts-expect-error local flows retain their input schema",
+      'void local.execute("bad");',
+      "export const double = typed.configure({ idempotent: true }).execute(({n}) => n * 2);",
       'export const parsed = named.input(z.object({n:z.number()})).step("compute", ({input}) => double.execute(input));',
       "declare const model: LLMProvider;",
       'export const preset = agent("helper").model(model).tools(double);',

@@ -1136,9 +1136,13 @@ export class WorkflowBuilder<
 // Only a fresh, named workflow can change its input type. Once the first
 // step or version has captured Input, the rest of the chain stays typed.
 export class NamedWorkflowBuilder<Input> extends WorkflowBuilder<Input> {
-  constructor(private readonly workflowName: string) {
+  constructor(
+    private readonly workflowName: string,
+    private readonly hooks?: WorkflowHooks,
+  ) {
+    if (!workflowName.trim()) throw new Error("workflow() and flow() require a non-empty name");
     super({
-      config: { name: workflowName, onVersionMismatch: "strict" },
+      config: { name: workflowName, hooks, onVersionMismatch: "strict" },
       steps: emptySteps(),
       lastStepName: null,
     });
@@ -1146,7 +1150,11 @@ export class NamedWorkflowBuilder<Input> extends WorkflowBuilder<Input> {
 
   /** Parse the original input before each execution or resume. Use a pure, synchronous schema. */
   input<T>(schema: { parse(value: unknown): T }): WorkflowBuilder<T> {
-    return workflow({ name: this.workflowName, parseInput: (value) => schema.parse(value) });
+    return workflow({
+      name: this.workflowName,
+      hooks: this.hooks,
+      parseInput: (value) => schema.parse(value),
+    });
   }
 }
 
@@ -1196,10 +1204,6 @@ export function workflow<Input>(params: WorkflowParams<Input> | string): Workflo
  *   .execute({ userId: "123" });
  * ```
  */
-export function flow<Input>(name: string, hooks?: WorkflowHooks): WorkflowBuilder<Input> {
-  return new WorkflowBuilder({
-    config: { name, hooks, onVersionMismatch: "strict" },
-    steps: emptySteps(),
-    lastStepName: null,
-  });
+export function flow<Input>(name: string, hooks?: WorkflowHooks): NamedWorkflowBuilder<Input> {
+  return new NamedWorkflowBuilder<Input>(name, hooks);
 }

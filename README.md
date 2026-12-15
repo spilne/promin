@@ -23,14 +23,12 @@ A `LocalAgent` with one typed tool and a conversation thread. Each `send` is one
 
 ```ts
 import { agent, InMemoryMemoryStore, openai, tool } from "@promin/agent";
-import { z } from "zod";
 
 const apiKey = process.env.OPENAI_API_KEY;
 if (!apiKey) throw new Error("Set OPENAI_API_KEY before running bun run demo:agent");
 
 const currentTime = tool("currentTime")
   .description("Get the current UTC time.")
-  .input(z.object({}))
   .execute(() => new Date().toISOString());
 
 const assistant = agent("quickstart-agent")
@@ -66,10 +64,11 @@ Next:
 | `zorya()` or `ZoryaServer.builder()` | Call `.fork()` before changing a preset. Forks share attached services. |
 | `ZoryaWorker.builder()`, `McpEndpoint.builder()`, `RecoveryStrategy.builder()`, `stateMachine(options)`, `machine(options)` | Setters change the builder in place. Create a fresh builder for each variant. |
 
-Use the object forms when assembling settings dynamically. For example,
-`tool({ name, description, parameters, execute, requireApproval: true })`
-adds approval to a tool. A fluent tool ends at `.execute(fn)`. Agents and
-durable workflows end at `.build()`.
+Use `.input(schema)` on tools, flows and workflows to infer input types.
+For a tool with no arguments, skip that step. A tool ends at `.execute(fn)`.
+Call `.configure({ requireApproval: true })` before `.execute(fn)` to request
+approval. See the [tool builder](./packages/agent/README.md#tool-builder)
+for timeouts and safe retries. Agents and durable workflows end at `.build()`.
 
 ## Durable workflows
 
