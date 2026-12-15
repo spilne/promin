@@ -38,7 +38,7 @@
 //
 // ---------------------------------------------------------------------------
 
-import { Database } from "duckdb-async";
+import type { Database as DuckDBDatabase } from "duckdb-async";
 import { writeFileSync, unlinkSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -83,7 +83,7 @@ export interface DuckDBExecutorConfig {
 }
 
 export class DuckDBExecutor implements DataFrameExecutor {
-  private db: Database | null = null;
+  private db: DuckDBDatabase | null = null;
   private tmpDir: string;
   private sourceCache = new Map<number, { ref: WeakRef<unknown[]>; tableName: string }>();
   private cacheCounter = 0;
@@ -139,9 +139,28 @@ export class DuckDBExecutor implements DataFrameExecutor {
 
   private arrowAvailable = false;
 
-  private async getDb(): Promise<Database> {
+  private async getDb(): Promise<DuckDBDatabase> {
     if (!this.db) {
-      this.db = await Database.create(":memory:");
+      let Database: typeof import("duckdb-async").Database;
+      try {
+        ({ Database } = await import("duckdb-async"));
+      } catch (error) {
+        const detail = error instanceof Error ? ` ${error.message}` : "";
+        throw new Error(
+          `DuckDB's native binary could not be loaded.${detail} Install dependencies with DuckDB's install script enabled (for Bun, run "bun install --force"; if your project sets trustedDependencies, include "duckdb"), then retry.`,
+          { cause: error },
+        );
+      }
+
+      try {
+        this.db = await Database.create(":memory:");
+      } catch (error) {
+        const detail = error instanceof Error ? ` ${error.message}` : "";
+        throw new Error(
+          `DuckDB could not start its native database.${detail} Check that the DuckDB binary matches your operating system, architecture, and Node ABI, then reinstall dependencies with DuckDB's install script enabled.`,
+          { cause: error },
+        );
+      }
 
       if (this.arrowConfig === false) {
         this.arrowAvailable = false;
@@ -448,7 +467,7 @@ export class DuckDBExecutor implements DataFrameExecutor {
   }
 
   private async loadRows(params: {
-    db: Database;
+    db: DuckDBDatabase;
     name: string;
     rows: ReadonlyArray<Record<string, unknown>>;
   }): Promise<{ arrowBuffer?: string; file?: string }> {
@@ -516,7 +535,7 @@ class CompilationContext {
   private cacheCounter: number;
 
   constructor(
-    private db: Database,
+    private db: DuckDBDatabase,
     private tmpDir: string,
     private sourceCache: SourceCache,
     cacheCounter: number,

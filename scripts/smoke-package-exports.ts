@@ -142,8 +142,12 @@ try {
       "promin.config.ts",
       ".gitignore",
       "src/agents/assistant.ts",
+      "src/workflows/welcome.ts",
     ])
       await access(join(packed.directory, "scaffolded", file));
+    const smoke = join(packed.directory, "scaffolded", "scaffold-smoke.mjs");
+    await cp(join(ROOT, "scripts/fixtures/scaffold-smoke.mjs"), smoke);
+    await run(["bun", smoke], packed.directory);
   }
   const runtimeCheck = [
     'const { workflow, createWorkflowRunner, InMemoryWorkflowStorage } = await import("@promin/workflow");',
@@ -189,6 +193,15 @@ try {
       'void runner.run({ workflow: flow, workflowId: "valid-run", input: 21 });',
       'void runner.runSafe({ workflow: flow, workflowId: "valid-safe", input: 21 });',
       'void runner.start({ workflow: flow, workflowId: "valid-start", input: 21 });',
+      'import { ZoryaRunner, ZoryaClient } from "@promin/zorya-client";',
+      'import { ZoryaChatClient } from "@promin/zorya-client/chat";',
+      'const client = new ZoryaClient({ url: "https://example.invalid" });',
+      "const remote = new ZoryaRunner({ client });",
+      "const result: Promise<number> = remote.run(flow, 21);",
+      "const safe: Promise<{data: number; error: null} | {data: null; error: unknown}> = remote.runSafe(flow, 21);",
+      "declare const chat: ZoryaChatClient;",
+      'const page = await chat.listMessages({threadId: "t", fromSeq: 1});',
+      "const cursor: number | undefined = page.nextFromSeq;",
       "// @ts-expect-error direct workflow calls must preserve the workflow input type",
       'void runner.run({ workflow: flow, workflowId: "invalid-run", input: "wrong" });',
       "// @ts-expect-error runSafe must preserve the workflow input type",

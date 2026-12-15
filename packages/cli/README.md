@@ -52,6 +52,22 @@ deleted one is removed. A host that fails to boot stays down until the next
 save. Ctrl+C (or SIGTERM) drains requests, stops background services and
 closes the database.
 
+The generated `assistant` agent is available on the dashboard's Agents page
+and through `POST /api/agents/assistant/invoke`. Start the generated `welcome`
+workflow on the Workflows page or run this command.
+
+```bash
+curl -s localhost:4100/api/workflows/welcome/runs \
+  -H 'content-type: application/json' \
+  -d '{"input":{"name":"Ada"}}'
+```
+
+Workflow runs persist in the host's database. The host periodically recovers
+orphaned runs, so work interrupted by a process restart resumes from its last
+completed step. For code that runs workflows directly, use `runSafe` and
+inspect `failure` when `error` is set. In validation errors, name the invalid
+field and explain how to correct it. Keep sensitive values out of messages.
+
 ### `promin start`
 
 One production process from the same layout. Stores live on Postgres when

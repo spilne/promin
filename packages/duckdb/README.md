@@ -8,6 +8,15 @@ DuckDB executor for @promin/data DataFrame — SQL compilation, Arrow IPC, auto-
 bun add @promin/duckdb
 ```
 
+DuckDB uses a native Node addon. Install it in a supported Node.js runtime and
+platform, and allow the `duckdb` dependency's install script to run. For Bun
+projects with an explicit root `trustedDependencies` list, include `duckdb`
+there. If the binary was not installed, run `bun install --force` so
+`node-pre-gyp` can download the matching binary (or build it from source when
+the platform has the required native build tools).
+If the binary is unavailable for your platform or runtime, DuckDB operations
+report an install error; the package cannot run without that native binary.
+
 ## Quick Example
 
 ```typescript
