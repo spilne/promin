@@ -787,6 +787,8 @@ describe("createDagWorkflow — agent tool approvals", () => {
       clock,
     });
 
+    const child = await run.storage.loadWorkflow("agent-approval-timeout.node-n1");
+    expect(child?.input).toMatchObject({ deadlineAt: 60_000 });
     clock.advance(60_000);
     const result = await run.runner.run({
       workflow: run.workflow,

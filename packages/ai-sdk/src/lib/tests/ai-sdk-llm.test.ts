@@ -338,6 +338,7 @@ describe("aiSdkLLM — result", () => {
       }),
     });
     const res = await aiSdkLLM(model).chat({ messages: [USER] });
+    expect(res.finishReason).toBe("length");
     expect(res.toolCalls?.[0]?.inputError).toContain("output token limit");
 
     const plain = new MockLanguageModelV4({

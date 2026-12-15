@@ -43,6 +43,9 @@ export async function toEvalOutput(params: ToEvalOutputParams): Promise<EvalOutp
     output: structured !== undefined ? structured : text,
     trace: buildAgentTrace(messages),
     metrics,
-    ...(finishReason === "error" && { error: "agent run finished with reason: error" }),
+    ...(finishReason !== "stop" && {
+      finishReason,
+      error: `agent run finished with reason: ${finishReason}`,
+    }),
   };
 }

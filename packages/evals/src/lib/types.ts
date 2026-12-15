@@ -14,7 +14,7 @@
 // pass/fail itself.
 // ---------------------------------------------------------------------------
 
-import type { AgentTrace } from "@promin/agent";
+import type { AgentTrace, FinishReason } from "@promin/agent";
 
 /** One test example. `input` / `expected` are `unknown` — a scorer casts locally. */
 export interface EvalCase {
@@ -41,9 +41,10 @@ export interface EvalMetrics {
 
 /**
  * What a target produced for one case. A target never throws — a failure
- * lands in `error`, with `output` left undefined.
+ * lands in `error`. Incomplete agent turns retain their partial output.
  */
 export interface EvalOutput {
+  readonly finishReason?: FinishReason;
   readonly output: unknown;
   readonly trace?: AgentTrace;
   readonly metrics: EvalMetrics;

@@ -219,13 +219,14 @@ describe("subAgentTool — child workflow", () => {
           name: "helper",
           description: "slow",
           timeoutMs: 5_000,
-          agent: { name: "helper", llm: helperLlm, llmRetry: false },
+          agent: { name: "helper", llm: helperLlm, llmRetry: false, resourceHints: true, clock },
         }),
       },
     });
 
     const running = runner.run({ workflow: lead, workflowId: "lead-t", input: { task: "go" } });
     await until(() => helperCalls === 1 && clock.pendingCount() > 0);
+    expect(helperLlm.calls[0]!.messages[0]!.content).toContain('"timeMs":5000');
     clock.advance(5_000);
     const result = await running;
 
@@ -234,6 +235,27 @@ describe("subAgentTool — child workflow", () => {
     const toolResult = toolResultOf(result.messages);
     expect(toolResult?.isError).toBe(true);
     expect(toolResult?.content).toContain("5000ms time limit");
+  });
+
+  it("marks a truncated child answer as a tool error and retains the partial text", async () => {
+    const { runner } = freshRunner();
+    const helper = subAgentTool({
+      name: "helper",
+      description: "helps",
+      agent: { name: "helper", llm: scriptedLLM([{ content: "partial", finishReason: "length" }]) },
+    });
+    const result = await runner.run({
+      workflow: agentAction({
+        name: "lead",
+        llm: delegatingLLM({ tool: "helper", input: { task: "go" } }),
+        tools: { helper },
+      }),
+      workflowId: "lead-truncated",
+      input: { task: "go" },
+    });
+    const response = toolResultOf(result.messages);
+    expect(response?.isError).toBe(true);
+    expect(response?.content).toContain("length: partial");
   });
 
   it("reports a failed child to the caller's model as a tool error", async () => {

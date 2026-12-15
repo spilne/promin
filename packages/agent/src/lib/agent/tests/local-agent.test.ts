@@ -56,6 +56,18 @@ describe("LocalAgent — invoke (one-shot)", () => {
     expect(messages.find((m) => m.role === "assistant")?.content).toBe("hello back");
   });
 
+  it("preserves provider finish reasons", async () => {
+    for (const reason of ["length", "error"] as const) {
+      const { runner } = makeRunner();
+      const agent = new LocalAgent({
+        agent: { name: "echo", llm: mockLLM([{ content: "partial", finishReason: reason }]) },
+        runner,
+        namespaceId: "acme",
+      });
+      expect(await (await agent.invoke({ task: "hi" })).finishReason).toBe(reason);
+    }
+  });
+
   it("output resolves to undefined when no outputSchema is configured", async () => {
     const { runner } = makeRunner();
     const agent = new LocalAgent({
@@ -85,6 +97,24 @@ describe("LocalAgent — stream (one-shot)", () => {
     const out = agent.stream({ task: "hi" });
     expect(await out.text).toBe("streamed");
     expect(await out.finishReason).toBe("stop");
+  });
+
+  it("preserves provider finish reasons in the stream and finish event", async () => {
+    for (const reason of ["length", "error"] as const) {
+      const { runner } = makeRunner();
+      const agent = new LocalAgent({
+        agent: { name: "echo", llm: mockLLM([{ content: "partial", finishReason: reason }]) },
+        runner,
+        namespaceId: "acme",
+      });
+      const out = agent.stream({ task: "hi" });
+      expect(await out.finishReason).toBe(reason);
+      const events = [];
+      for await (const event of out.fullStream) events.push(event);
+      expect(
+        events.filter((event) => event.type === "finish").map((event) => event.reason),
+      ).toEqual([reason]);
+    }
   });
 });
 

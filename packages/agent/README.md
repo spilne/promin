@@ -219,10 +219,19 @@ Every tool gets `ctx.toolCallId`, `ctx.signal` (aborted on cancel or timeout) an
 | `finishReason`    | When                                                        | `answer`                               |
 | ----------------- | ----------------------------------------------------------- | -------------------------------------- |
 | `stop`            | the model answered (or `onStep` returned `continue: false`) | the model's text                       |
+| `length`          | the provider reached its output limit                       | partial text or a limit message        |
+| `error`           | the provider returned an error finish                       | partial text or an error message       |
+| `output_invalid`  | the per-turn schema exhausted its repair attempts           | `OUTPUT_INVALID_ANSWER`                |
 | `max_steps`       | `maxSteps` think steps ran without an answer                | `STEP_LIMIT_ANSWER`                    |
 | `stalled`         | the stall detector forced a final answer                    | the forced answer, or `STALLED_ANSWER` |
 | `cancelled`       | `signal` aborted                                            | streamed text, or `CANCELLED_ANSWER`   |
 | `budget_exceeded` | the turn's `budget` ran out (see [Budgets](#budgets))       | `BUDGET_EXCEEDED_ANSWER`               |
+
+A resolved `text` promise can contain a partial answer. Check `finishReason`
+before using the answer. The stream's final event reports the same reason.
+A provider finish of `length` or `error` discards tool calls, even when
+their arguments parse. Scheduled turns and evals treat only `stop` as
+success and preserve the partial answer and reason for inspection.
 
 **Cancellation.** `signal` is threaded into every LLM call and tool (and ends an LLM retry wait). The engine records the cancellation at the next think step, so a replay ends the turn at the same point.
 
@@ -309,6 +318,18 @@ Running out ends the turn between steps with `finishReason: "budget_exceeded"`,
 (the limit, what was used, the step); tool calls of the last response are closed
 with "not run" results, never left without one. A text answer that arrives over
 budget still ends the turn as `stop`.
+
+Set `resourceHints: true` on the agent to give the model a temporary system
+message before each think step. It shows the steps and configured budget
+remaining, including the current call, plus the planned output cap when
+known. A delegated call or DAG agent node with a deadline also sees the
+milliseconds left. Time spent awaiting approval counts toward that deadline.
+A resumed turn uses its recorded budget and deadline and refreshes the time
+for the next call. Replayed calls reuse their recorded result.
+
+Hints are off by default. They consume prompt tokens and can reduce prompt
+cache reuse. The engine includes them in its prompt estimate and leaves
+them out of the conversation history. Enforcement works with hints on or off.
 
 Every think and compaction journals its usage and its cost, priced with `costs`
 for `llmProvider` / `llmModel` (`catalogCostRegistry(catalog)` reads a
@@ -1077,7 +1098,7 @@ const llm = anthropic("claude-sonnet-4-6", {
 });
 ```
 
-Automatically enables prompt caching (system + tools prefix is cached). Extended thinking: pass `thinkingBudgetTokens` in `LLMChatParams`.
+Automatically enables prompt caching (system + tools prefix is cached). For extended thinking, pass `thinkingBudgetTokens` in `LLMChatParams`. An explicit `maxTokens` takes priority. The adapter reduces the thinking allowance to fit and disables thinking if fewer than 1,024 thinking tokens fit.
 
 ### openai / gemini / ollama / llamacpp
 

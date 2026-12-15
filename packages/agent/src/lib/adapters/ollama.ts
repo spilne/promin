@@ -201,7 +201,7 @@ export function ollama(options: OllamaOptions): LLMProvider {
         if (chunk.prompt_eval_count !== undefined) {
           usage = { inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count ?? 0 };
         }
-        finishReason = rawToolCalls.length > 0 ? "tool_calls" : mapFinishReason(chunk.done_reason);
+        finishReason = mapFinishReason(chunk.done_reason, rawToolCalls.length);
       }
     }
 
@@ -219,7 +219,7 @@ export function ollama(options: OllamaOptions): LLMProvider {
 
 function ollamaChunkToResponse(chunk: OllamaChunk): LLMResponse {
   const toolCalls = assembleToolCalls(chunk.message.tool_calls ?? []);
-  const finishReason = toolCalls.length > 0 ? "tool_calls" : mapFinishReason(chunk.done_reason);
+  const finishReason = mapFinishReason(chunk.done_reason, toolCalls.length);
   return {
     content: chunk.message.content ?? null,
     toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
@@ -246,8 +246,9 @@ function assembleToolCalls(
   }));
 }
 
-function mapFinishReason(reason?: string): LLMFinishReason {
+function mapFinishReason(reason: string | undefined, toolCount: number): LLMFinishReason {
   if (reason === "length") return "length";
+  if (toolCount) return "tool_calls";
   return "stop";
 }
 

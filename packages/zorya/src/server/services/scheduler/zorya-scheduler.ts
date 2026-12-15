@@ -22,7 +22,11 @@ import type {
   SchedulerStorage,
 } from "@promin/workflow/scheduler";
 import { scheduleTickRunId } from "@promin/workflow/scheduler";
-import { agentScheduleRecoveryTarget, isAgentSchedule } from "@promin/agent";
+import {
+  agentScheduleRecoveryTarget,
+  isAgentSchedule,
+  type DispatchAgentScheduleResult,
+} from "@promin/agent";
 import {
   SchedulerLoop,
   logSchedulerLoopError,
@@ -39,7 +43,7 @@ import {
 
 /** A started agent turn; `done` settles when the turn ends and never rejects. */
 export interface AgentScheduleStart {
-  readonly done: Promise<{ readonly ok: boolean; readonly error?: string }>;
+  readonly done: Promise<DispatchAgentScheduleResult>;
 }
 
 /**

@@ -37,6 +37,7 @@ export interface AttemptParams<N extends DagNode = DagNode> {
   readonly key: string;
   readonly budget?: TurnBudget;
   readonly signal: AbortSignal;
+  readonly deadlineAt?: number;
   /** Allow this attempt to create its child workflow. */
   readonly claimChildRun?: () => Generator<ActivityYield, boolean, any>;
   /** Descendant-run allowance handed to a sub-DAG child. */

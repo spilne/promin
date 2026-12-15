@@ -80,6 +80,7 @@ type RouteOutcome =
       readonly ok: true;
       readonly route: SubAgentRoute;
       readonly frame: DelegationFrame;
+      readonly timeoutMs?: number;
       readonly startedAt: number;
     };
 
@@ -105,6 +106,7 @@ export interface RunDelegatedCallParams {
   readonly signal?: AbortSignal;
   /** Time limit for the child run from the call's journaled start, ms; 0 / unset: none. */
   readonly timeoutMs?: number;
+  readonly parentDeadlineAt?: number;
   /**
    * The child turn's budget: the caller's share of what it has left. It
    * rides in the child's input, so it holds on whichever worker runs it.
@@ -192,7 +194,7 @@ export function* runDelegatedCall(
       if (frame.chain.includes(answer.route.agentId)) {
         return refuse(new DelegationCycleError(answer.route.agentId, frame.chain).message);
       }
-      return { ok: true, route: answer.route, frame, startedAt };
+      return { ok: true, route: answer.route, frame, startedAt, timeoutMs: params.timeoutMs ?? 0 };
     },
     { idempotent: true },
   );
@@ -226,7 +228,11 @@ export function* runDelegatedCall(
   const onParentAbort = (): void => controller.abort(parentSignal?.reason);
   if (parentSignal?.aborted) controller.abort(parentSignal.reason);
   else parentSignal?.addEventListener("abort", onParentAbort, { once: true });
-  const timeoutMs = params.timeoutMs ?? 0;
+  const timeoutMs = routed.timeoutMs ?? params.timeoutMs ?? 0;
+  const deadlineAt = Math.min(
+    params.parentDeadlineAt ?? Infinity,
+    timeoutMs > 0 ? routed.startedAt + timeoutMs : Infinity,
+  );
   const timedOut = (): void =>
     controller.abort(new Error(`sub-agent call timed out after ${timeoutMs}ms`));
   let timer: { clear(): void } | undefined;
@@ -267,6 +273,7 @@ export function* runDelegatedCall(
         input: {
           ...route.input,
           delegation: frame,
+          ...(Number.isFinite(deadlineAt) && { deadlineAt }),
           ...(params.budget && { budget: tightenBudget(route.input.budget, params.budget) }),
         },
       },
@@ -287,6 +294,14 @@ export function* runDelegatedCall(
     const limit = timeoutMs > 0 ? ` or ran past its ${timeoutMs}ms time limit` : "";
     return yield* finish(
       errorResult(`Sub-agent "${route.agentId}" did not finish: the call was cancelled${limit}.`),
+      output,
+    );
+  }
+  if (output.finishReason === "length" || output.finishReason === "error") {
+    return yield* finish(
+      errorResult(
+        `Sub-agent "${route.agentId}" ended with ${output.finishReason}: ${truncateToolContent(output.answer)}`,
+      ),
       output,
     );
   }

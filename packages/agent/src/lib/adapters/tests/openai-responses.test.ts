@@ -278,7 +278,7 @@ describe("openaiResponses — response", () => {
       }),
     );
     const res = await openaiResponses("gpt-5", { apiKey: "k", fetch }).chat({ messages: [USER] });
-    expect(res.finishReason).toBe("tool_calls");
+    expect(res.finishReason).toBe("length");
     expect(res.toolCalls?.[0]?.inputError).toContain("output token limit");
   });
 

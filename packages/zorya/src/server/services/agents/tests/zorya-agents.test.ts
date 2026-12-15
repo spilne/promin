@@ -125,7 +125,11 @@ describe("ZoryaAgents.dispatchSchedule — starts the turn, doesn't await it", (
       withScope: () => agent,
       invoke: (_input: unknown, opts?: { runId?: string }) => {
         runIds.push(opts?.runId);
-        return new Promise((r) => (answer = (text) => r({ text: Promise.resolve(text) })));
+        return new Promise(
+          (r) =>
+            (answer = (text) =>
+              r({ text: Promise.resolve(text), finishReason: Promise.resolve("stop") })),
+        );
       },
     } as unknown as Agent;
     const agents = new ZoryaAgents({ registry, resolve: () => agent });
@@ -134,9 +138,31 @@ describe("ZoryaAgents.dispatchSchedule — starts the turn, doesn't await it", (
     expect(runIds).toEqual(["digest.inc1.3"]);
 
     answer("done");
-    // `AgentScheduleStart.done` declares only `ok`/`error`; the turn's text
-    // rides along at runtime.
-    expect<unknown>(await started.done).toEqual({ ok: true, text: "done" });
+    expect(await started.done).toEqual({ ok: true, text: "done" });
+  });
+
+  it("marks a resolved incomplete turn as failed and keeps its finish reason", async () => {
+    const registry = new InMemoryAgentRegistry();
+    await registry.register({
+      id: "slow-bot",
+      backend: { type: "local", llm: { provider: "echo" } },
+    } as unknown as Parameters<typeof registry.register>[0]);
+    const agent = {
+      withScope: () => agent,
+      invoke: async () => ({
+        text: Promise.resolve("partial answer"),
+        finishReason: Promise.resolve("length"),
+      }),
+    } as unknown as Agent;
+    const agents = new ZoryaAgents({ registry, resolve: () => agent });
+
+    const started = await agents.dispatchSchedule(tick, schedule);
+    expect(await started.done).toEqual({
+      ok: false,
+      text: "partial answer",
+      finishReason: "length",
+      error: "agent run finished with reason: length",
+    });
   });
 
   it("rejects when the recipe is gone, so the tick is delivered again", async () => {

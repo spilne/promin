@@ -468,8 +468,13 @@ function parseResponse(args: { data: ResponseObject; provider: string }): LLMRes
     ...parseToolArguments({ json: item.arguments, truncated }),
   }));
   const thinkingBlocks = output.filter(isReasoning).map(toThinkingBlock);
-  const finishReason: LLMFinishReason =
-    toolCalls.length > 0 ? "tool_calls" : truncated ? "length" : "stop";
+  const finishReason: LLMFinishReason = truncated
+    ? "length"
+    : data.status === "incomplete"
+      ? "error"
+      : toolCalls.length > 0
+        ? "tool_calls"
+        : "stop";
   const usage = toUsage(data.usage);
 
   return {

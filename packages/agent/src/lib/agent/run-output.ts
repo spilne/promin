@@ -8,14 +8,7 @@ import type { AgentResult } from "../agent-action.ts";
 import type { TurnFence } from "../lease/agent-turn-gate.ts";
 import type { Message, ToolCall } from "../message.ts";
 import type { SessionEvent } from "../session-logger.ts";
-import type {
-  AgentEvent,
-  AgentRunOutput,
-  FinishReason,
-  Step,
-  ToolResult,
-  UsageStats,
-} from "./types.ts";
+import type { AgentEvent, AgentRunOutput, Step, ToolResult, UsageStats } from "./types.ts";
 
 /** What one run's event stream has produced so far. */
 export interface RunCapture {
@@ -26,10 +19,8 @@ export interface RunCapture {
   readonly abort: AbortController;
   /** The turn lease the run holds its thread under, when the caller passed one. */
   readonly fence?: TurnFence;
-  finishReason: FinishReason | null;
   /** An `error` event is on `events` already. */
   failed: boolean;
-  usage: UsageStats;
   toolStartByCallId: Map<string, { input: unknown }>;
 }
 
@@ -48,9 +39,7 @@ export function makeCapture(
     events: new PushChannel<AgentEvent>(),
     steps: [],
     abort,
-    finishReason: null,
     failed: false,
-    usage: { inputTokens: 0, outputTokens: 0 },
     toolStartByCallId: new Map(),
   };
 }
@@ -111,9 +100,6 @@ export function recordEvent(capture: RunCapture, e: SessionEvent): void {
     case "llm.call": {
       const step: Step = { type: "llm", index: capture.steps.length, durationMs: e.durationMs };
       capture.steps.push(step);
-      if (e.tokens) {
-        capture.usage = sumUsage(capture.usage, e.tokens);
-      }
       capture.events.push({ type: "step-end", step });
       break;
     }
@@ -133,30 +119,9 @@ export function recordEvent(capture: RunCapture, e: SessionEvent): void {
         timedOut: e.timedOut,
       });
       break;
-    case "step_limit.hit":
-      capture.finishReason = "max_steps";
-      break;
-    case "budget.exceeded":
-      capture.finishReason = "budget_exceeded";
-      break;
-    case "stall.detected":
-      capture.finishReason = "stalled";
-      break;
-    case "turn.end":
-      if (capture.finishReason === null) capture.finishReason = "stop";
-      capture.events.push({ type: "finish", reason: capture.finishReason, usage: capture.usage });
-      break;
     case "turn.failed":
       capture.failed = true;
       capture.events.push({ type: "error", error: { message: e.error } });
-      break;
-    case "turn.aborted":
-      capture.finishReason = "cancelled";
-      capture.events.push({
-        type: "finish",
-        reason: "cancelled",
-        usage: capture.usage,
-      });
       break;
     default:
       break;
@@ -169,6 +134,10 @@ export function resolvedOutput<TOutput>(params: {
   capture: RunCapture;
 }): AgentRunOutput<TOutput> {
   const { result, capture } = params;
+  // The session event marks turn completion but does not carry the public
+  // finish reason. Use the result so provider reasons such as `length` and
+  // `error` survive into the stream as well as the promise API.
+  capture.events.push({ type: "finish", reason: result.finishReason, usage: usageOf(result) });
   capture.text.close();
   capture.events.close();
   return {
@@ -202,6 +171,10 @@ export function liveOutput<TOutput>(params: {
   // engine's `turn.failed`, or the rejection when the run failed before
   // or outside the turn. A turn suspended on an approval has not failed.
   const settled = promise
+    .then((result) => {
+      capture.events.push({ type: "finish", reason: result.finishReason, usage: usageOf(result) });
+      return result;
+    })
     .catch((err: unknown) => {
       const suspended = (err as { _tag?: unknown } | null)?._tag === "WorkflowSuspendedError";
       if (!capture.failed && !suspended) {
@@ -285,36 +258,6 @@ function extractToolResults(messages: ReadonlyArray<Message>): ToolResult[] {
     }
   }
   return out;
-}
-
-/**
- * Add the per-call usage delta into a running total. Cache fields are
- * optional on each delta; when undefined we leave the running cache
- * total unchanged. We intentionally don't promote the running total's
- * undefined to 0 — observability code can distinguish "no cache info"
- * (undefined) from "cache reported zero" (0).
- */
-function sumUsage(
-  total: UsageStats,
-  delta: {
-    inputTokens: number;
-    outputTokens: number;
-    cacheReadTokens?: number;
-    cacheWriteTokens?: number;
-  },
-): UsageStats {
-  return {
-    inputTokens: total.inputTokens + delta.inputTokens,
-    outputTokens: total.outputTokens + delta.outputTokens,
-    cacheReadTokens:
-      delta.cacheReadTokens !== undefined
-        ? (total.cacheReadTokens ?? 0) + delta.cacheReadTokens
-        : total.cacheReadTokens,
-    cacheWriteTokens:
-      delta.cacheWriteTokens !== undefined
-        ? (total.cacheWriteTokens ?? 0) + delta.cacheWriteTokens
-        : total.cacheWriteTokens,
-  };
 }
 
 /**

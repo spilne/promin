@@ -112,9 +112,9 @@ export interface AnthropicOptions extends LLMHttpOptions {
   apiKey?: string;
   baseUrl?: string;
   /**
-   * Default `max_tokens` when a call sets none. Default: 4096. With extended
-   * thinking, a resolved value at or below the thinking budget is raised to
-   * `thinkingBudgetTokens + 4096` — Anthropic requires `max_tokens` above it.
+   * Default `max_tokens` when a call sets none. Default: 4096, expanded for large uncapped thinking requests. Extended
+   * thinking is fitted under this output cap and disabled when it cannot meet
+   * Anthropic's minimum thinking budget.
    */
   maxTokens?: number;
   defaultHeaders?: Record<string, string>;
@@ -122,6 +122,7 @@ export interface AnthropicOptions extends LLMHttpOptions {
 
 const PROVIDER = "anthropic";
 const DEFAULT_MAX_TOKENS = 4096;
+const MIN_THINKING_BUDGET_TOKENS = 1024;
 
 /**
  * Parts the Messages API takes: images (base64 or URL) as `image` blocks,
@@ -176,14 +177,21 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
 
   function buildBody(params: LLMChatParams, stream?: boolean): Record<string, unknown> {
     const systemBlocks = extractSystemBlocks(params.messages);
-    const thinking = params.thinkingBudgetTokens
-      ? { type: "enabled", budget_tokens: params.thinkingBudgetTokens }
-      : undefined;
-    const requested = params.maxTokens ?? options.maxTokens ?? DEFAULT_MAX_TOKENS;
+    const requested = params.maxTokens ?? options.maxTokens;
+    const thinkingTokens = params.thinkingBudgetTokens ?? 0;
     const maxTokens =
-      thinking && requested <= thinking.budget_tokens
-        ? thinking.budget_tokens + DEFAULT_MAX_TOKENS
-        : requested;
+      requested ??
+      (thinkingTokens >= DEFAULT_MAX_TOKENS
+        ? thinkingTokens + DEFAULT_MAX_TOKENS
+        : DEFAULT_MAX_TOKENS);
+    // max_tokens is the caller's output cap. Thinking consumes part of that
+    // budget, so fit it beneath the cap; if the remaining budget cannot meet
+    // Anthropic's minimum thinking size, omit thinking for this request.
+    const thinkingBudget = Math.min(thinkingTokens, maxTokens - 1);
+    const thinking =
+      thinkingBudget >= MIN_THINKING_BUDGET_TOKENS
+        ? { type: "enabled", budget_tokens: thinkingBudget }
+        : undefined;
     return {
       model,
       max_tokens: maxTokens,

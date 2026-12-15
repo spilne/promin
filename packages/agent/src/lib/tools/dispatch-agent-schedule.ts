@@ -37,7 +37,12 @@
 import type { ScheduleTick, DurableScheduleConfig } from "@promin/workflow/scheduler";
 import { scheduleTickRunId } from "@promin/workflow/scheduler";
 import type { RunSecurityContext } from "@promin/workflow";
-import { THREAD_AGENT_METADATA_KEY, type Agent } from "../agent/types.ts";
+import {
+  THREAD_AGENT_METADATA_KEY,
+  type Agent,
+  type FinishReason,
+  type AgentRunOutput,
+} from "../agent/types.ts";
 import { AGENT_RUN_METADATA } from "../agent/local-agent.ts";
 import type { AgentTurnGate, HeldTurnLease } from "../lease/agent-turn-gate.ts";
 import type { AgentRegistry, RegisteredAgent } from "../registry/types.ts";
@@ -137,7 +142,7 @@ export interface DispatchAgentScheduleDeps {
    */
   readonly afterFire?: (
     ctx: ScheduleFireContext,
-    result: { ok: true; text: string } | { ok: false; error: string },
+    result: ScheduleTurnResult,
   ) => Promise<void> | void;
   /**
    * The thread turn gate the host's gateway holds. A tick into a thread
@@ -156,7 +161,12 @@ export interface ScheduleFireContext {
   readonly recipe: RegisteredAgent;
 }
 
+type ScheduleTurnResult =
+  | { ok: true; text: string }
+  | { ok: false; error: string; text?: string; finishReason?: FinishReason };
+
 export interface DispatchAgentScheduleResult {
+  readonly finishReason?: FinishReason;
   readonly ok: boolean;
   readonly skipped?: "not_agent_schedule" | "recipe_not_found" | "recipe_disabled" | "before_hook";
   readonly text?: string;
@@ -261,7 +271,7 @@ export async function startAgentSchedule(
   const release = async () => {
     await held?.release();
   };
-  let turn: Promise<{ text: Promise<string> }>;
+  let turn: Promise<AgentRunOutput>;
   try {
     // A thread this tick creates is stamped with the recipe it runs, so the
     // agent's gateway can list and open it like any other of its threads.
@@ -295,10 +305,19 @@ export async function startAgentSchedule(
     throw err;
   }
   const done = (async (): Promise<DispatchAgentScheduleResult> => {
-    let result: { ok: true; text: string } | { ok: false; error: string };
+    let result: ScheduleTurnResult;
     try {
       const out = await turn;
-      result = { ok: true, text: await out.text };
+      const [text, finishReason] = await Promise.all([out.text, out.finishReason]);
+      result =
+        finishReason === "stop"
+          ? { ok: true, text }
+          : {
+              ok: false,
+              text,
+              finishReason,
+              error: `agent run finished with reason: ${finishReason}`,
+            };
     } catch (err) {
       result = { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

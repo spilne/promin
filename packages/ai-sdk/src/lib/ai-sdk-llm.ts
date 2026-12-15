@@ -453,9 +453,9 @@ function toFinishReason(params: {
       detail: `the response was interrupted (${params.reason.raw ?? "no reason given"})`,
     });
   }
-  if (params.hasToolCalls) return "tool_calls";
   if (unified === "length") return "length";
   if (unified === "error") return "error";
+  if (params.hasToolCalls) return "tool_calls";
   return "stop";
 }
 

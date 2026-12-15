@@ -272,6 +272,8 @@ export function agentTurnWorkflow(params: {
 function engineFinishReason(reason: FinishReason): AgentFinishReason {
   switch (reason) {
     case "cancelled":
+    case "length":
+    case "error":
     case "max_steps":
     case "budget_exceeded":
     case "output_invalid":

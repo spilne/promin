@@ -166,11 +166,14 @@ export interface AgentInput {
    * `LocalAgent` what is left of the thread's and namespace's budgets.
    */
   budget?: TurnBudget;
+  /** Engine-provided absolute deadline of a delegated call or DAG attempt. */
+  deadlineAt?: number;
 }
 
 /**
  * Why a turn ended:
  * - `stop` — the model answered (or `onStep` stopped the turn).
+ * - `length` or `error` — the provider returned an incomplete response.
  * - `max_steps` — `maxSteps` think steps ran without an answer; the answer
  *   is `STEP_LIMIT_ANSWER`.
  * - `stalled` — the stall detector forced a final answer.
@@ -181,6 +184,8 @@ export interface AgentInput {
  */
 export type AgentFinishReason =
   | "stop"
+  | "length"
+  | "error"
   | "max_steps"
   | "stalled"
   | "cancelled"
@@ -380,6 +385,8 @@ export interface AgentActionConfig<TOutput = any> {
   onApprovalRequired?: (call: ToolCall) => Promise<ApprovalDecision>;
   /** Think steps per turn. Default 20. Running out ends the turn with `max_steps`. */
   maxSteps?: number;
+  /** Give each model call a transient snapshot of remaining limits. Off by default. */
+  resourceHints?: boolean;
   /**
    * What one turn may spend, its sub-agents included (see `TurnBudget`).
    * Checked before every LLM call against the spend so far plus the call's
@@ -611,7 +618,11 @@ interface ToolSnapshotEntry {
 type RoundMode = "normal" | "force-respond" | "force-answer";
 
 /** One think step's response with what it spent. */
-type ThinkResult = RunLlmCallResult & { readonly spend: BudgetUsage };
+type ThinkResult = RunLlmCallResult & {
+  readonly spend: BudgetUsage;
+  /** Absent on older journals that already continued past a provider limit. */
+  readonly incomplete?: "length" | "error";
+};
 
 interface TurnOutcome {
   readonly answer: string;
@@ -731,6 +742,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           lifecycle({ workflowId, event: "message", from: "idle", to: "thinking" });
           return {
             startedAt: clock.currentTimeMs(),
+            resourceHints: config.resourceHints === true,
             budget: hasLimits(effective) ? effective : null,
             // Whether the turn's model is priced, journaled with the
             // budget: a replay doesn't re-read the live `costs`.
@@ -903,6 +915,20 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             : undefined;
 
           // ---- budget: does the next LLM call fit, and with what output cap? ----
+          // Only the call sees these limits. Never persist a countdown in history.
+          const hints = started.resourceHints
+            ? (cap: number | undefined, now: number): Message => ({
+                role: "system",
+                content: `Remaining resources including this call: ${JSON.stringify({
+                  steps: maxSteps - step,
+                  ...(budget && { budget: remainingBudget({ budget, usage: spend }) }),
+                  outputTokenCap: cap,
+                  ...(input.deadlineAt !== undefined && {
+                    timeMs: Math.max(0, input.deadlineAt - now),
+                  }),
+                })}`,
+              })
+            : undefined;
           let callMaxTokens = config.maxTokens;
           if (budget) {
             const projectedInput = plan.compaction
@@ -916,7 +942,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                 planBudgetedCall({
                   budget,
                   spent,
-                  promptTokens: projectedInput,
+                  // Reserve room for the hint before deriving the actual output cap.
+                  promptTokens:
+                    projectedInput +
+                    (hints ? estimateMessageTokens([hints(Number.MAX_SAFE_INTEGER, 0)]) : 0),
                   llmCalls: summarizes ? 2 : 1,
                   rates: mainRates(),
                   maxTokens: config.maxTokens,
@@ -994,6 +1023,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                 think({
                   step,
                   messages: conversation,
+                  ...(hints && { resourceHint: () => hints(callMaxTokens, clock.currentTimeMs()) }),
                   snapshot: offered,
                   ...(unloaded && { unloaded }),
                   roundMode,
@@ -1049,6 +1079,18 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             const text = response.content?.trim() ? response.content : null;
             record({ role: "assistant", content: text ?? CANCELLED_ANSWER });
             outcome = { answer: text ?? CANCELLED_ANSWER, finishReason: "cancelled" };
+            break;
+          }
+
+          // A partial tool call must never execute, even if its JSON parses.
+          if (response.incomplete) {
+            const answer =
+              response.content ||
+              (response.incomplete === "length"
+                ? "(output token limit reached)"
+                : "(provider error)");
+            record({ role: "assistant", content: answer });
+            outcome = { answer, finishReason: response.incomplete };
             break;
           }
 
@@ -1756,6 +1798,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             ...(config.scope && { scope: config.scope }),
             ...(config.signal && { signal: config.signal }),
             ...(timeoutMs !== undefined && { timeoutMs }),
+            ...(input.deadlineAt !== undefined && { parentDeadlineAt: input.deadlineAt }),
             ...(params.childBudget && { budget: params.childBudget }),
             clock,
             onStart: () => toolStarted({ step, call }),
@@ -1938,6 +1981,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
   async function think(params: {
     step: number;
     messages: Message[];
+    resourceHint?: () => Message;
     snapshot: ReadonlyArray<ToolSnapshotEntry>;
     /** With `toolSearch`: the deferred tools not loaded yet; offers `_search_tools`. */
     unloaded?: ReadonlyArray<string>;
@@ -2001,7 +2045,8 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         });
         return runLlmCall({
           llm: config.llm,
-          messages: llmMessages,
+          // A retry may follow a long backoff against the same deadline.
+          messages: params.resourceHint ? [params.resourceHint(), ...llmMessages] : llmMessages,
           tools: tools.length > 0 ? tools : undefined,
           ...(toolChoice !== undefined && { toolChoice }),
           rateLimiter: config.rateLimiter,
@@ -2048,12 +2093,20 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           }),
         }
       : result;
-    if (!normalized.aborted) {
+    const incomplete =
+      normalized.finishReason === "length" || normalized.finishReason === "error"
+        ? normalized.finishReason
+        : undefined;
+    if (!normalized.aborted && !incomplete) {
       for (const call of normalized.toolCalls ?? []) config.onToolCall?.(call);
     }
     // Priced here, inside the journaled step: a later change of rates
     // can't change what a replay of this turn has spent.
-    return { ...normalized, spend: llmCallUsage({ usage: result.usage, rates: mainRates() }) };
+    return {
+      ...normalized,
+      ...(incomplete && { incomplete }),
+      spend: llmCallUsage({ usage: result.usage, rates: mainRates() }),
+    };
   }
 
   /** Per-call time limit: the tool's own, else the agent's default. */

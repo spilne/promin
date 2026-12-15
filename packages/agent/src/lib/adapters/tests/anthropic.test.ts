@@ -69,15 +69,27 @@ describe("anthropic — message conversion", () => {
     });
   });
 
-  it("raises max_tokens above the thinking budget when the default would not fit", async () => {
+  it("keeps the max_tokens cap and fits or disables extended thinking", async () => {
     const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
     const llm = anthropic("m", { apiKey: "k", fetch });
     await llm.chat({ messages: [USER], thinkingBudgetTokens: 10_000 });
     await llm.chat({ messages: [USER], thinkingBudgetTokens: 10_000, maxTokens: 20_000 });
     await llm.chat({ messages: [USER] });
     expect(requests[0]!.body["max_tokens"]).toBe(14_096);
+    expect(requests[0]!.body["thinking"]).toEqual({ type: "enabled", budget_tokens: 10_000 });
     expect(requests[1]!.body["max_tokens"]).toBe(20_000);
+    expect(requests[1]!.body["thinking"]).toEqual({ type: "enabled", budget_tokens: 10_000 });
     expect(requests[2]!.body["max_tokens"]).toBe(4096);
+    await llm.chat({ messages: [USER], thinkingBudgetTokens: 10_000, maxTokens: 1024 });
+    await llm.chat({ messages: [USER], thinkingBudgetTokens: 512, maxTokens: 4096 });
+    expect(requests[3]!.body["max_tokens"]).toBe(1024);
+    expect(requests[3]!.body["thinking"]).toBeUndefined();
+    expect(requests[4]!.body["thinking"]).toBeUndefined();
+    await llm.chat({ messages: [USER], thinkingBudgetTokens: 10_000, maxTokens: 2048 });
+    expect(requests[5]!.body).toMatchObject({
+      max_tokens: 2048,
+      thinking: { type: "enabled", budget_tokens: 2047 },
+    });
   });
 });
 
@@ -94,6 +106,19 @@ describe("anthropic — chat() response parsing", () => {
     );
     const res = await anthropic("m", { apiKey: "k", fetch }).chat({ messages: [USER] });
     expect(res.content).toBe("Hello, world");
+  });
+
+  it("preserves a max_tokens finish reason when the response includes tool calls", async () => {
+    const { fetch } = fakeFetch(() =>
+      jsonResponse({
+        ...OK_BODY,
+        stop_reason: "max_tokens",
+        content: [{ type: "tool_use", id: "t1", name: "x", input: {} }],
+      }),
+    );
+    const res = await anthropic("m", { apiKey: "k", fetch }).chat({ messages: [USER] });
+    expect(res.toolCalls).toHaveLength(1);
+    expect(res.finishReason).toBe("length");
   });
 
   it("throws LLMHttpError with status and Retry-After on a 429", async () => {
@@ -230,6 +255,35 @@ describe("anthropic — chatStream()", () => {
       { id: "a", name: "x", input: { q: 1 } },
       { id: "b", name: "y", input: {} },
     ]);
+  });
+
+  it("preserves a max_tokens finish reason on a streamed tool call", async () => {
+    const { fetch } = fakeFetch(() =>
+      sseResponse([
+        { type: "message_start", message: { usage: { input_tokens: 3 } } },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: "t1", name: "x" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"q":1}' },
+        },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "max_tokens" },
+          usage: { output_tokens: 9 },
+        },
+        { type: "message_stop" },
+      ]),
+    );
+    const chunks = await collect(
+      anthropic("m", { apiKey: "k", fetch }).chatStream!({ messages: [USER] }),
+    );
+    expect(chunks.at(-1)!.toolCalls).toHaveLength(1);
+    expect(chunks.at(-1)!.finishReason).toBe("length");
   });
 });
 

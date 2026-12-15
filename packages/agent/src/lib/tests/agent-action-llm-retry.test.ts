@@ -10,7 +10,7 @@ import { agentAction } from "../agent-action.ts";
 import { callLlmWithRetry } from "../agent-shared.ts";
 import { LLMHttpError } from "../adapters/llm-http.ts";
 import type { LLMProvider, LLMResponse } from "../llm-provider.ts";
-import { collectingBus, freshRunner, until } from "./engine-harness.ts";
+import { collectingBus, freshRunner, reactiveLLM, until } from "./engine-harness.ts";
 
 function httpError(status: number, retryAfterMs?: number): LLMHttpError {
   return new LLMHttpError({
@@ -124,6 +124,33 @@ describe("callLlmWithRetry", () => {
 });
 
 describe("agentAction — LLM retry", () => {
+  it("refreshes remaining time after retry backoff without consuming another step", async () => {
+    const clock = FakeWallClock.create(0);
+    const { runner } = freshRunner();
+    let attempts = 0;
+    const llm = reactiveLLM(() => {
+      if (++attempts === 1) throw httpError(503);
+      return { content: "ok", finishReason: "stop" };
+    });
+    const pending = runner.run({
+      workflow: agentAction({
+        name: "deadline",
+        llm,
+        clock,
+        resourceHints: true,
+        maxSteps: 1,
+        llmRetry: { baseDelayMs: 100 },
+      }),
+      workflowId: "deadline",
+      input: { task: "go", deadlineAt: 1000 },
+    });
+    await until(() => clock.pendingCount() === 1);
+    clock.advance(100);
+    expect((await pending).answer).toBe("ok");
+    expect(llm.calls[0]!.messages[0]!.content).toContain('"steps":1,"timeMs":1000');
+    expect(llm.calls[1]!.messages[0]!.content).toContain('"steps":1,"timeMs":900');
+  });
+
   it("retries a transient LLM failure inside the think step and emits llm.retry", async () => {
     const { runner } = freshRunner();
     const { bus, events } = collectingBus();

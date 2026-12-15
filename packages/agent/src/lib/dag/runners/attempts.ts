@@ -75,9 +75,11 @@ function* runTimedAttempt<N extends AgentNode | SubDagNode>(
 
   const timing = yield* env.ctx.activity(
     `${input.params.key}-begin`,
-    async () => ({ startedAt: env.clock.currentTimeMs() }),
+    async () => ({ startedAt: env.clock.currentTimeMs(), timeoutMs }),
     { idempotent: true },
   );
+  const duration = timing.timeoutMs ?? timeoutMs;
+  const deadlineAt = timing.startedAt + duration;
   const controller = new AbortController();
   let timedOut = false;
   const onParentAbort = (): void => controller.abort(input.params.signal.reason);
@@ -86,11 +88,11 @@ function* runTimedAttempt<N extends AgentNode | SubDagNode>(
 
   const expire = (): void => {
     timedOut = true;
-    controller.abort(new Error(`node timeout after ${timeoutMs}ms`));
+    controller.abort(new Error(`node timeout after ${duration}ms`));
   };
   let timer: { clear(): void } | undefined;
   if (!controller.signal.aborted) {
-    const remaining = timing.startedAt + timeoutMs - env.clock.currentTimeMs();
+    const remaining = deadlineAt - env.clock.currentTimeMs();
     if (remaining <= 0) expire();
     else timer = env.clock.setTimeout(expire, remaining);
   }
@@ -99,6 +101,7 @@ function* runTimedAttempt<N extends AgentNode | SubDagNode>(
     const outcome = yield* input.attempt(env, {
       ...input.params,
       signal: controller.signal,
+      deadlineAt,
     });
     const expired = yield* env.ctx.activity(
       `${input.params.key}-deadline-result`,
@@ -108,7 +111,7 @@ function* runTimedAttempt<N extends AgentNode | SubDagNode>(
     if (!expired) return outcome;
     return {
       ok: false,
-      error: `node_timeout: node "${input.params.node.id}" ran past ${timeoutMs}ms`,
+      error: `node_timeout: node "${input.params.node.id}" ran past ${duration}ms`,
       retryable: true,
       spend: outcome.spend,
       ...(outcome.childRuns !== undefined && {

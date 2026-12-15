@@ -145,6 +145,7 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
         workflowId: childRunId({ runId: env.ctx.workflowId, key }),
         input: {
           ...routed.input,
+          ...(params.deadlineAt !== undefined && { deadlineAt: params.deadlineAt }),
           ...(params.budget && {
             budget: tightenBudget(routed.input.budget, params.budget),
           }),

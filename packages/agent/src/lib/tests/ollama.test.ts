@@ -71,7 +71,11 @@ describe("ollama — chat()", () => {
   it("maps done_reason:length to finish reason 'length'", async () => {
     mockFetch(
       JSON.stringify({
-        message: { role: "assistant", content: "truncated" },
+        message: {
+          role: "assistant",
+          content: "truncated",
+          tool_calls: [{ function: { name: "lookup", arguments: {} } }],
+        },
         done: true,
         done_reason: "length",
       }),

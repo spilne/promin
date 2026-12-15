@@ -12,7 +12,7 @@
 
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
-import { completeSignal } from "@promin/workflow";
+import { completeSignal, FakeWallClock } from "@promin/workflow";
 import { agentAction, BUDGET_EXCEEDED_ANSWER } from "../agent-action.ts";
 import type { LLMResponse } from "../llm-provider.ts";
 import type { AssistantMessage, Message } from "../message.ts";
@@ -65,6 +65,67 @@ function loopingLLM(usage: LLMResponse["usage"], callsPerStep = 1) {
 }
 
 describe("agentAction — budget", () => {
+  it("never executes tools or accepts structured replies from an incomplete response", async () => {
+    const { runner } = freshRunner();
+    const { lookup, runs } = lookupTool();
+    const llm = reactiveLLM(() => ({
+      content: "partial",
+      finishReason: "length",
+      toolCalls: [
+        { id: "1", name: "lookup", input: { q: "x" } },
+        { id: "2", name: "_respond", input: { result: "ok" } },
+      ],
+    }));
+    const result = await runner.run({
+      workflow: agentAction({
+        name: "truncated",
+        llm,
+        tools: { lookup },
+        outputSchema: z.object({ result: z.string() }),
+      }),
+      workflowId: "truncated",
+      input: { task: "go" },
+    });
+    expect(result.finishReason).toBe("length");
+    expect(result.answer).toBe("partial");
+    expect(result.output).toBeUndefined();
+    expect(runs()).toBe(0);
+    expectToolPairsIntact(result.messages);
+    expect(JSON.stringify(llm.calls[0]!.messages)).not.toContain("Remaining resources");
+  });
+
+  it("shows only the effective allowance and includes the hint in prompt budgeting", async () => {
+    const { runner } = freshRunner();
+    const llm = reactiveLLM(() => ({ content: "ok", finishReason: "stop" }));
+    await runner.run({
+      workflow: agentAction({
+        name: "hints",
+        llm,
+        resourceHints: true,
+        maxSteps: 4,
+        budget: { maxOutputTokens: 1000 },
+      }),
+      workflowId: "hints",
+      input: { task: "go", budget: { maxOutputTokens: 500 } },
+    });
+    expect(llm.calls[0]!.maxTokens).toBe(500);
+    expect(llm.calls[0]!.messages[0]!.content).toContain(
+      '"steps":4,"budget":{"maxOutputTokens":500},"outputTokenCap":500',
+    );
+    const blocked = await runner.run({
+      workflow: agentAction({
+        name: "tight",
+        llm,
+        resourceHints: true,
+        budget: { maxInputTokens: 15 },
+      }),
+      workflowId: "tight",
+      input: { task: "go" },
+    });
+    expect(blocked.finishReason).toBe("budget_exceeded");
+    expect(llm.calls).toHaveLength(1);
+  });
+
   it("ends a turn that ran out mid-way cleanly: tool calls closed, sentinel answer, event, trace", async () => {
     const { runner } = freshRunner();
     const { lookup, runs } = lookupTool();
@@ -375,6 +436,7 @@ describe("agentAction — budget", () => {
 describe("agentAction — budget replay", () => {
   it("resumes under the journaled budget and prices, whatever the config says now", async () => {
     const { runner, storage } = freshRunner();
+    const clock = FakeWallClock.create(1000);
     const deploy = tool({
       name: "deploy",
       description: "deploy",
@@ -395,6 +457,8 @@ describe("agentAction — budget replay", () => {
     const build = (params: { maxLlmCalls: number; inputPerMillion: number }) =>
       agentAction({
         name: "resume",
+        clock,
+        resourceHints: params.maxLlmCalls === 2,
         llm,
         tools: { deploy },
         llmProvider: "acme",
@@ -406,7 +470,7 @@ describe("agentAction — budget replay", () => {
     const first = await runner.runSafe({
       workflow: build({ maxLlmCalls: 2, inputPerMillion: 10_000 }),
       workflowId: "resume-1",
-      input: { task: "ship" },
+      input: { task: "ship", deadlineAt: 6000 },
     });
     expect(first.error).toBeTruthy();
     const wf = await storage.loadWorkflow("resume-1");
@@ -419,15 +483,21 @@ describe("agentAction — budget replay", () => {
       value: { approved: true },
     });
 
+    clock.advance(2000);
     // Edited while the turn waited: one LLM call allowed, prices doubled.
     const result = await runner.run({
       workflow: build({ maxLlmCalls: 1, inputPerMillion: 20_000 }),
       workflowId: "resume-1",
-      input: { task: "ship" },
+      input: { task: "ship", deadlineAt: 6000 },
     });
 
     expect(result.finishReason).toBe("stop");
     expect(result.answer).toBe("done");
+    expect(llm.calls).toHaveLength(2);
+    expect(llm.calls[0]!.messages[0]!.content).toContain('"timeMs":5000');
+    expect(llm.calls[1]!.messages[0]!.content).toContain('"timeMs":3000');
+    expect(llm.calls[1]!.messages[0]!.content).toContain('"maxLlmCalls":1');
+    expect(JSON.stringify(result.messages)).not.toContain("Remaining resources");
     expect(result.trace?.budget?.limits).toEqual({ maxLlmCalls: 2 });
     // The first call keeps its recorded price ($1); the second is priced now ($2).
     expect(result.spend?.costUsd).toBeCloseTo(3, 9);

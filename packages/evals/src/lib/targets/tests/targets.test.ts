@@ -100,6 +100,12 @@ describe("toEvalOutput", () => {
     const result = await toEvalOutput({ run: fakeRun({ finishReason: "error" }), latencyMs: 1 });
     expect(result.error).toBeDefined();
   });
+
+  it("surfaces incomplete finishes with their reason", async () => {
+    const result = await toEvalOutput({ run: fakeRun({ finishReason: "length" }), latencyMs: 1 });
+    expect(result.finishReason).toBe("length");
+    expect(result.error).toBe("agent run finished with reason: length");
+  });
 });
 
 describe("fnTarget", () => {
