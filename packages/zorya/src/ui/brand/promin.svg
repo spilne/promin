@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 100" role="img" aria-label="Promin">
+  <title>Promin</title>
+  <style>#reverse:target { fill: #fff0d2 }</style>
+  <path fill="#e74824" d="M0 100V28L28 0H94L114 20V39L89 14H34L14 34V100Z"/>
+  <path fill="#f57c21" d="M18 100V36L36 18H87L110 41V49L96 63V47L81 32H42L32 42V100Z"/>
+  <path fill="#f4b532" fill-rule="evenodd" d="M36 100V44L44 36H79L92 49V66L80 78H50V100ZM50 64H74L78 60V54L74 50H54L50 54Z"/>
+  <g id="reverse" fill="#211f1b">
+    <path d="M112 98V54L124 42H150V60H131V98Z"/>
+    <path fill-rule="evenodd" d="M154 54L166 42H194L206 54V86L194 98H166L154 86ZM173 60V80H187V60Z"/>
+    <path d="M212 98V54L224 42H239L247 50L255 42H270L282 54V98H264V60H256V98H238V60H230V98Z"/>
+    <path d="M288 98V42H307V98ZM285 27L297.5 14.5L310 27L297.5 39.5Z"/>
+    <path d="M313 98V54L325 42H348L360 54V98H342V60H331V98Z"/>
+  </g>
+</svg>

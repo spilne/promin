@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 418 100" role="img" aria-label="Промінь" lang="uk">
+  <title>Промінь</title>
+  <style>#reverse:target { fill: #fff0d2 }</style>
+  <path fill="#e74824" d="M0 88V20L20 0H84L104 20V88H91V25L79 13H25L13 25V88Z"/>
+  <path fill="#f57c21" d="M17 88V27L27 17H77L87 27V88H74V30H30V88Z"/>
+  <path fill="#f4b532" d="M34 88V34H70V88H57V47H47V88Z" fill-rule="evenodd"/>
+  <g id="reverse" fill="#211f1b">
+    <path fill-rule="evenodd" d="M110 100V44L122 32H150L162 44V76L150 88H129V100ZM129 50V70H143V50Z"/>
+    <path fill-rule="evenodd" d="M168 44L180 32H208L220 44V76L208 88H180L168 76ZM187 50V70H201V50Z"/>
+    <path d="M226 88V44L238 32H248L258 42L268 32H278L290 44V88H271V58L258 71L245 58V88Z"/>
+    <path d="M296 88V32H315V88ZM293 17L305.5 4.5L318 17L305.5 29.5Z"/>
+    <path d="M321 88V32H339V51H351V32H369V88H351V69H339V88Z"/>
+    <path fill-rule="evenodd" d="M375 32H392V46H407L418 57V77L407 88H375ZM392 61V73H402V61Z"/>
+  </g>
+</svg>

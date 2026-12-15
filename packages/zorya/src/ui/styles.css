@@ -62,6 +62,22 @@
 }
 
 @layer components {
+  .section-kicker {
+    @apply flex items-center gap-2.5 font-mono text-[11px] uppercase tracking-[0.12em] text-base-content/75;
+  }
+  .section-kicker::before {
+    content: "";
+    width: 1.625rem;
+    height: 0.625rem;
+    background: linear-gradient(
+      to bottom,
+      #e74824 0 20%,
+      transparent 20% 40%,
+      #f57c21 40% 60%,
+      transparent 60% 80%,
+      #f4b532 80%
+    );
+  }
   .btn {
     font-weight: 500;
     box-shadow: none;
@@ -76,11 +92,11 @@
   }
   .table thead tr {
     @apply bg-base-content/5 text-base-content/65;
-    text-transform: none;
-    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    letter-spacing: 0.065em;
   }
   .table thead th {
-    @apply font-medium;
+    @apply font-mono text-[11px] font-medium;
   }
   .table-sm :where(th, td) {
     padding: 0.625rem 0.875rem;

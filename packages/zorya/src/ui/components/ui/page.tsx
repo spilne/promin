@@ -51,11 +51,11 @@ export function Page({ children, space = "default", className = "" }: PageProps)
 
 export function PageHeader({ title, eyebrow, description, meta, actions }: PageHeaderProps) {
   return (
-    <div class="flex flex-col gap-3 border-b border-base-content/10 pb-4 lg:flex-row lg:items-center md:justify-between">
+    <div class="flex flex-col gap-3 border-b border-base-content/25 pb-4 lg:flex-row lg:items-center md:justify-between">
       <div class="min-w-0">
-        {eyebrow && <div class="mb-1.5 text-xs font-medium text-base-content/60">{eyebrow}</div>}
+        {eyebrow && <div class="section-kicker mb-2">{eyebrow}</div>}
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <h2 class="text-[26px] font-semibold tracking-tight leading-tight">{title}</h2>
+          <h2 class="text-[30px] font-bold tracking-[-0.035em] leading-tight">{title}</h2>
           {meta && (
             <div class="flex flex-wrap items-center gap-2 text-xs text-base-content/55">{meta}</div>
           )}

@@ -4,6 +4,7 @@
 // Output:
 //   dist/public/
 //     index.html
+//     brand/       — wordmarks and favicon
 //     app.js       — bundled Preact app
 //     app.css      — Tailwind + DaisyUI + custom styles
 //
@@ -15,7 +16,7 @@
 // ---------------------------------------------------------------------------
 
 import { $ } from "bun";
-import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 // Injected into dist/public/index.html only when ZORYA_DEV_RELOAD=1 (set by
@@ -107,6 +108,8 @@ async function buildInto(outDir: string): Promise<void> {
     .quiet();
   const cssStat = await Bun.file(cssOut).size;
   console.log(`[zorya] app.css ${(cssStat / 1024).toFixed(1)}kb`);
+
+  await cp(path.join(pkgRoot, "src/ui/brand"), path.join(outDir, "brand"), { recursive: true });
 
   // 3. Read + (optionally) inject the reload client into index.html.
   let html = await Bun.file(path.join(pkgRoot, "src/ui/index.html")).text();

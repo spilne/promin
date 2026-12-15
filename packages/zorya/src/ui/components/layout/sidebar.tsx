@@ -112,26 +112,23 @@ const SECTIONS: Array<{ title?: string; items: NavItem[] }> = [
 export function Sidebar({ route, onNavigate }: SidebarProps) {
   return (
     <aside class="sticky top-0 h-screen w-16 shrink-0 border-r border-base-content/10 bg-base-300 flex flex-col lg:w-56 z-20">
-      <div class="flex items-center justify-center gap-2.5 pt-5 pb-3 lg:justify-start lg:px-5">
-        <svg
-          viewBox="0 0 28 28"
-          class="h-7 w-7 text-primary"
-          fill="currentColor"
-          aria-hidden="true"
-        >
-          <path d="M3 3h23L10 20H3L15 8H3z" />
-          <path d="M25 25H2l16-17h7L13 20h12z" opacity=".65" />
-        </svg>
-        <span class="hidden lg:block text-xl font-semibold tracking-tight">Zorya</span>
+      <div class="flex flex-col items-center pt-5 pb-2 lg:items-start lg:px-5">
+        <picture>
+          <source media="(min-width: 1024px)" srcSet="/brand/promin.svg#reverse" />
+          <img src="/brand/promin-mark.svg" alt="Promin" class="w-9 lg:w-32" />
+        </picture>
+        <div class="hidden lg:flex items-center gap-2 mt-2 text-xs font-medium">
+          Zorya <span class="text-base-content/60">Control plane</span>
+        </div>
       </div>
 
       <NamespaceSwitcher />
 
-      <nav class="flex-1 py-3 space-y-5 overflow-y-auto">
+      <nav class="flex-1 py-3 space-y-4 overflow-y-auto">
         {SECTIONS.map((section) => (
           <div>
             {section.title && (
-              <div class="hidden px-5 mb-1.5 text-[11px] font-medium tracking-wide text-base-content/55 lg:block">
+              <div class="hidden px-5 mb-1.5 font-mono text-[10px] uppercase tracking-[0.13em] text-base-content/60 lg:block">
                 {section.title}
               </div>
             )}
@@ -142,7 +139,7 @@ export function Sidebar({ route, onNavigate }: SidebarProps) {
                   <li>
                     {item.disabled ? (
                       <span
-                        class="opacity-40 cursor-not-allowed flex items-center justify-center gap-3 rounded-md px-3 py-1.5 text-[13px] lg:justify-start"
+                        class="opacity-40 cursor-not-allowed flex items-center justify-center gap-3 rounded-sm px-3 py-1.5 text-[13px] lg:justify-start"
                         title={item.label}
                       >
                         <NavIcon path={item.icon} />
@@ -157,9 +154,9 @@ export function Sidebar({ route, onNavigate }: SidebarProps) {
                         }}
                         title={item.label}
                         aria-current={active ? "page" : undefined}
-                        class={`flex items-center justify-center gap-3 rounded-md px-3 py-1.5 text-[13px] leading-5 transition-colors lg:justify-start ${
+                        class={`flex items-center justify-center gap-3 rounded-sm px-3 py-1.5 text-[13px] leading-5 transition-colors lg:justify-start ${
                           active
-                            ? "bg-primary/15 text-primary font-medium"
+                            ? "bg-primary/10 text-primary font-semibold shadow-[inset_3px_0_currentColor]"
                             : "text-base-content/75 hover:bg-base-100 hover:text-base-content"
                         }`}
                       >
