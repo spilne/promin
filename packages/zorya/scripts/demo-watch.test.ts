@@ -1,54 +1,43 @@
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { expect, test } from "bun:test";
+import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { watchDemoSources } from "./demo-watch.ts";
 
-const tempRoots: string[] = [];
-afterEach(async () => {
-  await Promise.all(tempRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
-test("watchDemoSources reports source edits and debounces bursts", async () => {
-  const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "zorya-demo-watch-"));
-  tempRoots.push(workspaceRoot);
+test("watchDemoSources coalesces edits, ignores generated files and stops cleanly", async () => {
+  const workspaceRoot = await mkdtemp(path.join(await realpath(os.tmpdir()), "zorya-demo-watch-"));
   const root = path.join(workspaceRoot, "src");
-  await mkdir(root, { recursive: true });
+  await mkdir(path.join(root, "dist"), { recursive: true });
+  const source = path.join(root, "example.ts");
   const changes: string[] = [];
   const stop = watchDemoSources((filename) => changes.push(filename), {
     workspaceRoot,
     roots: ["src"],
-    debounceMs: 150,
+    debounceMs: 100,
   });
 
   try {
-    await Bun.sleep(100);
-    await writeFile(path.join(root, "second.ts"), "one");
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    await writeFile(path.join(root, "second.ts"), "two");
+    // Native watchers can start asynchronously. Require an actual event before
+    // testing a single burst, without assuming a particular startup latency.
+    for (let i = 0; i < 12 && changes.length === 0; i++) {
+      await writeFile(source, String(i));
+      await Bun.sleep(250);
+    }
+    expect(changes).toContain(path.join("src", "example.ts"));
+    await Bun.sleep(200);
+    changes.length = 0;
+    await writeFile(source, "one");
+    await writeFile(source, "two");
     for (let i = 0; i < 40 && !changes.length; i++) await Bun.sleep(50);
-
+    await writeFile(path.join(root, "dist", "generated.ts"), "generated");
+    await Bun.sleep(250);
+    expect(changes).toEqual([path.join("src", "example.ts")]);
+    stop();
+    await writeFile(source, "after stop");
+    await Bun.sleep(150);
     expect(changes).toHaveLength(1);
-    expect(changes[0]).toMatch(/^src[\\/]second\.ts$/);
   } finally {
     stop();
+    await rm(workspaceRoot, { recursive: true, force: true });
   }
-});
-
-test("watchDemoSources ignores generated output paths and stops cleanly", async () => {
-  const workspaceRoot = await mkdtemp(path.join(os.tmpdir(), "zorya-demo-watch-"));
-  tempRoots.push(workspaceRoot);
-  const root = path.join(workspaceRoot, "src");
-  await mkdir(path.join(root, "dist"), { recursive: true });
-  const changes: string[] = [];
-  const stop = watchDemoSources((filename) => changes.push(filename), {
-    workspaceRoot,
-    roots: ["src"],
-    debounceMs: 10,
-  });
-  await writeFile(path.join(root, "dist", "generated.ts"), "generated");
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  stop();
-
-  expect(changes).toEqual([]);
-});
+}, 10000);
