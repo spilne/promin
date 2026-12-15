@@ -21,8 +21,12 @@ import {
   type OutboundRejection,
 } from "./outbound-policy.ts";
 
+// Describe only the TLS extension we send. Consumers of the client
+// declarations can use standard fetch types without installing Bun globals.
+type OutboundRequestInit = RequestInit & { tls?: { serverName: string } };
+
 /** The transport `outboundFetch` drives. Default: the global `fetch`. */
-export type OutboundFetchTransport = (url: string, init: BunFetchRequestInit) => Promise<Response>;
+export type OutboundFetchTransport = (url: string, init: OutboundRequestInit) => Promise<Response>;
 
 /** Why `outboundFetch` refused to send (or keep following) a request. */
 export type OutboundErrorCode = OutboundRejection | "too_many_redirects";
@@ -123,7 +127,7 @@ async function connectPinned(params: {
   for (const address of candidates) {
     const pinned = new URL(check.url);
     pinned.hostname = isIP(address) === 6 ? `[${address}]` : address;
-    const request: BunFetchRequestInit = {
+    const request: OutboundRequestInit = {
       ...init,
       headers,
       redirect: "manual",

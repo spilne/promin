@@ -424,6 +424,12 @@ export interface LocalAgentConfig<TOutput = any> {
   readonly budgets?: AgentBudgets;
 }
 
+type ResolvedTurnContext = {
+  readonly namespaceId: string | undefined;
+  readonly resourceId: string | undefined;
+  readonly securityContext?: RunSecurityContext;
+};
+
 /**
  * `config` with its `memoryProfile` (if any) spread into the fields the agent
  * reads. Throws when the profile is set next to a field it replaces, so there
@@ -607,12 +613,8 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     threadId: string,
     opts: ThreadOptions = {},
   ): Promise<AgentThread<AgentInput, TOutput>> {
-    const securityContext =
-      opts.securityContext === undefined
-        ? undefined
-        : normalizeRunSecurityContext(opts.securityContext);
-    const namespaceId = opts.namespaceId ?? this.config.namespaceId;
-    const resourceId = opts.resourceId ?? this.config.resourceId;
+    const scope = this.resolveTurnContext(opts);
+    const { namespaceId, resourceId, securityContext } = scope;
     if (!namespaceId) {
       throw new Error(
         "LocalAgent.thread: no namespaceId resolved. Pass it on construction, " +
@@ -1241,20 +1243,11 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     const bus = new SessionEventBus();
     bus.subscribe((e) => recordEvent(capture, e));
 
-    const namespaceId = opts?.namespaceId ?? this.config.namespaceId;
-    const resourceId = opts?.resourceId ?? this.config.resourceId;
+    const scope = this.resolveTurnContext(opts);
+    const { namespaceId, securityContext } = scope;
     const input = await this.offloadInput({ input: params.input, namespaceId });
-    const securityContext =
-      opts?.securityContext === undefined
-        ? undefined
-        : normalizeRunSecurityContext(opts.securityContext);
     // A one-shot run counts against its namespace's budget (it has no thread).
     const budgets = namespaceId !== undefined ? this.config.budgets : undefined;
-    const scope = {
-      namespaceId,
-      resourceId,
-      ...(securityContext !== undefined && { securityContext }),
-    };
     const wf = this.oneShotWorkflow({
       ...scope,
       bus,
@@ -1297,15 +1290,38 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     }
     const ceiling =
       budgets && namespaceId !== undefined ? await admitTurn({ budgets, namespaceId }) : undefined;
-    const prepared = await this.turnInput({ input, ...scope });
-    emitRetrieverFailures({ bus, failures: prepared.retrieverFailures });
+    const turn = await this.prepareOneShotTurn({ input, scope, bus });
     return (await this.config.runner.run({
       workflow: wf,
       workflowId,
-      input: ceiling ? { ...prepared.input, budget: ceiling } : prepared.input,
+      input: ceiling ? { ...turn, budget: ceiling } : turn,
       ...(namespaceId !== undefined && { namespace: namespaceId }),
       ...(securityContext !== undefined && { securityContext }),
     })) as AgentResult;
+  }
+
+  /** Resolve tenant, resource and authorization once for a turn entry point. */
+  private resolveTurnContext(
+    opts?: Pick<AgentInvokeOpts, "namespaceId" | "resourceId" | "securityContext">,
+  ): ResolvedTurnContext {
+    const namespaceId = opts?.namespaceId ?? this.config.namespaceId;
+    const resourceId = opts?.resourceId ?? this.config.resourceId;
+    const securityContext =
+      opts?.securityContext === undefined
+        ? undefined
+        : normalizeRunSecurityContext(opts.securityContext);
+    return { namespaceId, resourceId, ...(securityContext !== undefined && { securityContext }) };
+  }
+
+  /** Complete input preparation before constructing the workflow run payload. */
+  private async prepareOneShotTurn(params: {
+    readonly input: AgentInput;
+    readonly scope: ResolvedTurnContext;
+    readonly bus: SessionEventBus;
+  }): Promise<TurnInput> {
+    const prepared = await this.turnInput({ input: params.input, ...params.scope });
+    emitRetrieverFailures({ bus: params.bus, failures: prepared.retrieverFailures });
+    return prepared.input;
   }
 }
 

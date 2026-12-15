@@ -67,7 +67,7 @@ describe("LocalAgent — client context", () => {
     expect(messages[2]!.content).toBe("Why is this one late?");
   });
 
-  it("uses per-call namespace and resource for the resolver and tool on invoke and stream", async () => {
+  it("uses per-call namespace and resource for the resolver and tool across all turn entry points", async () => {
     const scopes: unknown[] = [];
     const contextScopes: unknown[] = [];
     let calls = 0;
@@ -107,17 +107,15 @@ describe("LocalAgent — client context", () => {
     });
     const opts = { namespaceId: "requested-tenant", resourceId: "requested-user" };
 
-    await agent.invoke({ task: "inspect", clientContext: { page: "/" } }, opts);
-    await agent.stream({ task: "inspect", clientContext: { page: "/" } }, opts).text;
+    const input = { task: "inspect", clientContext: { page: "/" } };
+    await agent.invoke(input, opts);
+    await agent.stream(input, opts).text;
+    const thread = await agent.thread("scope-parity", opts);
+    await thread.send(input);
 
-    expect(contextScopes).toEqual([
-      { namespaceId: "requested-tenant", resourceId: "requested-user" },
-      { namespaceId: "requested-tenant", resourceId: "requested-user" },
-    ]);
-    expect(scopes).toEqual([
-      expect.objectContaining({ namespaceId: "requested-tenant", resourceId: "requested-user" }),
-      expect.objectContaining({ namespaceId: "requested-tenant", resourceId: "requested-user" }),
-    ]);
+    expect(contextScopes).toEqual([opts, opts, opts]);
+    expect(scopes).toHaveLength(3);
+    for (const scope of scopes) expect(scope).toMatchObject(opts);
   });
 
   it("resolves per thread turn and keeps the context out of the thread's history", async () => {
