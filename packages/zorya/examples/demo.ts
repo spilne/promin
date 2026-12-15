@@ -130,6 +130,7 @@ import { ORG_KNOWLEDGE_BASE } from "./kb/org-knowledge-base.ts";
 import { weatherBotLLM } from "./llms/scripted-llms.ts";
 import { DEMO_EVAL_SUITES } from "./evals/suites.ts";
 import path from "node:path";
+import { acquireDemoLease } from "./demo-lease.ts";
 
 // ---------------------------------------------------------------------------
 // Storage + runner
@@ -164,6 +165,10 @@ if (!ZORYA_INSECURE && (!ZORYA_API_KEY || !ZORYA_WORKER_API_KEY)) {
 }
 
 const dbPath = process.env.ZORYA_DB ?? "./target/zorya.db";
+const lease = acquireDemoLease(dbPath);
+console.log(
+  `[zorya] demo pid=${process.pid} database=${dbPath === ":memory:" ? dbPath : path.resolve(dbPath)}`,
+);
 // One SQLite db for everything: workflow runs, schedules (`lastFiredAt`,
 // `tickCount`, `nextRun` and leader locks, so a restart resumes schedules
 // where they left off), the worker start queue and advertisements, agent
@@ -1096,9 +1101,9 @@ async function seedSchedules() {
  * waiting for one. Runs every 5s. Half the approvals are approved, half
  * rejected — so the dashboard shows both terminal outcomes.
  */
-async function startApprovalAutoSignaler(): Promise<void> {
+function startApprovalAutoSignaler() {
   const delivered = new Set<string>();
-  setInterval(async () => {
+  const tick = async () => {
     const runs = await storage.listWorkflows({
       name: "approval-flow",
       status: "suspended",
@@ -1128,7 +1133,7 @@ async function startApprovalAutoSignaler(): Promise<void> {
         });
       }
       delivered.add(r.workflowId);
-      runner
+      await runner
         .run({
           workflow: workflowsByName["approval-flow"]!,
           workflowId: r.workflowId,
@@ -1138,7 +1143,19 @@ async function startApprovalAutoSignaler(): Promise<void> {
           // Suspended errors are expected; failures are recorded in storage.
         });
     }
+  };
+  let pending: Promise<void> | undefined;
+  const timer = setInterval(() => {
+    pending ??= tick()
+      .catch((error) => console.error("[zorya] approval signal failed", error))
+      .finally(() => {
+        pending = undefined;
+      });
   }, 5_000);
+  return async () => {
+    clearInterval(timer);
+    await pending;
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1154,7 +1171,6 @@ for (const id of ["default", "acme", "tenant-a", "tenant-b"]) {
 await seedSchedules();
 await seedAgents();
 await seedNamespaceMemory();
-void startApprovalAutoSignaler();
 
 // Sleep scanner + agent scan loop are now owned by the service classes
 // (LocalWorkflows + ZoryaAgents). Their start() methods kick the loops
@@ -1610,6 +1626,7 @@ const server = ZoryaServer.builder()
 
 const port = Number(process.env.PORT ?? 4100);
 const { port: actualPort, hostname } = server.listen({ port });
+const stopSignaler = startApprovalAutoSignaler();
 // Services start in the background (and retry with backoff if storage is
 // down); GET /api/ready reports when they are all up.
 void server.ready().then(
@@ -1647,22 +1664,24 @@ console.log(
 // Graceful shutdown: server.stop() stops accepting, closes worker sockets
 // and open event streams, waits for in-flight requests, stops the
 // background services (releasing their locks and leases) and frees the
-// port. A second signal exits immediately.
+// port. Ctrl-C can reach both the supervisor and the child.
 let shuttingDown = false;
 const shutdown = async (signal: string): Promise<void> => {
-  if (shuttingDown) {
-    console.log(`[zorya] ${signal} received again — exiting now`);
-    process.exit(1);
-  }
+  if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`\n[zorya] ${signal} received — shutting down`);
+  console.log(`[zorya] ${signal} received — shutting down`);
   try {
+    await stopSignaler();
     await server.stop();
+    stack.db.close();
+    lease.release();
   } catch (e) {
-    console.error("[zorya] server.stop failed:", e);
+    console.error("[zorya] shutdown failed:", e);
     process.exit(1);
   }
   process.exit(0);
 };
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("disconnect", () => void shutdown("parent disconnected"));
+process.send?.(actualPort);

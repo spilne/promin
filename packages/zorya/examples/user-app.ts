@@ -116,6 +116,7 @@ const researchTopic = workflow<{ topic: string }>({
 // Boot — point at the running Zorya. ZoryaRunner is the local-runner-with-
 // remote-storage variant: workflow runs HERE, Zorya stores everything.
 
+process.on("disconnect", () => process.exit(0));
 const url = process.env["ZORYA_URL"] ?? "http://localhost:4100";
 // Worker key for the storage plane; operator key for `startByName` (/api).
 const client = new ZoryaClient({

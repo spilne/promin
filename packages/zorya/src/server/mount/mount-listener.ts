@@ -42,6 +42,8 @@ export function serveListener(params: {
   const maxBlobUploadBytes = options.maxBlobUploadBytes ?? DEFAULT_MAX_BLOB_UPLOAD_BYTES;
   const srv = BunGlobal.serve({
     port,
+    // Bun can enable port sharing for children launched with IPC.
+    reusePort: false,
     hostname,
     development: options.development ?? false,
     idleTimeout: options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT_SECONDS,

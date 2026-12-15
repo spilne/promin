@@ -112,6 +112,20 @@ const worker = ZoryaWorker.builder()
   .build();
 
 worker.start();
+// Graceful shutdown — waits up to 10s for runs in flight, gives the rest
+// back to the queue, and unregisters the worker.
+let stopping = false;
+const stop = async () => {
+  if (stopping) return;
+  stopping = true;
+  console.log("Stopping worker…");
+  await worker.stop({ timeoutMs: 10_000 });
+  process.exit(0);
+};
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+process.on("disconnect", stop);
+
 await worker.ready();
 
 console.log(`Worker ${worker.workerId} connected to ${url}`);
@@ -120,13 +134,3 @@ console.log(`  Trigger from the dashboard or via curl:`);
 console.log(
   `    curl -X POST ${url}/api/workflows/hello-world/runs \\\n      -H 'content-type: application/json' -d '{"input":{"name":"curl"}}'`,
 );
-
-// Graceful shutdown — waits up to 10s for runs in flight, gives the rest
-// back to the queue, and unregisters the worker.
-const stop = async () => {
-  console.log("Stopping worker…");
-  await worker.stop({ timeoutMs: 10_000 });
-  process.exit(0);
-};
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);

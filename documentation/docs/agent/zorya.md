@@ -54,6 +54,18 @@ bun run demo:worker    # optional: a remote worker (reads ZORYA_URL, ZORYA_WORKE
 local development only. Set `ZORYA_API_KEY` and `ZORYA_WORKER_API_KEY`
 instead to run with auth (see [Auth planes](#auth-planes-and-keys)).
 
+For local development, `bun run demo` and `ZORYA_INSECURE=1 bun run zorya`
+(server only) rebuild the dashboard on UI edits and stop the previous
+processes before restarting on server edits. Pass `--no-watch` to disable
+both watchers. Ctrl-C shuts down the launcher and its children.
+
+Only one demo can own a file-backed database. Startup logs show the PID
+and database path. To run a second instance, choose both a different
+port and a different database, for example
+`PORT=4200 ZORYA_DB=./target/second.db bun run demo`. The adjacent
+`.demo-lease.sqlite` file can remain after exit. SQLite releases the lock
+when the process ends. Leave the file in place while the demo is running.
+
 Workspace packages resolve to their sources through the `@promin/source`
 export condition, so scripts that import them run with
 `bun --conditions=@promin/source …`. The root `package.json` scripts do
