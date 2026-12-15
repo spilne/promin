@@ -90,10 +90,7 @@ const workflows = new LocalWorkflows({
   definitions: { hello },
 });
 
-const server = zorya()
-  .workflows(workflows)
-  .apiKeys([process.env.ZORYA_API_KEY!])
-  .build();
+const server = zorya().workflows(workflows).apiKeys([process.env.ZORYA_API_KEY!]).build();
 server.listen({ port: 4100 });
 await server.ready();
 process.on("SIGTERM", () => void server.stop().then(() => process.exit(0)));
