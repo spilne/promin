@@ -38,14 +38,14 @@ export class StepWaitTimeoutError extends TaggedError("StepWaitTimeoutError")<{
 
 /**
  * The run a queued step belongs to was deleted (`reason: "deleted"`) or
- * reached a terminal status (`reason: "terminal"`) while the step was
- * waiting, so the wait gave up. The step fails with this error.
+ * reached a terminal status (`reason: "terminal"`), or a newer run or
+ * reset owns the queue slot (`reason: "superseded"`).
  */
 export class StepWaitAbandonedError extends TaggedError("StepWaitAbandonedError")<{
   readonly workflowId: string;
   readonly stepName: string;
   readonly taskId: string;
-  readonly reason: "deleted" | "terminal";
+  readonly reason: "deleted" | "terminal" | "superseded";
   /** The run's status, for `reason: "terminal"`. */
   readonly status?: WorkflowStatus;
   readonly message: string;
@@ -344,6 +344,7 @@ export class StepQueueExecutor implements StepExecutor {
     const { req, attempt } = params;
     const timeoutMs = req.definition?.timeoutMs ?? undefined;
     const run = req.runtime?.run ?? 1;
+    const generation = req.generation ?? 0;
     const enqueue = () =>
       this.stepQueue.enqueue({
         workflowId: req.workflowId,
@@ -357,7 +358,12 @@ export class StepQueueExecutor implements StepExecutor {
         version: req.version,
         attempt,
         run,
-        ...(req.traceparent !== undefined && { metadata: { traceparent: req.traceparent } }),
+        ...((generation > 0 || req.traceparent !== undefined) && {
+          metadata: {
+            ...(generation > 0 && { stepGeneration: generation }),
+            ...(req.traceparent !== undefined && { traceparent: req.traceparent }),
+          },
+        }),
         ...(req.concurrencyKey !== undefined && { concurrencyKey: req.concurrencyKey }),
         ...(req.concurrencyScope !== undefined && { concurrencyScope: req.concurrencyScope }),
         ...(req.concurrencyLimit !== undefined && { concurrencyLimit: req.concurrencyLimit }),
@@ -420,8 +426,21 @@ export class StepQueueExecutor implements StepExecutor {
         // held the task when it settled could write it.
         const task = await this.stepQueue.get(taskId);
         const settled = task?.status === "completed" || task?.status === "failed";
-        if (settled && task.run !== run) {
-          // An earlier run's leftover: not this run's outcome.
+        // A reset can commit just before the coordinator dies. The queue
+        // still owns the old slot, but the durable generation has advanced.
+        const taskGeneration = task?.metadata?.stepGeneration ?? 0;
+        if (task && (task.run > run || (task.run === run && Number(taskGeneration) > generation))) {
+          return gaveUp(
+            new StepWaitAbandonedError({
+              workflowId: req.workflowId,
+              stepName: req.stepName,
+              taskId,
+              reason: "superseded",
+              message: `step "${req.stepName}" belongs to a newer run or reset of "${req.workflowId}"`,
+            }),
+          );
+        }
+        if (settled && (task.run !== run || taskGeneration !== generation)) {
           await this.stepQueue.consume({ taskId });
           taskId = await enqueue();
           return "idle";

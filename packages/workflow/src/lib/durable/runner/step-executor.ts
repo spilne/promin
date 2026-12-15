@@ -30,6 +30,8 @@ export interface StepExecutionRequest {
    * `definition`).
    */
   readonly prevResults: Record<string, unknown>;
+  /** Durable reset count for this step within the current run. */
+  readonly generation?: number;
   readonly attempt: number;
   /**
    * The step's definition, as the runner drives it: its `dependsOn`, its

@@ -91,6 +91,19 @@ postgresDescribe("migrate() upgrades an existing database", {}, (pg) => {
     });
   });
 
+  it("preserves existing runs when adding step generations at 0020", async () => {
+    await migrate(pg.db, { migrationsFolder: chainFolder(19) });
+    await pg.sql`INSERT INTO wf_workflows (workflow_id, workflow_name, input)
+      VALUES ('before-reset', 'w', '{}'::jsonb)`;
+    await migrate(pg.db);
+    await migrate(pg.db);
+    const storage = await PostgresWorkflowStorage.create({ db: pg.db, autoSeedLookups: false });
+    const workflowId = "before-reset";
+    expect((await storage.loadWorkflow(workflowId))?.stepGenerations).toBeUndefined();
+    await storage.resetSteps({ workflowId, stepNames: ["queued"] });
+    expect((await storage.loadWorkflow(workflowId))?.stepGenerations).toEqual({ queued: 1 });
+  });
+
   it("adds the retention index to a database at 0001, idempotently, and the sweep reads work", async () => {
     // Bring the database to the chain's state at 0001: everything through 0001 applied, 0002 not.
     await migrate(pg.db, { migrationsFolder: chainFolder(1) });
@@ -402,13 +415,12 @@ postgresDescribe(
       await migrate(pg.db, { migrationsFolder: chainFolder(3) });
       expect(await present()).toEqual([]);
 
-      // The current storage adapter also selects the later security-context
-      // column; add it without recording its migration so this test can keep
-      // exercising the pre-index database shape.
-      await pg.sql`ALTER TABLE wf_workflows ADD COLUMN IF NOT EXISTS security_context jsonb`;
+      // Seed with the historical columns so this fixture does not depend on
+      // fields introduced by later versions of the storage adapter.
       const storage = await PostgresWorkflowStorage.create({ db: pg.db, autoSeedLookups: false });
       for (const workflowId of ["old-a", "old-b", "old-c"]) {
-        await storage.createWorkflow({ workflowId, workflowName: "w", input: {} });
+        await pg.sql`INSERT INTO wf_workflows (workflow_id, workflow_name, input)
+          VALUES (${workflowId}, 'w', '{}'::jsonb)`;
         await storage.suspendWorkflow({
           workflowId,
           stepName: "nap",

@@ -108,6 +108,7 @@ import {
   workflowMetadataMatches,
   encodeRunSource,
   decodeRunSource,
+  nextStepGenerations,
   withoutCompensationLedger,
 } from "@promin/workflow/storage-kit";
 import {
@@ -408,6 +409,7 @@ export class RedisWorkflowStorage
       runSourceId: raw.runSourceId || undefined,
       metadata: raw.metadata ? JSON.parse(raw.metadata) : undefined,
       steps,
+      ...(raw.stepGenerations && { stepGenerations: JSON.parse(raw.stepGenerations) }),
       ...(stepProgress !== undefined && { stepProgress }),
       createdAt: this.parseDate(raw.createdAt),
       startedAt: raw.startedAt ? this.parseDate(raw.startedAt) : undefined,
@@ -2444,7 +2446,12 @@ export class RedisWorkflowStorage
     for (let attempt = 0; attempt < MAX_CAS_ATTEMPTS; attempt++) {
       const load = (await this.redis.eval(LOAD_RUN_LUA, 1, wfKey, wfKey)) as unknown[];
       if (!load || load.length === 0) throw new Error(`Workflow ${workflowId} not found`);
-      const run = flatToRecord(load[0] as string[]).run!;
+      const row = flatToRecord(load[0] as string[]);
+      const run = row.run!;
+      const generations = nextStepGenerations(
+        row.stepGenerations ? JSON.parse(row.stepGenerations) : undefined,
+        stepNames,
+      );
       const ledgerSwaps: string[] = [];
       for (const [name, json] of Object.entries(flatToRecord(load[1] as string[]))) {
         if (reset.has(name)) continue;
@@ -2464,6 +2471,8 @@ export class RedisWorkflowStorage
           this.serializeDate(this.clock.now()),
           String(stepNames.length),
           ...stepNames,
+          row.stepGenerations ?? "",
+          JSON.stringify(generations),
           ...ledgerSwaps,
         ],
       })) as [number, string[]?, IndexSnapshot?];

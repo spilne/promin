@@ -5402,6 +5402,21 @@ export function storageTestSuite(
           await s.completeWorkflow({ workflowId: id, result: "final" });
         }
 
+        it("advances only reset steps, retains generations on recovery and clears them on rollover", async () => {
+          const s = await getStorage();
+          const workflowId = "reset-generations";
+          await seedCompleted(s, workflowId);
+          await s.resetSteps!({ workflowId, stepNames: ["s1", "s2", "s2"] });
+          await s.resetSteps!({ workflowId, stepNames: ["s2"] });
+          const loaded = await s.loadWorkflow(workflowId);
+          expect(loaded?.stepGenerations).toEqual({ s1: 1, s2: 2 });
+          expect(loaded?.steps.s3?.result).toBe("s3-result");
+          await s.startFreshRun({ workflowId, nextInput: { value: "next" } });
+          const fresh = await s.loadWorkflow(workflowId);
+          expect(fresh?.stepGenerations).toBeUndefined();
+          expect(fresh?.input).toBe("next");
+        });
+
         it("clears the listed steps and flips a completed workflow to running", async () => {
           const s = await getStorage();
           if (!s.resetSteps) throw new Error("factory storage lacks resetSteps");

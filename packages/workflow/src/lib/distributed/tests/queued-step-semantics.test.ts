@@ -726,7 +726,7 @@ describe("fenced worker outcomes — a worker that lost its claim can't land a r
 
 describe("adopting settled outcomes — a crashed coordinator's settled task is reused once", () => {
   /** A queue holding one task for `wf/s` settled by "w-old", and an executor over it. */
-  async function leftover(params: { run: number; attempt: number }) {
+  async function leftover(params: { run: number; attempt: number; generation?: number }) {
     const clock = FakeWallClock.create(0);
     const storage = new InMemoryWorkflowStorage({ clock });
     const queue = new InMemoryStepQueue({ clock });
@@ -737,6 +737,7 @@ describe("adopting settled outcomes — a crashed coordinator's settled task is 
       input: {},
       run: params.run,
       attempt: params.attempt,
+      ...(params.generation && { metadata: { stepGeneration: params.generation } }),
     });
     const [task] = await queue.claim({ workerId: "w-old", limit: 1 });
     await queue.complete({
@@ -782,6 +783,14 @@ describe("adopting settled outcomes — a crashed coordinator's settled task is 
     });
     expect(queue.getAllTasks()).toHaveLength(1);
     expect((await queue.get(id))?.consumedAt).toBeInstanceOf(Date);
+  });
+
+  it("a stale coordinator leaves the replacement generation available", async () => {
+    const { clock, queue, id, execute } = await leftover({ run: 1, attempt: 1, generation: 1 });
+    const box = execute(1);
+    await driveUntil({ clock, done: () => box.result !== undefined });
+    expect(box.result).toMatchObject({ ok: false, errorTag: "StepWaitAbandonedError" });
+    expect((await queue.get(id))?.consumedAt).toBeUndefined();
   });
 
   it("never takes a settled task of an earlier run: it dispatches the step afresh", async () => {
@@ -848,59 +857,97 @@ describe("adopting settled outcomes — a crashed coordinator's settled task is 
     expect((await queue.get(replacement))?.consumedAt).toBeUndefined();
   });
 
-  it("discardSettled (runner.resume) consumes a leftover so a reset step runs again", async () => {
-    const clock = FakeWallClock.create(0);
-    const storage = new InMemoryWorkflowStorage({ clock });
-    const queue = new InMemoryStepQueue({ clock });
-    const runner = createWorkflowRunner({
-      storage,
-      clock,
-      stepExecutor: new RoutingStepExecutor({
-        remote: new StepQueueExecutor({
-          stepQueue: queue,
+  for (const interrupted of [false, true]) {
+    it(
+      interrupted
+        ? "a restarted coordinator rejects a pre-reset result after interrupted cleanup"
+        : "resume consumes a leftover so a reset step runs again",
+      async () => {
+        const clock = FakeWallClock.create(0);
+        const storage = new InMemoryWorkflowStorage({ clock });
+        const queue = new InMemoryStepQueue({ clock });
+        const runner = createWorkflowRunner({
           storage,
           clock,
-          pollIntervalMs: POLL_MS,
-        }),
-        remoteSteps: ["s"],
-        storage,
-      }),
-    });
-    const wf = workflow<number>({ name: "reset" })
-      .step("s", ({ input }) => succeed(String(input)))
-      .build();
-    let calls = 0;
-    const registry = new MapStepRegistry();
-    registry.register({ stepName: "s", handler: async () => `run-${++calls}` });
-    const worker = createWorker({ stepQueue: queue, registry, pollIntervalMs: POLL_MS, clock });
-    void worker.start();
+          stepExecutor: new RoutingStepExecutor({
+            remote: new StepQueueExecutor({
+              stepQueue: queue,
+              storage,
+              clock,
+              pollIntervalMs: POLL_MS,
+            }),
+            remoteSteps: ["s"],
+            storage,
+          }),
+        });
+        const wf = workflow<number>({ name: "reset" })
+          .step("s", ({ input }) => succeed(String(input)))
+          .build();
+        let calls = 0;
+        const registry = new MapStepRegistry();
+        registry.register({ stepName: "s", handler: async () => `run-${++calls}` });
+        const worker = createWorker({ stepQueue: queue, registry, pollIntervalMs: POLL_MS, clock });
+        void worker.start();
 
-    let first: unknown;
-    void runner.run({ workflow: wf, workflowId: "r", input: 1 }).then((r) => (first = r));
-    await driveUntil({ clock, done: () => first !== undefined });
-    expect(first).toBe("run-1");
+        let first: unknown;
+        void runner.run({ workflow: wf, workflowId: "r", input: 1 }).then((r) => (first = r));
+        await driveUntil({ clock, done: () => first !== undefined });
+        expect(first).toBe("run-1");
 
-    // A settled task nobody consumed (its coordinator crashed before
-    // reading it) is still in the queue when the step is reset.
-    const leftoverId = await queue.enqueue({ workflowId: "r", stepName: "s", input: 1, run: 1 });
-    await driveUntil({
-      clock,
-      done: async () => (await queue.get(leftoverId))?.status === "completed",
-    });
-    expect(calls).toBe(2);
+        // A settled task nobody consumed (its coordinator crashed before
+        // reading it) is still in the queue when the step is reset.
+        const leftoverId = await queue.enqueue({
+          workflowId: "r",
+          stepName: "s",
+          input: 1,
+          run: 1,
+        });
+        await driveUntil({
+          clock,
+          done: async () => (await queue.get(leftoverId))?.status === "completed",
+        });
+        expect(calls).toBe(2);
 
-    let resumed: unknown;
-    void runner.resume({ workflow: wf, workflowId: "r", fromStep: "s" }).then((r) => (resumed = r));
-    await driveUntil({ clock, done: () => resumed !== undefined });
-    const stop = worker.stop();
-    clock.advance(POLL_MS);
-    await stop;
+        let resumed: unknown;
+        if (interrupted) {
+          const consume = queue.consume.bind(queue);
+          queue.consume = async () => {
+            throw new Error("interrupted cleanup");
+          };
+          await expect(
+            runner.resume({ workflow: wf, workflowId: "r", fromStep: "s" }),
+          ).rejects.toThrow("interrupted cleanup");
+          queue.consume = consume;
+          expect((await queue.get(leftoverId))?.consumedAt).toBeUndefined();
+          const restarted = createWorkflowRunner({
+            storage,
+            clock,
+            stepExecutor: new StepQueueExecutor({
+              stepQueue: queue,
+              storage,
+              clock,
+              pollIntervalMs: POLL_MS,
+            }),
+          });
+          void restarted
+            .run({ workflow: wf, workflowId: "r", input: 1 })
+            .then((r) => (resumed = r));
+        } else {
+          void runner
+            .resume({ workflow: wf, workflowId: "r", fromStep: "s" })
+            .then((r) => (resumed = r));
+        }
+        await driveUntil({ clock, done: () => resumed !== undefined });
+        const stop = worker.stop();
+        clock.advance(POLL_MS);
+        await stop;
 
-    // The reset step ran again instead of taking the leftover outcome.
-    expect(resumed).toBe("run-3");
-    expect((await queue.get(leftoverId))?.consumedAt).toBeInstanceOf(Date);
-  });
-
+        // The reset step ran again instead of taking the leftover outcome.
+        expect(resumed).toBe("run-3");
+        expect((await queue.get(leftoverId))?.consumedAt).toBeInstanceOf(Date);
+      },
+    );
+  }
   it("a retry after a failed attempt dispatches a new task: every outcome is consumed as read", async () => {
     const distributed = await runDistributed({
       wf: workflow<number>({ name: "retry-consume" })

@@ -106,7 +106,10 @@ export async function runExecutorWave(params: WaveParams): Promise<WaveOutcome> 
           ...(ctx.guard !== undefined && { guard: ctx.guard }),
           clock,
         });
+        const generations = ctx.stepGenerations;
         const req: StepExecutionRequest = {
+          ...(generations &&
+            Object.hasOwn(generations, stepDef.name) && { generation: generations[stepDef.name] }),
           workflowId,
           stepName: stepDef.name,
           input,

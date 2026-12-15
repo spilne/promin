@@ -549,7 +549,7 @@ redis.call('LTRIM', KEYS[2], -tonumber(ARGV[3]), -1)
 local newRun = tonumber(run) + 1
 redis.call('HSET', KEYS[1], 'run', tostring(newRun), 'status', 'pending', 'updatedAt', ARGV[4])
 if ARGV[6] == '1' then redis.call('HSET', KEYS[1], 'input', ARGV[7]) end
-redis.call('HDEL', KEYS[1], 'result', 'error', 'errorTag', 'compensationOrigin', 'tripwire', 'startedAt', 'completedAt')
+redis.call('HDEL', KEYS[1], 'result', 'error', 'errorTag', 'compensationOrigin', 'tripwire', 'startedAt', 'completedAt', 'stepGenerations')
 redis.call('HINCRBY', KEYS[1], 'iv', 1)
 redis.call('PERSIST', KEYS[1])
 redis.call('PERSIST', KEYS[2])
@@ -573,7 +573,7 @@ return {newRun, sleeps, snapshot(KEYS[1])}
 // ledger-free rows (compare-and-set against what the caller read), and move
 // a terminal run back to `running`.
 // KEYS: [wfKey, journalStepsKey]
-// ARGV: [wfKey (base), journalBase, expectedRun, nowIso, n, stepName_1 .. stepName_n,
+// ARGV: [wfKey (base), journalBase, expectedRun, nowIso, n, stepName_1 .. stepName_n, expectedGenerations, newGenerations,
 //        then per kept step with a ledger: field, expectedJson, newJson]
 // Returns {-1} for a missing workflow, {0} when the run or a kept step row
 // changed since the caller read it, else {1, {"<step>::<idx>|<path>" ...}, snapshot|false}.
@@ -585,10 +585,12 @@ if run ~= ARGV[3] then return {0} end
 local base = ARGV[1]
 local stepsKey = base .. ':steps:' .. run
 local n = tonumber(ARGV[5])
-local casStart = 6 + n
+if (redis.call('HGET', KEYS[1], 'stepGenerations') or '') ~= ARGV[6 + n] then return {0} end
+local casStart = 8 + n
 for i = casStart, #ARGV, 3 do
   if redis.call('HGET', stepsKey, ARGV[i]) ~= ARGV[i + 1] then return {0} end
 end
+redis.call('HSET', KEYS[1], 'stepGenerations', ARGV[7 + n])
 local sleeps = {}
 for i = 6, 5 + n do
   local name = ARGV[i]

@@ -18,6 +18,7 @@ export {
   isTerminalWorkflowStatus,
   CANCELLED_ERROR,
   CANCELLED_ERROR_TAG,
+  nextStepGenerations,
   withoutCompensationLedger,
   encodeRunSource,
   decodeRunSource,

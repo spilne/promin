@@ -21,6 +21,7 @@ import {
   workflowMetadataMatches,
   encodeRunSource,
   decodeRunSource,
+  nextStepGenerations,
   withoutCompensationLedger,
 } from "@promin/workflow/storage-kit";
 import {
@@ -183,6 +184,7 @@ export class SqliteWorkflowStorage
         metadata             TEXT,
         steps                TEXT    NOT NULL DEFAULT '{}',
         step_progress        TEXT,
+        step_generations     TEXT,
         run_source           INTEGER,
         run_source_id        TEXT,
         created_at           INTEGER NOT NULL,
@@ -199,6 +201,9 @@ export class SqliteWorkflowStorage
       this.db.run(`ALTER TABLE ${t} ADD COLUMN compensation_origin TEXT`);
     }
     // Tables created before step progress records lack theirs.
+    if (!columns.some((c) => c.name === "step_generations")) {
+      this.db.run(`ALTER TABLE ${t} ADD COLUMN step_generations TEXT`);
+    }
     if (!columns.some((c) => c.name === "step_progress")) {
       this.db.run(`ALTER TABLE ${t} ADD COLUMN step_progress TEXT`);
     }
@@ -482,6 +487,7 @@ export class SqliteWorkflowStorage
       runSource: decodeRunSource(row.run_source),
       runSourceId: row.run_source_id ?? undefined,
       steps: parseSteps(row.steps),
+      ...(row.step_generations != null && { stepGenerations: JSON.parse(row.step_generations) }),
       ...(row.step_progress != null && { stepProgress: parseStepProgress(row.step_progress) }),
       createdAt: new Date(row.created_at),
       startedAt: row.started_at != null ? new Date(row.started_at) : undefined,
@@ -1704,7 +1710,7 @@ export class SqliteWorkflowStorage
       this.db
         .query(
           `UPDATE ${this._t}
-           SET run = ?, status = 'pending', result = NULL, error = NULL, error_tag = NULL, compensation_origin = NULL,
+           SET run = ?, step_generations = NULL, status = 'pending', result = NULL, error = NULL, error_tag = NULL, compensation_origin = NULL,
                started_at = NULL, completed_at = NULL, steps = '{}', updated_at = ?
            WHERE workflow_id = ?`,
         )
@@ -1731,8 +1737,13 @@ export class SqliteWorkflowStorage
       // every backend shares one contract (the runner guards existence
       // before calling, so this is a defensive check).
       const row = this.db
-        .query<{ status: string; steps: string; step_progress: string | null }>(
-          `SELECT status, steps, step_progress FROM ${this._t} WHERE workflow_id = ?`,
+        .query<{
+          status: WorkflowStatus;
+          steps: string;
+          step_generations: string | null;
+          step_progress: string | null;
+        }>(
+          `SELECT status, steps, step_generations, step_progress FROM ${this._t} WHERE workflow_id = ?`,
         )
         .get(workflowId);
       if (!row) throw new Error(`Workflow ${workflowId} not found`);
@@ -1740,6 +1751,10 @@ export class SqliteWorkflowStorage
       // Drop the listed steps from the JSON step map — a removed entry
       // reads back as "never ran", same shape as InMemoryWorkflowStorage.
       // Map-step tasks live nested under the step, so they go with it.
+      const generations = nextStepGenerations(
+        row.step_generations ? JSON.parse(row.step_generations) : undefined,
+        names,
+      );
       const steps = JSON.parse(row.steps) as Record<string, StepState>;
       for (const name of names) delete steps[name];
       // The kept steps start a fresh compensation ledger.
@@ -1765,15 +1780,17 @@ export class SqliteWorkflowStorage
         this.db
           .query(
             `UPDATE ${this._t}
-             SET steps = ?, status = 'running', result = NULL, error = NULL, error_tag = NULL, compensation_origin = NULL,
+             SET steps = ?, step_generations = ?, status = 'running', result = NULL, error = NULL, error_tag = NULL, compensation_origin = NULL,
                  completed_at = NULL, updated_at = ?
              WHERE workflow_id = ?`,
           )
-          .run(JSON.stringify(steps), now, workflowId);
+          .run(JSON.stringify(steps), JSON.stringify(generations), now, workflowId);
       } else {
         this.db
-          .query(`UPDATE ${this._t} SET steps = ?, updated_at = ? WHERE workflow_id = ?`)
-          .run(JSON.stringify(steps), now, workflowId);
+          .query(
+            `UPDATE ${this._t} SET steps = ?, step_generations = ?, updated_at = ? WHERE workflow_id = ?`,
+          )
+          .run(JSON.stringify(steps), JSON.stringify(generations), now, workflowId);
       }
       // A reset step starts over: its progress record goes with its row.
       if (row.step_progress != null) {
@@ -2628,6 +2645,7 @@ interface WfRow {
   metadata: string | null;
   steps: string;
   step_progress: string | null;
+  step_generations: string | null;
   run_source: number | null;
   run_source_id: string | null;
   created_at: number;

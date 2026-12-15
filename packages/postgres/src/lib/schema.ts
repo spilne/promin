@@ -86,6 +86,7 @@ export const workflows = pgTable(
     // `saveStepProgress` records of the run's steps: `{ <step>: { run, phase,
     // attempt, at, nextAttemptAt?, holder? } }`. Null until a step reports.
     stepProgress: jsonb("step_progress"),
+    stepGenerations: jsonb("step_generations").$type<Record<string, number>>(),
     // Structured reason attached when the workflow ended via a `.tripwire()`
     // step. Present only for `status_id = tripwire (6)`; null otherwise.
     tripwire: jsonb("tripwire"),

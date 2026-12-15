@@ -72,6 +72,7 @@ export interface DagExecutionContext {
   readonly executorId?: string;
   /** The run number (`WorkflowState.run`) being driven. */
   readonly run?: number;
+  readonly stepGenerations?: Readonly<Record<string, number>>;
   /**
    * Version of the definition driving this run. Handed to steps
    * (`ExecuteParams.workflowVersion`) and stamped on executor requests

@@ -79,6 +79,7 @@ import type {
   RetentionStatus,
 } from "@promin/workflow";
 import {
+  nextStepGenerations,
   CANCELLED_ERROR,
   CANCELLED_ERROR_TAG,
   encodeRunSource,
@@ -314,6 +315,7 @@ export class PostgresWorkflowStorage
       tripwire: row.tripwire ?? undefined,
       metadata: row.metadata ?? undefined,
       steps: stepMap,
+      ...(row.stepGenerations != null && { stepGenerations: row.stepGenerations }),
       ...(row.stepProgress != null && { stepProgress: reviveStepProgress(row.stepProgress) }),
       createdAt: row.createdAt,
       startedAt: row.startedAt ?? undefined,
@@ -403,19 +405,19 @@ export class PostgresWorkflowStorage
           NULL::timestamptz AS signal_timeout_at, NULL::jsonb AS signal_json_schema,
           NULL::text AS compensation_status, NULL::text AS compensation_error,
           NULL::timestamptz AS compensated_at, NULL::int AS task_index,
-          w.compensation_origin, w.step_progress
+          w.compensation_origin, w.step_progress, w.step_generations
         FROM w
         UNION ALL
         SELECT 1, s.step_name, NULL, NULL, NULL, NULL, NULL, NULL, s.run, s.status_id, NULL,
           s.metadata, NULL::jsonb, s.result, s.error, s.error_tag, NULL, NULL, s.started_at, NULL,
           s.completed_at, s.step_type_id, s.depends_on, s.duration_ms::float8, s.attempt,
           s.wake_at, s.signal_name, s.signal_timeout_at, s.signal_json_schema,
-          s.compensation_status, s.compensation_error, s.compensated_at, NULL, NULL, NULL
+          s.compensation_status, s.compensation_error, s.compensated_at, NULL, NULL, NULL, NULL
         FROM wf_workflow_steps s JOIN w ON s.workflow_id = w.workflow_id AND s.run = w.run
         UNION ALL
         SELECT 2, t.step_name, NULL, NULL, NULL, NULL, NULL, NULL, t.run, t.status_id, t.input,
           NULL, NULL::jsonb, t.result, t.error, NULL, NULL, NULL, t.started_at, NULL, t.completed_at, NULL,
-          NULL, NULL, t.attempt, NULL, NULL, NULL, NULL, NULL, NULL, NULL, t.task_index, NULL, NULL
+          NULL, NULL, t.attempt, NULL, NULL, NULL, NULL, NULL, NULL, NULL, t.task_index, NULL, NULL, NULL
         FROM wf_workflow_step_tasks t JOIN w ON t.workflow_id = w.workflow_id AND t.run = w.run`,
     );
 
@@ -489,6 +491,7 @@ export class PostgresWorkflowStorage
         errorTag: wfRow.error_tag,
         compensationOrigin: wfRow.compensation_origin,
         stepProgress: wfRow.step_progress,
+        stepGenerations: wfRow.step_generations,
         tripwire: wfRow.tripwire,
         metadata: wfRow.metadata,
         securityContext: wfRow.security_context,
@@ -1647,6 +1650,7 @@ export class PostgresWorkflowStorage
         .update(workflows)
         .set({
           run: sql`${workflows.run} + 1`,
+          stepGenerations: null,
           statusId: WorkflowStatusIds.id.pending,
           result: null,
           error: null,
@@ -1681,9 +1685,10 @@ export class PostgresWorkflowStorage
       // every backend shares one contract (the runner guards existence
       // before calling, so this is a defensive check).
       const [wf] = await tx
-        .select({ run: workflows.run })
+        .select({ run: workflows.run, stepGenerations: workflows.stepGenerations })
         .from(workflows)
-        .where(eq(workflows.workflowId, workflowId));
+        .where(eq(workflows.workflowId, workflowId))
+        .for("update");
       if (!wf) throw new Error(`Workflow ${workflowId} not found`);
 
       // Delete the listed steps + their map tasks — a deleted row reads
@@ -1723,12 +1728,13 @@ export class PostgresWorkflowStorage
       await tx
         .update(workflows)
         .set({
+          stepGenerations: nextStepGenerations(wf.stepGenerations, names),
           stepProgress: sql`step_progress - ARRAY[${sql.join(
             names.map((n) => sql`${n}`),
             sql`, `,
           )}]::text[]`,
         })
-        .where(and(eq(workflows.workflowId, workflowId), sql`step_progress IS NOT NULL`));
+        .where(eq(workflows.workflowId, workflowId));
       // Clear journal entries so the activities re-fire on replay rather
       // than returning stale recorded values.
       await tx

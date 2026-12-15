@@ -385,9 +385,10 @@ export interface WorkflowRunStore {
    * primitive, runner walks the DAG to compute the downstream set.
    *
    * Optional (capability `resetSteps`): the runner throws a clear error at
-   * first use when the configured storage doesn't support it. Steps not
-   * present on the workflow row are silently skipped (idempotent on
-   * missing names).
+   * first use when the configured storage doesn't support it. Advance
+   * WorkflowState.stepGenerations for every requested step in the same
+   * write, including steps with a queued outcome but no checkpoint yet.
+   * Clear generations on startFreshRun. See nextStepGenerations in storage-kit.
    */
   resetSteps?(params: ResetStepsParams): Promise<void>;
 }

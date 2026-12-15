@@ -100,6 +100,7 @@ import {
   CANCELLED_ERROR_TAG,
   isTerminalWorkflowStatus,
   owesCancelRollback,
+  nextStepGenerations,
   withoutCompensationLedger as withoutLedger,
   type SignalState,
   type StepAttemptRecord,
@@ -598,6 +599,7 @@ export class InMemoryWorkflowStorage
     this.runHistory.set(workflowId, runs);
 
     wf.run++;
+    delete wf.stepGenerations;
     if (nextInput) wf.input = nextInput.value;
     wf.status = "pending";
     wf.result = undefined;
@@ -625,6 +627,7 @@ export class InMemoryWorkflowStorage
     if (stepNames.length === 0) return;
     this.checkFence({ workflowId, guard });
 
+    wf.stepGenerations = nextStepGenerations(wf.stepGenerations, stepNames);
     // Drop the listed steps from the workflow's step map. The DAG executor
     // re-creates them on the next run() — we don't keep "pending" stubs
     // because the running flag is implicit (a step is pending iff it's
@@ -642,7 +645,7 @@ export class InMemoryWorkflowStorage
     // Flip the workflow back into a runnable state. Terminal statuses
     // (completed / failed / tripwire) become "running" so the runner
     // picks it up; suspended / running stay as-is.
-    if (wf.status === "completed" || wf.status === "failed" || wf.status === "tripwire") {
+    if (isTerminalWorkflowStatus(wf.status)) {
       wf.status = "running";
       wf.result = undefined;
       wf.error = undefined;

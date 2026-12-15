@@ -194,9 +194,14 @@ What fencing does guarantee:
   `runner.resume({ fromStep })` snapshots leftover outcomes by task ID
   (`StepQueue.settledTaskIds`) and consumes those IDs after the fenced reset.
   A delayed cleanup therefore cannot consume a new task for the same step.
-  Custom executors that hold outcomes must implement `prepareDiscardSettled`.
-  Resetting steps
-  through storage directly (`resetSteps`) skips that last step.
+  Storage also advances a counter for each reset step in the same write.
+  If the coordinator stops before cleanup, the next coordinator checks the
+  task’s generation against that counter and discards older outcomes.
+  Direct `resetSteps` calls skip immediate cleanup but advance the same counters.
+  Custom executors that hold outcomes must implement `prepareDiscardSettled`
+  and preserve `StepExecutionRequest.generation` across dispatch and recovery.
+  PostgreSQL installations need migration `0020_step_generations` before
+  running the updated coordinator.
 - **Poison tasks are dead-lettered.** Each claim counts a delivery
   (`release` does not). Once a task has been delivered `maxDeliveries` times
   (default 10), the next `requeueStuck` marks it failed with

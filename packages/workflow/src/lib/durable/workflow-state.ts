@@ -255,6 +255,8 @@ export interface WorkflowState<Input = unknown, Result = unknown> {
   readonly runSourceId?: string;
   readonly metadata?: Record<string, unknown>;
   readonly steps: Record<string, StepState>;
+  /** Reset count per step in this run. Missing entries are generation zero. */
+  readonly stepGenerations?: Readonly<Record<string, number>>;
   /**
    * Latest `saveStepProgress` record of each step, by step name, stamped with
    * the run it was written for. May hold entries of an earlier run or of steps
@@ -512,4 +514,14 @@ export interface StepAttemptRecord {
    * across a rolling deploy.
    */
   readonly executorId?: string;
+}
+
+/** Advance each reset step exactly once, retaining unrelated steps in this run. */
+export function nextStepGenerations(
+  previous: WorkflowState["stepGenerations"] | null,
+  stepNames: readonly string[],
+): Record<string, number> {
+  const generations = new Map(Object.entries(previous ?? {}));
+  for (const name of new Set(stepNames)) generations.set(name, (generations.get(name) ?? 0) + 1);
+  return Object.fromEntries(generations);
 }

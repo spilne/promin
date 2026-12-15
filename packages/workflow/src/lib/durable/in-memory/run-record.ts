@@ -43,6 +43,7 @@ export interface MutableWorkflow {
   idempotencyExpiresAt?: Date;
   steps: Map<string, StepState>;
   /** `saveStepProgress` records by step name. */
+  stepGenerations?: Record<string, number>;
   stepProgress?: Map<string, StoredStepProgress>;
   /**
    * Task arrays this storage may still append to in place, by step name
@@ -106,6 +107,7 @@ export function toWorkflowState(wf: MutableWorkflow): WorkflowState {
     runSourceId: wf.runSourceId,
     metadata: wf.metadata,
     steps,
+    ...(wf.stepGenerations && { stepGenerations: { ...wf.stepGenerations } }),
     ...(wf.stepProgress !== undefined &&
       wf.stepProgress.size > 0 && { stepProgress: Object.fromEntries(wf.stepProgress) }),
     createdAt: wf.createdAt,
