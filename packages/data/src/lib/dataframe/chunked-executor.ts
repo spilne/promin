@@ -32,7 +32,16 @@ export async function* executeChunked<T>(params: {
     return;
   }
 
-  if (streamability === "aggregating" && plan._tag === "GroupBy") {
+  if (streamability === "aggregating") {
+    // Apply operators above GroupBy once, after all chunks have contributed.
+    if (plan._tag !== "GroupBy") {
+      if (!("input" in plan)) throw new Error("Expected a unary aggregate plan");
+      const executor = new ArrayExecutor();
+      for await (const data of executeChunked({ plan: plan.input, chunkSize })) {
+        yield executor.executeSync<T>({ ...plan, input: { _tag: "Source", data } });
+      }
+      return;
+    }
     const { source, ops } = extractSourceAndOps(plan.input);
     const executor = new ArrayExecutor();
     const groups = createGroups(plan);

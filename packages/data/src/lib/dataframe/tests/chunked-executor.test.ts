@@ -803,3 +803,23 @@ describe("streaming exprAgg", () => {
     expect(streamed.sort(sortByG)).toEqual(regular.sort(sortByG));
   });
 });
+
+it("streams a filter after global aggregation", async () => {
+  const df = DataFrame.fromArray([
+    { id: 1, x: 1 },
+    { id: 1, x: 2 },
+    { id: 2, x: 1 },
+  ])
+    .groupBy("id")
+    .agg({ x: "sum" })
+    .filter(col("x").gt(2));
+  expect(await df.stream({ chunkSize: 1 }).toArray().run()).toEqual([{ id: 1, x: 3 }]);
+});
+it("keeps nullable, typed and delimiter-containing group keys distinct", async () => {
+  const rows = [null, "", "null", 1, "1", "a\0b"]
+    .map((a) => ({ a, b: "c", x: 1 }))
+    .concat([{ a: "a", b: "b\0c", x: 1 }]);
+  const df = DataFrame.fromArray(rows).groupBy("a", "b").agg({ x: "sum" });
+  expect(await df.collect()).toEqual(rows);
+  expect(await df.stream({ chunkSize: 1 }).toArray().run()).toEqual(rows);
+});

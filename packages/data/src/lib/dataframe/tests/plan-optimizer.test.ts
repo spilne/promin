@@ -480,3 +480,32 @@ describe("optimizer — end-to-end correctness", () => {
     }
   });
 });
+
+it("recomputes a repeated expression after its dependency changes", async () => {
+  const rows = await DataFrame.fromArray([{ x: 1 }])
+    .withColumn("a", col("x").add(1))
+    .withColumn("x", () => 10)
+    .withColumn("b", col("x").add(1))
+    .collect();
+  expect(rows).toEqual([{ x: 10, a: 2, b: 11 }]);
+});
+
+it("does not alias an overwritten expression result", async () => {
+  const rows = await DataFrame.fromArray([{ x: 1 }])
+    .withColumn("a", col("x").add(1))
+    .withColumn("a", () => 10)
+    .withColumn("b", col("x").add(1))
+    .collect();
+  expect(rows).toEqual([{ x: 1, a: 10, b: 2 }]);
+});
+
+it("retains function calls in filters above joins", async () => {
+  const rows = await DataFrame.fromArray([
+    { id: 1, name: "abc" },
+    { id: 2, name: "xyz" },
+  ])
+    .join(DataFrame.fromArray([{ id: 1 }, { id: 2 }]), { on: "id", type: "inner" })
+    .filter(col("name").upper().eq("ABC"))
+    .collect();
+  expect(rows).toEqual([{ id: 1, name: "abc" }]);
+});

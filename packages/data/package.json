@@ -48,6 +48,7 @@
   },
   "dependencies": {
     "@spilne/perfect-core": "catalog:",
+    "csv-parse": "^6",
     "hyparquet": "^1.25.5"
   },
   "devDependencies": {

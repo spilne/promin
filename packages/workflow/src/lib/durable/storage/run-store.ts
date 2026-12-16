@@ -335,7 +335,7 @@ export interface WorkflowRunStore {
    */
   cancelWorkflow(params: CancelWorkflowParams): Promise<void>;
 
-  /** Suspend the workflow (sleeping or waiting for signal). */
+  /** Suspend and record the wait atomically. Leave terminal runs and their steps untouched. */
   suspendWorkflow(params: SuspendWorkflowParams): Promise<void>;
 
   /**

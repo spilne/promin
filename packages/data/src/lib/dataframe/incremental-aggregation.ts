@@ -38,6 +38,7 @@
 // ```
 // ---------------------------------------------------------------------------
 
+import { groupKey } from "./group-key.ts";
 import { DataFrame } from "./dataframe.ts";
 import type { AggFn } from "./logical-plan.ts";
 import { createAccumulator, accumulate, finalize, type GroupAccumulator } from "./streaming-agg.ts";
@@ -119,6 +120,9 @@ export class IncrementalAggregation {
     string,
     { keyValues: Record<string, unknown>; accs: Record<string, GroupAccumulator> }
   >();
+  // Restored groups keep their backend keys, including legacy delimiter-based keys.
+  private readonly storageKeys = new Map<string, string>();
+  private readonly reservedKeys = new Set<string>();
   private loaded = false;
 
   private constructor(config: IncrementalAggregationConfig) {
@@ -147,7 +151,12 @@ export class IncrementalAggregation {
         for (const [aggKey, serialized] of Object.entries(stored.accs)) {
           accs[aggKey] = fromSerializable(serialized);
         }
-        this.groups.set(key, { keyValues: stored.keyValues, accs });
+        const id = groupKey(stored.keyValues, this.groupCols);
+        if (id !== key) {
+          this.storageKeys.set(id, key);
+          this.reservedKeys.add(key);
+        }
+        this.groups.set(id, { keyValues: stored.keyValues, accs });
       }
     }
     this.loaded = true;
@@ -162,7 +171,17 @@ export class IncrementalAggregation {
     for (const [aggKey, acc] of Object.entries(group.accs)) {
       serialized[aggKey] = toSerializable(acc);
     }
-    await this.state.put(key, { keyValues: group.keyValues, accs: serialized });
+    // A legacy string value can itself look like an encoded key.
+    let target = this.storageKeys.get(key);
+    if (target === undefined) {
+      target = key;
+      while (this.reservedKeys.has(target)) target = "@" + target;
+      if (target !== key) this.storageKeys.set(key, target);
+    }
+    await this.state.put(target, {
+      keyValues: group.keyValues,
+      accs: serialized,
+    });
   }
 
   /**
@@ -175,7 +194,7 @@ export class IncrementalAggregation {
     const dirtyKeys = new Set<string>();
 
     for (const row of rows) {
-      const key = this.groupCols.map((c) => String(row[c])).join("\0");
+      const key = groupKey(row, this.groupCols);
 
       if (!this.groups.has(key)) {
         const keyValues: Record<string, unknown> = {};
@@ -229,10 +248,12 @@ export class IncrementalAggregation {
   async reset(): Promise<void> {
     if (this.state) {
       for (const key of this.groups.keys()) {
-        await this.state.delete(key);
+        await this.state.delete(this.storageKeys.get(key) ?? key);
       }
     }
     this.groups.clear();
+    this.storageKeys.clear();
+    this.reservedKeys.clear();
     this.loaded = false;
   }
 

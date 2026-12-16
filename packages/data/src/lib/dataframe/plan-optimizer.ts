@@ -239,6 +239,8 @@ function splitFilterAtJoin(plan: LogicalPlan): LogicalPlan | null {
     forRight.length > 0
       ? wrapFilter((join as JoinPlan).right, andAll(forRight))
       : (join as JoinPlan).right;
+  // Keep the original executable predicate if any part cannot be rebuilt.
+  if (!leftInput || !rightInput) return null;
   const newJoin: JoinPlan = { ...(join as JoinPlan), left: leftInput, right: rightInput };
 
   if (stay.length === 0) return newJoin;
@@ -256,8 +258,9 @@ function andAll(conjuncts: ExprAst[]): ExprAst {
   return conjuncts.reduce((acc, c) => andExpr(acc, c));
 }
 
-function wrapFilter(input: LogicalPlan, expr: ExprAst): LogicalPlan {
+function wrapFilter(input: LogicalPlan, expr: ExprAst): LogicalPlan | null {
   const fn = astToFn(expr);
+  if (!fn) return null;
   return { _tag: "Filter", input, fn, expr };
 }
 
@@ -360,13 +363,23 @@ function collapseDuplicateWithColumn(plan: LogicalPlan): LogicalPlan | null {
   // that column rather than recomputing.
   let cursor = outer.input;
   const outerAstKey = astKey(outer.expr);
+  const inputs = new Set(collectColumns(outer.expr));
+  const overwritten = new Set<string>();
   while (cursor._tag === "WithColumn") {
     const inner = cursor as WithColumnPlan;
-    if (inner.name !== outer.name && inner.expr && astKey(inner.expr) === outerAstKey) {
+    // Earlier expressions saw different inputs, and shadowed aliases are stale.
+    if (inputs.has(inner.name)) return null;
+    if (
+      !overwritten.has(inner.name) &&
+      inner.name !== outer.name &&
+      inner.expr &&
+      astKey(inner.expr) === outerAstKey
+    ) {
       const aliasFn = (row: any) => row[inner.name];
       const aliasExpr: ExprAst = { type: "col", name: inner.name };
       return { ...outer, fn: aliasFn, expr: aliasExpr };
     }
+    overwritten.add(inner.name);
     cursor = inner.input;
   }
   return null;
@@ -513,7 +526,7 @@ function inferColumns(plan: LogicalPlan): Set<string> | null {
 }
 
 /** Compile an ExprAst to a predicate function. Kept minimal — used by split rule. */
-function astToFn(ast: ExprAst): (row: any) => any {
+function astToFn(ast: ExprAst): ((row: any) => any) | null {
   switch (ast.type) {
     case "col": {
       const name = ast.name;
@@ -524,6 +537,7 @@ function astToFn(ast: ExprAst): (row: any) => any {
     case "binary": {
       const l = astToFn(ast.left);
       const r = astToFn(ast.right);
+      if (!l || !r) return null;
       switch (ast.op) {
         case "+":
           return (row) => l(row) + r(row);
@@ -552,11 +566,12 @@ function astToFn(ast: ExprAst): (row: any) => any {
         case "OR":
           return (row) => l(row) || r(row);
         default:
-          throw new Error(`astToFn: unsupported binary op: ${ast.op}`);
+          return null;
       }
     }
     case "unary": {
       const inner = astToFn(ast.operand);
+      if (!inner) return null;
       switch (ast.op) {
         case "NOT":
           return (row) => !inner(row);
@@ -567,11 +582,12 @@ function astToFn(ast: ExprAst): (row: any) => any {
         case "-":
           return (row) => -inner(row);
         default:
-          throw new Error(`astToFn: unsupported unary op: ${ast.op}`);
+          return null;
       }
     }
     case "between": {
       const inner = astToFn(ast.operand);
+      if (!inner) return null;
       return (row) => {
         const v = inner(row);
         return v >= ast.low && v <= ast.high;
@@ -579,6 +595,7 @@ function astToFn(ast: ExprAst): (row: any) => any {
     }
     case "in": {
       const inner = astToFn(ast.operand);
+      if (!inner) return null;
       const set = new Set(ast.values);
       return (row) => set.has(inner(row));
     }
@@ -588,6 +605,6 @@ function astToFn(ast: ExprAst): (row: any) => any {
     case "field":
     case "listOp":
     case "fn":
-      throw new Error(`astToFn: node type '${ast.type}' not supported in filter predicate`);
+      return null;
   }
 }

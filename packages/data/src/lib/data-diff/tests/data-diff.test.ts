@@ -163,3 +163,9 @@ describe("Schema diff — detect column changes between versions", () => {
     expect(diff.compatible).toBe(true);
   });
 });
+
+it("compares optional fields absent from both first rows", async () => {
+  const rows = (x: number) => DataFrame.fromArray([{ id: 1 }, { id: 2, x }]);
+  const diff = await DataFrame.diff(rows(2), rows(3), { key: "id" });
+  expect(diff.modifications).toEqual([{ key: 2, column: "x", before: 2, after: 3 }]);
+});

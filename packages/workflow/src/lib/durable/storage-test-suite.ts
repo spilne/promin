@@ -3245,6 +3245,21 @@ export function storageTestSuite(
     // -------------------------------------------------------------------
 
     describe("terminal-state guards", () => {
+      it("a late suspension cannot add a wait or reopen a cancelled run", async () => {
+        const s = await getStorage();
+        const workflowId = "term-suspend";
+        await s.createWorkflow({ workflowId, workflowName: "t", input: {} });
+        await s.cancelWorkflow({ workflowId });
+        await s.suspendWorkflow({
+          workflowId,
+          stepName: "approval",
+          stepUpdate: { status: "waiting_for_signal", signalName: "yes" },
+        });
+        const state = (await s.loadWorkflow(workflowId))!;
+        expect(state.status).toBe("failed");
+        expect(state.steps["approval"]).toBeUndefined();
+      });
+
       it("a late completeWorkflow does not overwrite a cancel", async () => {
         const s = await getStorage();
         await s.createWorkflow({ workflowId: "term-cc", workflowName: "t", input: {} });

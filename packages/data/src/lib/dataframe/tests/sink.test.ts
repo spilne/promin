@@ -1,3 +1,4 @@
+import { CsvFile } from "../file-source.ts";
 import { describe, it, expect, afterEach } from "bun:test";
 import { readFileSync, unlinkSync, existsSync } from "node:fs";
 import { DataFrame } from "../dataframe.ts";
@@ -97,4 +98,30 @@ describe("JsonlSink", () => {
     const content = readFileSync(path, "utf-8");
     expect(content).toBe("\n");
   });
+});
+
+it("writes values in header order even when keys are reordered", async () => {
+  const path = tempPath("csv");
+  await DataFrame.fromArray([
+    { a: 1, b: 2 },
+    { b: 3, a: 4 },
+  ]).to(CsvSink(path));
+  expect(readFileSync(path, "utf8")).toBe("a,b\n1,2\n4,3\n");
+});
+for (const streaming of [false, true]) {
+  it(`round trips quoted CSV fields and headers (streaming=${streaming})`, async () => {
+    const path = tempPath("csv");
+    const rows = [
+      { "a,b": 'x,"y"\r\nz', n: 1 },
+      { "a,b": "plain", n: 2 },
+    ];
+    await DataFrame.fromArray(rows).to(CsvSink(path));
+    const df = DataFrame.fromFile(CsvFile(path));
+    expect(streaming ? await df.stream().toArray().run() : await df.collect()).toEqual(rows);
+  });
+}
+it("reads headerless CSV with c0, c1 column names even for one row", async () => {
+  const path = tempPath("csv");
+  await DataFrame.fromArray([{ a: 1, b: 2 }]).to(CsvSink(path, { header: false }));
+  expect(await CsvFile(path, { header: false }).load()).toEqual([{ c0: 1, c1: 2 }]);
 });

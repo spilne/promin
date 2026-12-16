@@ -415,3 +415,24 @@ describe("fenced step-side writes — a stale lease cannot suspend the run", () 
     expect((await storage.loadWorkflow("fo-1"))?.steps["nap"]?.status).toBe("sleeping");
   });
 });
+
+it("reports cancellation when it wins the race with signal suspension", async () => {
+  class CancelBeforeSuspend extends InMemoryWorkflowStorage {
+    override async suspendWorkflow(params: SuspendWorkflowParams) {
+      await this.cancelWorkflow({ workflowId: params.workflowId });
+      return super.suspendWorkflow(params);
+    }
+  }
+  const storage = new CancelBeforeSuspend();
+  const runner = createWorkflowRunner({ storage });
+  const workflowId = "cancel-before-wait";
+  const wf = workflow<number>({ name: "cancel-wait" })
+    .step("first", () => succeed(1))
+    .waitForSignal<string>("approval", { signalName: "yes" })
+    .build();
+  const run = () => runner.runSafe({ workflow: wf, workflowId, input: 1 });
+  expect((await run()).error).toMatchObject({ _tag: "WorkflowCancelledError" });
+  await storage.deliverSignal({ workflowId, signalName: "yes", payload: "ok" });
+  expect((await run()).data).toBeNull();
+  expect((await storage.loadWorkflow(workflowId))?.status).toBe("failed");
+});

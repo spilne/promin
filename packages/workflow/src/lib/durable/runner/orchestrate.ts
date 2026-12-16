@@ -1017,6 +1017,7 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
     // Suspension and continue-as-new unwind cleanly — no compensation, no
     // failure recording. Continue-as-new is caught by `runChain`, which
     // starts the next run under the same lock.
+    if (dagResult.suspension) await assertNotCancelled({ ctx, workflowId });
     if (dagResult.suspension || dagResult.continueAsNew) throw dagResult.error;
 
     // A lost lock or an unsaved checkpoint abandons the run as it stands:

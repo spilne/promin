@@ -495,3 +495,45 @@ describe("IncrementalAggregation", () => {
     expect(rows[1]).toEqual({ g: "b", v: 200 }); // unchanged
   });
 });
+
+it("distinguishes typed keys across batches", async () => {
+  const agg = IncrementalAggregation.create({ groupBy: ["g"], agg: { v: "sum" } });
+  await agg.ingest([{ g: 1, v: 1 }]);
+  await agg.ingest([{ g: "1", v: 2 }]);
+  expect(await (await agg.snapshot()).collect()).toEqual([
+    { g: 1, v: 1 },
+    { g: "1", v: 2 },
+  ]);
+});
+
+it("retains legacy accumulator keys without overwriting them with a new typed group", async () => {
+  const store = new Map<string, unknown>();
+  const state = {
+    get: async (key: string) => store.get(key),
+    put: async (key: string, value: unknown) => {
+      store.set(key, value);
+    },
+    delete: async (key: string) => {
+      store.delete(key);
+    },
+    keys: async () => [...store.keys()],
+  };
+  const create = () => IncrementalAggregation.create({ groupBy: ["g"], agg: { v: "sum" }, state });
+  // Legacy storage keyed groups directly by the unescaped column value.
+  const legacy = "number:1:1";
+  await create().ingest([{ g: legacy, v: 2 }]);
+  const [saved] = store.values();
+  store.clear();
+  store.set(legacy, saved);
+  await create().ingest([
+    { g: legacy, v: 3 },
+    { g: 1, v: 4 },
+  ]);
+  const restored = create();
+  expect(await (await restored.snapshot()).collect()).toEqual([
+    { g: legacy, v: 5 },
+    { g: 1, v: 4 },
+  ]);
+  await restored.reset();
+  expect(store.size).toBe(0);
+});

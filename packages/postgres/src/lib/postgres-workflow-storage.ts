@@ -1316,6 +1316,10 @@ export class PostgresWorkflowStorage
           UPDATE wf_workflows SET status_id = ${WorkflowStatusIds.id.suspended}::int,
             updated_at = ${now}
           WHERE workflow_id = ${workflowId} AND ${ok}
+            AND status_id IN (${sql.join(
+              NON_TERMINAL_STATUS_IDS.map((id) => sql`${id}::int`),
+              sql`, `,
+            )})
           RETURNING run
         ),
         step AS (

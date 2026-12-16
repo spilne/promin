@@ -22,6 +22,7 @@ import {
   encodeRunSource,
   decodeRunSource,
   nextStepGenerations,
+  isTerminalWorkflowStatus,
   withoutCompensationLedger,
 } from "@promin/workflow/storage-kit";
 import {
@@ -1306,11 +1307,11 @@ export class SqliteWorkflowStorage
     this.db.transaction((): void => {
       this._checkFence({ workflowId, guard });
       const row = this.db
-        .query<{ steps: string; run: number }>(
-          `SELECT steps, run FROM ${this._t} WHERE workflow_id = ?`,
+        .query<{ steps: string; run: number; status: WorkflowStatus }>(
+          `SELECT steps, run, status FROM ${this._t} WHERE workflow_id = ?`,
         )
         .get(workflowId);
-      if (!row) return;
+      if (!row || isTerminalWorkflowStatus(row.status)) return;
 
       const steps: Record<string, StepState> = JSON.parse(row.steps);
       const existing = steps[stepName];

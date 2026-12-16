@@ -1,3 +1,4 @@
+import { groupKey as compositeKey } from "./group-key.ts";
 import type { AggFn, GroupByPlan } from "./logical-plan.ts";
 import { accumulate, createAccumulator, finalize } from "./streaming-agg.ts";
 
@@ -43,15 +44,7 @@ export function createGroups({ columns, aggs }: GroupByPlan) {
       if (value instanceof Date) return "date:" + value.getTime();
       return typeof value === "string" ? "text:" + value : (value ?? null);
     }
-    // Prefix each part with its type and length so delimiters in the values
-    // cannot collapse distinct groups onto the same key.
-    return columns
-      .map((column) => {
-        const part = row[column] ?? null;
-        const text = part instanceof Date ? String(part.getTime()) : String(part);
-        return `${typeof part}:${text.length}:${text}`;
-      })
-      .join("");
+    return compositeKey(row, columns);
   }
 
   function add(rows: unknown[]) {

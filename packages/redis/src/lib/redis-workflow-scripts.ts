@@ -324,6 +324,8 @@ return 1
 //                              comma-separated \`from\` statuses (or \`from\` is
 //                              '*'), set status = to plus the fields; a status
 //                              change bumps the index version.
+//   ["STATUS_OR_STOP", ...] — like STATUS, but skip all subsequent writes
+//                              on mismatch. Must precede every write.
 //   ["INDEXED", k]           — report KEYS[k]'s index fields (a new row).
 //   [command, k, ...]        — any other single-key command on KEYS[k].
 // Returns {1, <reply of the last command>, snapshot|false}: the snapshot of
@@ -340,7 +342,7 @@ for _, op in ipairs(ops) do
     if redis.call('EXISTS', key) == 1 then return {0} end
   elseif name == 'HEQ' then
     if redis.call('HGET', key, op[3]) ~= op[4] then return {0} end
-  elseif name == 'STATUS' then
+  elseif name == 'STATUS' or name == 'STATUS_OR_STOP' then
     local cur = redis.call('HGET', key, 'status')
     local allowed = false
     if cur then
@@ -359,6 +361,8 @@ for _, op in ipairs(ops) do
         redis.call('HINCRBY', key, 'iv', 1)
         changed = key
       end
+    elseif name == 'STATUS_OR_STOP' then
+      return {1, 0, false}
     end
   elseif name == 'INDEXED' then
     changed = key

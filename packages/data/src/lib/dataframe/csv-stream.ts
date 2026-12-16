@@ -1,68 +1,46 @@
-// ---------------------------------------------------------------------------
-// Streaming CSV reader + writer — true disk-to-aggregate pipeline.
-//
-// CsvFile / CsvSink in file-source.ts / sink.ts buffer the entire file in
-// memory. These helpers read and write incrementally so workloads in the
-// millions of rows don't hit RSS ceilings on load/write.
-//
-// Not hooked into DataFrame yet — consumed directly by chunked-executor
-// integration work (see promin-5q70).
-// ---------------------------------------------------------------------------
-
 import { createReadStream, createWriteStream } from "node:fs";
-import { createInterface } from "node:readline";
+import { parse } from "csv-parse";
 
 export interface StreamingCsvOptions {
   delimiter?: string;
-  /** True (default) if the first line is a header row. */
+  /** Treat the first record as column names by default. */
   header?: boolean;
 }
 
-/**
- * Async-iterable row reader — yields parsed objects line-by-line without
- * materializing the whole file in memory.
- *
- * Uses readline over a read stream, so the file is consumed in 64KB chunks
- * internally by Node's fs layer.
- */
+/** Both collection and streaming consume the same logical CSV records. */
 export async function* streamingCsvRows<T = Record<string, unknown>>(
   path: string,
   options: StreamingCsvOptions = {},
 ): AsyncGenerator<T> {
-  const delim = options.delimiter ?? ",";
-  const hasHeader = options.header !== false;
-
-  const stream = createReadStream(path, { encoding: "utf-8" });
-  const rl = createInterface({ input: stream, crlfDelay: Infinity });
-
-  let cols: string[] | null = null;
-  let first = true;
-
-  for await (const line of rl) {
-    if (line.length === 0) continue;
-    if (first && hasHeader) {
-      cols = line.split(delim).map((c) => c.trim());
-      first = false;
-      continue;
-    }
-    first = false;
-    const values = line.split(delim);
-    const row: Record<string, unknown> = {};
-    if (cols) {
-      for (let i = 0; i < cols.length; i++) {
-        const v = values[i]?.trim() ?? "";
-        const num = Number(v);
-        row[cols[i]!] = v === "" ? null : Number.isNaN(num) ? v : num;
+  const parser = parse({
+    delimiter: options.delimiter ?? ",",
+    trim: true,
+    bom: true,
+    skip_empty_lines: true,
+    relax_column_count: true,
+  });
+  const source = createReadStream(path);
+  source.on("error", (error) => parser.destroy(error));
+  source.pipe(parser);
+  let columns: string[] | undefined;
+  try {
+    for await (const values of parser as AsyncIterable<string[]>) {
+      if (!columns && options.header !== false) {
+        columns = values;
+        continue;
       }
-    } else {
-      // Headerless — name columns c0, c1, ...
-      for (let i = 0; i < values.length; i++) {
-        const v = values[i]?.trim() ?? "";
-        const num = Number(v);
-        row[`c${i}`] = v === "" ? null : Number.isNaN(num) ? v : num;
-      }
+      const names = columns ?? values.map((_, i) => `c${i}`);
+      const row = Object.fromEntries(
+        names.map((name, i) => {
+          const value = values[i] ?? "";
+          const number = Number(value);
+          return [name, value === "" ? null : Number.isNaN(number) ? value : number];
+        }),
+      );
+      yield row as T;
     }
-    yield row as T;
+  } finally {
+    source.destroy();
   }
 }
 
@@ -84,13 +62,17 @@ export function StreamingCsvSink<T>(
   const includeHeader = options.header !== false;
   const bufferBytes = options.bufferBytes ?? 64 * 1024;
   const stream = createWriteStream(path, { encoding: "utf-8" });
-  let headerWritten = false;
+  let columns: string[] | undefined;
   let buffer = "";
 
   function encodeCell(v: unknown): string {
     if (v === null || v === undefined) return "";
     const s = String(v);
-    return s.includes(delim) || s.includes('"') || s.includes("\n")
+    return s.includes(delim) ||
+      s.includes('"') ||
+      s.includes("\n") ||
+      s.includes("\r") ||
+      s.trim() !== s
       ? `"${s.replace(/"/g, '""')}"`
       : s;
   }
@@ -106,11 +88,11 @@ export function StreamingCsvSink<T>(
   return {
     async write(row: T) {
       const obj = row as Record<string, unknown>;
-      if (includeHeader && !headerWritten) {
-        buffer += Object.keys(obj).join(delim) + "\n";
-        headerWritten = true;
+      if (!columns) {
+        columns = Object.keys(obj);
+        if (includeHeader) buffer += columns.map(encodeCell).join(delim) + "\n";
       }
-      buffer += Object.values(obj).map(encodeCell).join(delim) + "\n";
+      buffer += columns.map((name) => encodeCell(obj[name])).join(delim) + "\n";
       await flushIfFull();
     },
     end(): Promise<void> {

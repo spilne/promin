@@ -553,7 +553,7 @@ export class InMemoryWorkflowStorage
   }: SuspendWorkflowParams): Promise<void> {
     this.checkFence({ workflowId, guard });
     const wf = this.workflows.get(workflowId);
-    if (!wf) return;
+    if (!wf || isTerminalWorkflowStatus(wf.status)) return;
 
     const existing = wf.steps.get(stepName);
     const now = this.clock.now();

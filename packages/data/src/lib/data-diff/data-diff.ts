@@ -19,14 +19,16 @@ export function dataDiff(
   for (const row of afterRows) afterMap.set(row[key], row);
 
   // Determine columns to compare
-  const allColumns =
-    options.columns ??
-    [
-      ...new Set([
-        ...(beforeRows[0] ? Object.keys(beforeRows[0]) : []),
-        ...(afterRows[0] ? Object.keys(afterRows[0]) : []),
-      ]),
-    ].filter((c) => c !== key);
+  let allColumns = options.columns;
+  if (!allColumns) {
+    const columns = new Set<string>();
+    for (const rows of [beforeRows, afterRows]) {
+      for (const row of rows) {
+        for (const name of Object.keys(row)) if (name !== key) columns.add(name);
+      }
+    }
+    allColumns = [...columns];
+  }
 
   // Added rows (in after, not in before)
   const addedRows: Record<string, unknown>[] = [];

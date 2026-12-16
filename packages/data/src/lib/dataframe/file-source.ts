@@ -52,30 +52,14 @@ export function CsvFile<T = Record<string, unknown>>(
   path: string,
   options?: { delimiter?: string; header?: boolean },
 ): Frameable<T> & FileSourceDescriptor {
-  const delim = options?.delimiter ?? ",";
-
   return {
     schema: unknownSchema,
     codec: defaultCodec,
     hint: `csv:${path}`,
     async load(): Promise<T[]> {
-      const fs = await import("fs");
-      const content = fs.readFileSync(path, "utf-8");
-      const lines = content.trim().split("\n");
-      if (lines.length < 2) return [];
-      const header = options?.header === false ? null : lines[0]!;
-      const cols = header ? header.split(delim).map((c) => c.trim()) : [];
-      const startIdx = header ? 1 : 0;
-      return lines.slice(startIdx).map((line) => {
-        const values = line.split(delim);
-        const row: Record<string, unknown> = {};
-        for (let i = 0; i < cols.length; i++) {
-          const v = values[i]?.trim() ?? "";
-          const num = Number(v);
-          row[cols[i]!] = v === "" ? null : Number.isNaN(num) ? v : num;
-        }
-        return row as T;
-      });
+      const rows: T[] = [];
+      for await (const row of streamingCsvRows<T>(path, options)) rows.push(row);
+      return rows;
     },
     stream(): AsyncIterable<T> {
       return streamingCsvRows<T>(path, options);

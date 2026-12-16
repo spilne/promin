@@ -1606,13 +1606,14 @@ export class RedisWorkflowStorage
           serialized[k] = v instanceof Date ? this.serializeDate(v) : v;
         }
         return [
-          ["HSET", this.keys.steps(workflowId, run), stepName, JSON.stringify(serialized)],
           this.statusOp({
             workflowId,
             to: "suspended",
-            from: "*",
+            from: NON_TERMINAL_STATUSES,
+            stopOnMismatch: true,
             fields: { updatedAt: this.serializeDate(now) },
           }),
+          ["HSET", this.keys.steps(workflowId, run), stepName, JSON.stringify(serialized)],
         ];
       },
     });
@@ -1985,9 +1986,10 @@ export class RedisWorkflowStorage
     to: WorkflowStatus;
     from: readonly WorkflowStatus[] | "*";
     fields: Record<string, string>;
+    stopOnMismatch?: boolean;
   }): string[] {
     return [
-      "STATUS",
+      params.stopOnMismatch ? "STATUS_OR_STOP" : "STATUS",
       this.keys.wf(params.workflowId),
       params.to,
       params.from === "*" ? "*" : params.from.join(","),
