@@ -62,7 +62,7 @@
     "@promin/workflow": "workspace:*",
     "@spilne/perfect-core": "catalog:",
     "@spilne/perfect-postgres": "catalog:",
-    "drizzle-orm": "0.45.2",
+    "drizzle-orm": "0.45.4",
     "postgres": "^3.4.5",
     "rrule": "^2.8.1"
   },

@@ -11,7 +11,7 @@ import {
   succeed,
   tryPromise,
   type Eff,
-  type ExitT as Exit,
+  type Exit,
   type Scheduler,
 } from "@spilne/perfect-core";
 import { createEngineScheduler } from "./engine-scheduler.ts";

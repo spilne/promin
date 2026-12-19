@@ -95,7 +95,7 @@
     "@types/bun": "catalog:",
     "ai": "^7.1.2",
     "daisyui": "^4.12.14",
-    "drizzle-orm": "0.45.2",
+    "drizzle-orm": "0.45.4",
     "happy-dom": "^20.9.0",
     "jose": "^6.2.2",
     "postgres": "^3.4.5",
@@ -104,8 +104,8 @@
   },
   "peerDependencies": {
     "@promin/sqlite": "workspace:*",
-    "@spilne/perfect-postgres": "^0.3.0",
-    "drizzle-orm": "0.45.2",
+    "@spilne/perfect-postgres": "^0.10.0",
+    "drizzle-orm": "0.45.4",
     "jose": "^6.2.2",
     "postgres": "^3.4.5"
   },
