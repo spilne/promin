@@ -813,6 +813,8 @@ export class ZoryaServer {
             queued.canWorkerClaim(claim),
           startWorkerRun: (start: Parameters<QueuedWorkflows["startForWorker"]>[0]) =>
             queued.startForWorker(start),
+          startLocalRun: (start: Parameters<QueuedWorkflows["startForRunner"]>[0]) =>
+            queued.startForRunner(start),
           authorizeWorkerLock: (workflowId: string) => queued.authorizeWorkerLock(workflowId),
           authorizeWorkerChild: (child: Parameters<QueuedWorkflows["authorizeWorkerChild"]>[0]) =>
             queued.authorizeWorkerChild(child),

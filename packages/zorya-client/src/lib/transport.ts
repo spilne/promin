@@ -171,6 +171,7 @@ async function isRetrySafeRequest(req: Request): Promise<boolean> {
   if (path.endsWith("/rpc/worker")) return isRetrySafeWorkerCall({ method: String(body.method) });
   if (path.endsWith("/api/worker-protocol/claim-starts")) return typeof body.claimId === "string";
   if (path.endsWith("/api/worker-protocol/start-run")) return true;
+  if (path.endsWith("/api/worker-protocol/start-local-run")) return true;
   if (START_PROTOCOL_PATH.test(path)) return true;
   if (path.endsWith("/api/advertisements") || path.includes("/api/advertisements/")) return true;
   if (/\/api\/workflows\/[^/]+\/runs$/.test(path)) return typeof body.workflowId === "string";

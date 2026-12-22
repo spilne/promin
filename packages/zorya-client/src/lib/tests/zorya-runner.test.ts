@@ -4,10 +4,21 @@ import { createWorkflowStorageHandler } from "@promin/workflow-remote";
 import { ZoryaClient } from "../zorya-client.ts";
 import { ZoryaRunner } from "../zorya-runner.ts";
 
+/** The two server routes a runner calls, over one in-memory store. */
+function fakeServer(storage: InMemoryWorkflowStorage) {
+  const storageHandler = createWorkflowStorageHandler(storage);
+  return async (req: Request): Promise<Response> => {
+    if (!req.url.endsWith("/api/worker-protocol/start-local-run")) return storageHandler(req);
+    const body = (await req.json()) as Parameters<ZoryaClient["startLocalRun"]>[0];
+    const { startToken: _, ...run } = body;
+    await storage.createWorkflow({ ...run, input: run.input });
+    return Response.json({ workflowId: body.workflowId });
+  };
+}
+
 describe("ZoryaRunner", () => {
   it("persists namespace and metadata through start", async () => {
     const storage = new InMemoryWorkflowStorage();
-    const storageHandler = createWorkflowStorageHandler(storage);
     const created: unknown[] = [];
     const createWorkflow = storage.createWorkflow.bind(storage);
     storage.createWorkflow = async (params) => {
@@ -16,7 +27,7 @@ describe("ZoryaRunner", () => {
     };
     const client = new ZoryaClient({
       url: "http://runner.test",
-      fetch: (req) => storageHandler(req),
+      fetch: fakeServer(storage),
     });
     const runner = new ZoryaRunner({ client });
     const wf = workflow<number>({ name: "scoped-start" })
@@ -38,10 +49,9 @@ describe("ZoryaRunner", () => {
 
   it("preserves namespace and metadata through run and runSafe", async () => {
     const storage = new InMemoryWorkflowStorage();
-    const storageHandler = createWorkflowStorageHandler(storage);
     const client = new ZoryaClient({
       url: "http://runner.test",
-      fetch: (req) => storageHandler(req),
+      fetch: fakeServer(storage),
     });
     const runner = new ZoryaRunner({ client });
     const wf = workflow<number>({ name: "scoped-run" })
@@ -72,13 +82,13 @@ describe("ZoryaRunner", () => {
 
   it("returns preparation storage failures from runSafe", async () => {
     const storage = new InMemoryWorkflowStorage();
-    const storageHandler = createWorkflowStorageHandler(storage);
+    const server = fakeServer(storage);
     const client = new ZoryaClient({
       url: "http://runner.test",
       fetch: async (req) => {
         if (req.url.includes("/rpc/storage") && req.method === "POST")
           return Response.json({ error: "storage unavailable" }, { status: 400 });
-        return storageHandler(req);
+        return server(req);
       },
     });
     const runner = new ZoryaRunner({ client });

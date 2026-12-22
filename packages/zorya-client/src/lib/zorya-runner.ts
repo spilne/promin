@@ -53,8 +53,10 @@ export interface ZoryaRunOptions {
 
 export class ZoryaRunner {
   private readonly runner: WorkflowRunner;
+  private readonly client: ZoryaClient;
 
   constructor(config: ZoryaRunnerConfig) {
+    this.client = config.client;
     // The client's `storage` is already a RemoteWorkflowStorage that proxies
     // to Zorya's `/rpc/storage`, so the locally-driven runner persists every
     // state transition + activity journal entry on the server side.
@@ -74,7 +76,7 @@ export class ZoryaRunner {
     input: Input,
     opts: ZoryaRunOptions = {},
   ): Promise<Output> {
-    return this.runner.run(this.runParams({ workflow, input, opts }));
+    return this.runner.run(await this.record(this.runParams({ workflow, input, opts })));
   }
 
   /**
@@ -87,7 +89,13 @@ export class ZoryaRunner {
     input: Input,
     opts: ZoryaRunOptions = {},
   ): Promise<{ data: Output; error: null } | { data: null; error: unknown }> {
-    const out = await this.runner.runSafe(this.runParams({ workflow, input, opts }));
+    let params;
+    try {
+      params = await this.record(this.runParams({ workflow, input, opts }));
+    } catch (error) {
+      return { data: null, error };
+    }
+    const out = await this.runner.runSafe(params);
     if (out.error !== null) return { data: null, error: out.error };
     return { data: out.data, error: null };
   }
@@ -103,7 +111,36 @@ export class ZoryaRunner {
     input: Input,
     opts: ZoryaRunOptions = {},
   ): Promise<WorkflowHandle<Output>> {
-    return this.runner.start(this.runParams({ workflow, input, opts }));
+    return this.runner.start(await this.record(this.runParams({ workflow, input, opts })));
+  }
+
+  /**
+   * Create the run on the server before driving it: a worker key may not
+   * create a top-level run through the storage RPC.
+   */
+  private async record<
+    P extends {
+      workflow: Workflow<any, any>;
+      workflowId: string;
+      input: unknown;
+      namespace?: string;
+      metadata?: Record<string, unknown>;
+    },
+  >(params: P): Promise<P & { ownsPendingRun: boolean }> {
+    const { workflow, workflowId, input, namespace } = params;
+    const { type, metadata } = workflow._definition;
+    const merged = { ...metadata, ...params.metadata };
+    const { existing } = await this.client.startLocalRun({
+      startToken: crypto.randomUUID(),
+      workflowName: workflow.name,
+      workflowId,
+      input,
+      ...(workflow.version !== undefined && { version: workflow.version }),
+      ...(type !== undefined && { workflowType: type }),
+      ...(namespace !== undefined && { namespace }),
+      ...(Object.keys(merged).length > 0 && { metadata: merged }),
+    });
+    return { ...params, ownsPendingRun: existing !== true };
   }
 
   private runParams<Input, Output>(params: {

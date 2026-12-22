@@ -210,6 +210,8 @@ const PARKED_BATCH = 100;
 /** How often the sweep looks for parked parents whose child-ended wake-up was lost. */
 const CHILD_WAKE_CHECK_MS = 30_000;
 
+const START_TOKEN_METADATA_KEY = "zorya.startToken";
+
 export class QueuedWorkflows extends ZoryaWorkflows {
   readonly storage: WorkflowStorage;
   readonly workflowStarts: WorkflowStartQueue;
@@ -430,18 +432,7 @@ export class QueuedWorkflows extends ZoryaWorkflows {
         ...(version !== undefined && { version }),
       });
     }
-    const securityContext = this.securityContextForTrigger(params.securityContext);
-    if (
-      this.executionSecurity &&
-      !(await this.executionSecurity.authorizeContext({
-        workflowId,
-        ...(params.namespace !== undefined && { namespace: params.namespace }),
-        ...(securityContext !== undefined && { securityContext }),
-        source: "worker-start",
-      }))
-    ) {
-      throw new RunStartRefusedError(workflowId);
-    }
+    const securityContext = await this.admitWorkerStart(params);
     const durableAgentStream =
       params.runSource === "agent" && (await this.workerSupportsAgentStream(workerId));
     const created = await createIdempotentRun({
@@ -466,6 +457,71 @@ export class QueuedWorkflows extends ZoryaWorkflows {
         }),
     });
     return existingRunResult({ workflowName, workflowId, created }) ?? { workflowId };
+  }
+
+  /**
+   * Record a run an application drives in its own process (`ZoryaRunner`).
+   * No worker advertises such a workflow, so none is required: the security
+   * policy alone decides whether the caller may start it. Nothing is queued,
+   * and a run whose driver dies is recovered only if a worker hosts it.
+   * Idempotent by `workflowId`.
+   */
+  async startForRunner(params: {
+    readonly workflowName: string;
+    readonly version?: string;
+    readonly workflowId: string;
+    readonly workflowType?: string;
+    readonly input?: unknown;
+    readonly namespace?: string;
+    readonly metadata?: Record<string, unknown>;
+    readonly securityContext?: RunSecurityContext;
+    readonly startToken: string;
+  }): Promise<TriggerResult> {
+    const { workflowName, version, workflowId, workflowType, namespace, startToken } = params;
+    const securityContext = await this.admitWorkerStart(params);
+    const created = await createIdempotentRun({
+      storage: this.storage,
+      workflowId,
+      create: () =>
+        this.storage.createWorkflow({
+          workflowId,
+          workflowName,
+          input: params.input,
+          runSource: "api",
+          ...(workflowType !== undefined && { workflowType }),
+          ...(namespace !== undefined && { namespace }),
+          metadata: { ...params.metadata, [START_TOKEN_METADATA_KEY]: startToken },
+          ...(securityContext !== undefined && { securityContext }),
+          ...(version !== undefined && { version }),
+        }),
+    });
+    const existing = existingRunResult({ workflowName, workflowId, created });
+    // A resent request finds the run its first delivery created.
+    const resent =
+      !created.created && created.existing.metadata?.[START_TOKEN_METADATA_KEY] === startToken;
+    return existing && !resent ? existing : { workflowId };
+  }
+
+  /** The identity a worker-plane start records, once the policy allows it. */
+  private async admitWorkerStart(params: {
+    readonly workflowId: string;
+    readonly namespace?: string;
+    readonly securityContext?: RunSecurityContext;
+  }): Promise<RunSecurityContext | undefined> {
+    const { workflowId, namespace } = params;
+    const securityContext = this.securityContextForTrigger(params.securityContext);
+    if (
+      this.executionSecurity &&
+      !(await this.executionSecurity.authorizeContext({
+        workflowId,
+        ...(namespace !== undefined && { namespace }),
+        ...(securityContext !== undefined && { securityContext }),
+        source: "worker-start",
+      }))
+    ) {
+      throw new RunStartRefusedError(workflowId);
+    }
+    return securityContext;
   }
 
   override async rerun(workflowId: string): Promise<void> {

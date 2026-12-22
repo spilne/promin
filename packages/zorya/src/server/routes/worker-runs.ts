@@ -6,14 +6,25 @@
 //     → 200 { workflowId, existing? }
 //     → 409 workflow_not_advertised (the worker does not advertise it)
 //     → 403 run_start_refused       (the security policy refused the worker)
+//
+// `POST /api/worker-protocol/start-local-run`: an application records a run
+// it drives itself (`ZoryaRunner`); no advertisement is required.
+//
+//   { workflowName, version?, workflowId, workflowType?, startToken, input?, namespace?, metadata? }
+//     → 200 { workflowId, existing? }
+//     → 403 run_start_refused | 409 workflow_id_conflict
 // ---------------------------------------------------------------------------
 
 import type { RunSecurityContext } from "@promin/workflow";
 import { HttpError, json } from "../router.ts";
 import { parseBody } from "../request-validation.ts";
-import { StartWorkerRunRequestSchema } from "../api-types.ts";
+import { StartLocalRunRequestSchema, StartWorkerRunRequestSchema } from "../api-types.ts";
 import { requestRunSecurityContext } from "../security/request-principal.ts";
-import { RunStartRefusedError, WorkflowNotAdvertisedError } from "../services/workflows/errors.ts";
+import {
+  RunStartRefusedError,
+  WorkflowIdConflictError,
+  WorkflowNotAdvertisedError,
+} from "../services/workflows/errors.ts";
 import type { TriggerResult } from "../services/workflows/index.ts";
 
 export type StartWorkerRun = (params: {
@@ -49,6 +60,39 @@ export function startWorkerRun(start: StartWorkerRun) {
       }
       if (err instanceof RunStartRefusedError) {
         throw new HttpError({ status: 403, code: "run_start_refused", message: err.message });
+      }
+      throw err;
+    }
+  };
+}
+
+export type StartLocalRun = (params: {
+  readonly workflowName: string;
+  readonly version?: string;
+  readonly workflowId: string;
+  readonly workflowType?: string;
+  readonly input?: unknown;
+  readonly namespace?: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly securityContext?: RunSecurityContext;
+  readonly startToken: string;
+}) => Promise<TriggerResult>;
+
+export function startLocalRun(start: StartLocalRun) {
+  return async (req: Request): Promise<Response> => {
+    const body = await parseBody({ req, schema: StartLocalRunRequestSchema });
+    const securityContext = requestRunSecurityContext(req);
+    try {
+      return json(
+        200,
+        await start({ ...body, ...(securityContext !== undefined && { securityContext }) }),
+      );
+    } catch (err) {
+      if (err instanceof RunStartRefusedError) {
+        throw new HttpError({ status: 403, code: "run_start_refused", message: err.message });
+      }
+      if (err instanceof WorkflowIdConflictError) {
+        throw new HttpError({ status: 409, code: "workflow_id_conflict", message: err.message });
       }
       throw err;
     }

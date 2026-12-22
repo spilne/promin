@@ -122,6 +122,8 @@ interface RunParams {
    * concurrent callers cannot both start the run.
    */
   readonly rejectInFlight?: boolean;
+  /** Exempts a `pending` run from `rejectInFlight`: the caller created it. */
+  readonly ownsPendingRun?: boolean;
   /**
    * Abandon the run: once aborted, it stops at its next safe point as on a
    * lost lock (`WorkflowLockLostError`) and releases the lock, leaving the
@@ -270,7 +272,8 @@ export async function runWorkflowOrchestration(
               requested: runParams.securityContext,
             });
           }
-          if (stored && IN_FLIGHT_STATUSES.has(stored.status)) {
+          const ours = runParams.ownsPendingRun === true && stored?.status === "pending";
+          if (stored && IN_FLIGHT_STATUSES.has(stored.status) && !ours) {
             throw new WorkflowLockError({
               workflowId,
               message: `Workflow "${workflowId}" is already running`,

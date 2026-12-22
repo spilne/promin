@@ -711,6 +711,24 @@ export const StartWorkerRunRequestSchema = z
   })
   .strict();
 
+/**
+ * `POST /api/worker-protocol/start-local-run`: an application records a run
+ * it drives in its own process (`ZoryaRunner`). No advertisement needed.
+ */
+export const StartLocalRunRequestSchema = z
+  .object({
+    workflowName: Name,
+    version: Name.optional(),
+    workflowId: Id,
+    workflowType: Name.optional(),
+    /** Fresh per call and kept on a resend, so it never reads as `existing`. */
+    startToken: z.string().min(1).max(64),
+    input: z.unknown().optional(),
+    namespace: NamespaceId.optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
 /** `:id` of a start record. */
 export const StartParamsSchema = z.object({ id: z.string().min(1).max(512) });
 

@@ -34,7 +34,12 @@ import {
   listWorkflowStarts,
   releaseWorkflowStart,
 } from "../routes/workflow-starts.ts";
-import { startWorkerRun, type StartWorkerRun } from "../routes/worker-runs.ts";
+import {
+  startLocalRun,
+  startWorkerRun,
+  type StartLocalRun,
+  type StartWorkerRun,
+} from "../routes/worker-runs.ts";
 
 export function mountRpc(params: {
   readonly router: Router;
@@ -65,6 +70,8 @@ export function mountRpc(params: {
   }) => Promise<boolean>;
   /** Start a run a worker drives itself (the queued layer's `startForWorker`). */
   readonly startWorkerRun?: StartWorkerRun;
+  /** Record a run an application drives itself (`startForRunner`). */
+  readonly startLocalRun?: StartLocalRun;
   /** Reauthorize a worker immediately before it takes a run lock. */
   readonly authorizeWorkerLock?: (workflowId: string) => Promise<boolean>;
   /** Validate inherited identity on remote child creation. */
@@ -220,12 +227,23 @@ export function mountRpc(params: {
         "start-run",
         async ({ req }) => workerIdFromBody(req),
         startWorkerRun(params.startWorkerRun),
-        async ({ req, scope }) => {
-          const body = (await req.clone().json()) as Record<string, unknown>;
-          if (!scope.namespaces) return true;
-          if (scope.namespaces.includes("*")) return true;
-          return typeof body.namespace === "string" && scope.namespaces.includes(body.namespace);
-        },
+        namespaceInScope,
+      ),
+    });
+  }
+
+  if (params.startLocalRun) {
+    router.route({
+      method: "POST",
+      path: "/api/worker-protocol/start-local-run",
+      access: { kind: "worker" },
+      handler: scopedWorkerHandler(
+        params,
+        "starts",
+        "start-local-run",
+        () => undefined,
+        startLocalRun(params.startLocalRun),
+        namespaceInScope,
       ),
     });
   }
@@ -403,6 +421,17 @@ function scopedWorkerHandler(
       });
     return handler(req, routeParams);
   };
+}
+
+/** A namespaced credential must name one of its namespaces. */
+async function namespaceInScope(params: {
+  req: Request;
+  scope: WorkerCredentialScope;
+}): Promise<boolean> {
+  const { req, scope } = params;
+  if (!scope.namespaces || scope.namespaces.includes("*")) return true;
+  const body = (await req.clone().json()) as Record<string, unknown>;
+  return typeof body.namespace === "string" && scope.namespaces.includes(body.namespace);
 }
 
 async function workerIdFromBody(req: Request): Promise<string | undefined> {

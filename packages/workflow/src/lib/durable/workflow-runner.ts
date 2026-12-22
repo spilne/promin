@@ -248,10 +248,18 @@ export type WorkflowRunnerStartParams<
     > & {
       readonly workflow: Workflow<Input, Output, E>;
       readonly input: Input;
-    })
+    } & StartOnlyParams)
   | (Omit<Extract<WorkflowRunnerRunParams, { readonly name: string }>, "input"> & {
       readonly input: Input;
-    });
+    } & StartOnlyParams);
+
+interface StartOnlyParams {
+  /**
+   * The caller created this run, still `pending`, for this very call:
+   * drive it instead of rejecting it as already in flight.
+   */
+  readonly ownsPendingRun?: boolean;
+}
 
 /** What `start` learns from the run it launches. */
 interface StartGate {
@@ -259,6 +267,7 @@ interface StartGate {
   onResolved: (run: { workflowId: string; workflow: Workflow<unknown, unknown> }) => void;
   /** The run holds its lock. */
   onLocked: () => void;
+  ownsPendingRun?: boolean;
 }
 
 /** Config for `createWorkflowRunner` / `DefaultWorkflowRunner`. */
@@ -650,7 +659,10 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
       workflowId,
       input,
       force,
-      ...(gate !== undefined && { onLocked: gate.onLocked }),
+      ...(gate !== undefined && {
+        onLocked: gate.onLocked,
+        ownsPendingRun: gate.ownsPendingRun,
+      }),
       ...(namespace !== undefined && { namespace }),
       ...(runParams.metadata !== undefined && { metadata: runParams.metadata }),
       ...(securityContext !== undefined && { securityContext }),
@@ -725,6 +737,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
           startedWorkflow = run.workflow as Workflow<any, Output, any>;
         },
         onLocked: () => locked(),
+        ownsPendingRun: params.ownsPendingRun,
       },
     });
     const first = await Promise.race([
@@ -926,6 +939,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
     idempotencyExpiresAt?: Date;
     /** Set by `start`: leave an in-flight run alone, and report taking the lock. */
     onLocked?: () => void;
+    ownsPendingRun?: boolean;
     signal?: AbortSignal;
     useStoredInput?: boolean;
     traceparent?: string;
@@ -958,6 +972,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
       namespace: params.namespace,
       ...(params.securityContext !== undefined && { securityContext: params.securityContext }),
       ...(params.onLocked !== undefined && { onLocked: params.onLocked, rejectInFlight: true }),
+      ...(params.ownsPendingRun === true && { ownsPendingRun: true }),
       ...(params.signal !== undefined && { signal: params.signal }),
       ...(params.useStoredInput === true && { useStoredInput: true }),
       ...(params.traceparent !== undefined && { traceparent: params.traceparent }),

@@ -32,7 +32,9 @@ const result = await handle.result();
 ```
 
 The runner executes the workflow in your process and saves its state to
-Zorya. Use a worker if execution must continue after this process exits.
+Zorya. It first records the run on the server, which needs a worker key and a
+server configured with `QueuedWorkflows` and `remoteWorkers`; no worker has to
+advertise the workflow. Use a worker if execution must continue after this process exits.
 
 ## Worker agent streams
 

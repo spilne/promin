@@ -232,6 +232,32 @@ export class ZoryaClient {
     return JSON.parse(text) as { workflowId: string; existing?: boolean };
   }
 
+  /**
+   * Record a run this process drives itself (`ZoryaRunner`). Unlike
+   * `startWorkerRun` it needs no advertisement; the server's security policy
+   * decides. Idempotent by `workflowId`.
+   */
+  async startLocalRun(params: {
+    workflowName: string;
+    version?: string;
+    workflowId: string;
+    workflowType?: string;
+    input?: unknown;
+    namespace?: string;
+    metadata?: Record<string, unknown>;
+    startToken: string;
+  }): Promise<{ workflowId: string; existing?: boolean }> {
+    const req = new Request(`${this.url}/api/worker-protocol/start-local-run`, {
+      method: "POST",
+      headers: this.headers,
+      body: JSON.stringify(params),
+    });
+    const res = await this.fetch(req);
+    const text = await res.text();
+    if (!res.ok) throw new Error(`ZoryaClient.startLocalRun failed: ${res.status} ${text}`);
+    return JSON.parse(text) as { workflowId: string; existing?: boolean };
+  }
+
   /** Clear this worker's advertisement on shutdown. */
   async unadvertise(workerId: string): Promise<void> {
     const req = new Request(`${this.url}/api/advertisements/${encodeURIComponent(workerId)}`, {

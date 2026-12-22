@@ -1860,7 +1860,10 @@ const result = await handle.result();
 ```
 
 To run a workflow inside your own process and only persist its state to
-Zorya (no queue, no advertisement), use `ZoryaRunner` instead. See
+Zorya (no queue, no advertisement), use `ZoryaRunner` instead. Any worker key
+may record such a run, for a workflow no worker advertises; the server's
+security policy can refuse it, and a namespaced key must name one of its
+namespaces. See
 `examples/user-app.ts`. A worker can also serve query handlers and agent
 streams over the `/ws/worker` control socket (`WorkerControlSocket`,
 `runAgentTask`).
