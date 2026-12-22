@@ -589,6 +589,7 @@ const FINISH_REASONS: ReadonlySet<FinishReason> = new Set([
   "length",
   "max_steps",
   "budget_exceeded",
+  "output_invalid",
   "stalled",
   "cancelled",
   "error",

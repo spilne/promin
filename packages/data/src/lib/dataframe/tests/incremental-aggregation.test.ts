@@ -506,12 +506,15 @@ it("distinguishes typed keys across batches", async () => {
   ]);
 });
 
-it("retains legacy accumulator keys without overwriting them with a new typed group", async () => {
-  const store = new Map<string, unknown>();
+it("keeps a Date group whole across a restart with a JSON state backend", async () => {
+  const store = new Map<string, string>();
   const state = {
-    get: async (key: string) => store.get(key),
+    get: async (key: string): Promise<unknown> => {
+      const value = store.get(key);
+      return value === undefined ? undefined : JSON.parse(value);
+    },
     put: async (key: string, value: unknown) => {
-      store.set(key, value);
+      store.set(key, JSON.stringify(value));
     },
     delete: async (key: string) => {
       store.delete(key);
@@ -519,21 +522,10 @@ it("retains legacy accumulator keys without overwriting them with a new typed gr
     keys: async () => [...store.keys()],
   };
   const create = () => IncrementalAggregation.create({ groupBy: ["g"], agg: { v: "sum" }, state });
-  // Legacy storage keyed groups directly by the unescaped column value.
-  const legacy = "number:1:1";
-  await create().ingest([{ g: legacy, v: 2 }]);
-  const [saved] = store.values();
-  store.clear();
-  store.set(legacy, saved);
-  await create().ingest([
-    { g: legacy, v: 3 },
-    { g: 1, v: 4 },
-  ]);
+  const day = new Date("2026-01-01T00:00:00Z");
+  await create().ingest([{ g: day, v: 1 }]);
+  await create().ingest([{ g: day, v: 2 }]);
   const restored = create();
-  expect(await (await restored.snapshot()).collect()).toEqual([
-    { g: legacy, v: 5 },
-    { g: 1, v: 4 },
-  ]);
-  await restored.reset();
-  expect(store.size).toBe(0);
+  expect(await (await restored.snapshot()).collect()).toEqual([{ g: day.toISOString(), v: 3 }]);
+  expect(store.size).toBe(1);
 });

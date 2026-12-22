@@ -90,6 +90,11 @@ function fromSerializable(s: SerializableAccumulator): GroupAccumulator {
   };
 }
 
+interface StoredGroup {
+  keyValues: Record<string, unknown>;
+  accs: Record<string, SerializableAccumulator>;
+}
+
 /** Optional state backend for persisting accumulators across restarts. */
 interface AggStateBackend {
   get(key: string): Promise<unknown | undefined>;
@@ -120,9 +125,6 @@ export class IncrementalAggregation {
     string,
     { keyValues: Record<string, unknown>; accs: Record<string, GroupAccumulator> }
   >();
-  // Restored groups keep their backend keys, including legacy delimiter-based keys.
-  private readonly storageKeys = new Map<string, string>();
-  private readonly reservedKeys = new Set<string>();
   private loaded = false;
 
   private constructor(config: IncrementalAggregationConfig) {
@@ -143,20 +145,13 @@ export class IncrementalAggregation {
     }
     const keys = await this.state.keys();
     for (const key of keys) {
-      const stored = (await this.state.get(key)) as
-        | { keyValues: Record<string, unknown>; accs: Record<string, SerializableAccumulator> }
-        | undefined;
+      const stored = (await this.state.get(key)) as StoredGroup | undefined;
       if (stored) {
         const accs: Record<string, GroupAccumulator> = {};
         for (const [aggKey, serialized] of Object.entries(stored.accs)) {
           accs[aggKey] = fromSerializable(serialized);
         }
-        const id = groupKey(stored.keyValues, this.groupCols);
-        if (id !== key) {
-          this.storageKeys.set(id, key);
-          this.reservedKeys.add(key);
-        }
-        this.groups.set(id, { keyValues: stored.keyValues, accs });
+        this.groups.set(key, { keyValues: stored.keyValues, accs });
       }
     }
     this.loaded = true;
@@ -171,17 +166,10 @@ export class IncrementalAggregation {
     for (const [aggKey, acc] of Object.entries(group.accs)) {
       serialized[aggKey] = toSerializable(acc);
     }
-    // A legacy string value can itself look like an encoded key.
-    let target = this.storageKeys.get(key);
-    if (target === undefined) {
-      target = key;
-      while (this.reservedKeys.has(target)) target = "@" + target;
-      if (target !== key) this.storageKeys.set(key, target);
-    }
-    await this.state.put(target, {
-      keyValues: group.keyValues,
-      accs: serialized,
-    });
+    // The key is the group's identity: `keyValues` may not survive a
+    // backend's serialization (Date → string, NaN → null).
+    const stored: StoredGroup = { keyValues: group.keyValues, accs: serialized };
+    await this.state.put(key, stored);
   }
 
   /**
@@ -194,7 +182,7 @@ export class IncrementalAggregation {
     const dirtyKeys = new Set<string>();
 
     for (const row of rows) {
-      const key = groupKey(row, this.groupCols);
+      const key = groupKey({ row, columns: this.groupCols });
 
       if (!this.groups.has(key)) {
         const keyValues: Record<string, unknown> = {};
@@ -248,12 +236,10 @@ export class IncrementalAggregation {
   async reset(): Promise<void> {
     if (this.state) {
       for (const key of this.groups.keys()) {
-        await this.state.delete(this.storageKeys.get(key) ?? key);
+        await this.state.delete(key);
       }
     }
     this.groups.clear();
-    this.storageKeys.clear();
-    this.reservedKeys.clear();
     this.loaded = false;
   }
 

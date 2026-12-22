@@ -1,5 +1,6 @@
 import { watch as fsWatch, type FSWatcher, existsSync } from "node:fs";
 import path from "node:path";
+import { SystemWallClock, type TimerHandle, type WallClock } from "@promin/workflow";
 
 const workspaceRoot = path.resolve(import.meta.dir, "../../..");
 const sourceRoots = [
@@ -26,24 +27,25 @@ const ignoredSegments = new Set([
 ]);
 
 export interface WatchDemoSourcesOptions {
+  onChange: (filename: string) => void;
   /** Roots to watch, relative to workspaceRoot by default or absolute. */
   roots?: string[];
   /** Coalesces bursts of filesystem events into one callback. */
   debounceMs?: number;
   /** Base for relative roots; useful for isolated tests. */
   workspaceRoot?: string;
+  /** Time source of the debounce. Default: `SystemWallClock`. */
+  clock?: WallClock;
 }
 
 /** Watch server/demo source trees and report changed file paths. */
-export function watchDemoSources(
-  onChange: (filename: string) => void,
-  options: WatchDemoSourcesOptions = {},
-): () => void {
+export function watchDemoSources(options: WatchDemoSourcesOptions): () => void {
+  const { onChange, clock = SystemWallClock } = options;
   const base = path.resolve(options.workspaceRoot ?? workspaceRoot);
   const roots = (options.roots ?? sourceRoots).map((root) => path.resolve(base, root));
   const debounceMs = options.debounceMs ?? 80;
   const watchers: FSWatcher[] = [];
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: TimerHandle | undefined;
   let stopped = false;
   let pendingFilename: string | undefined;
 
@@ -65,8 +67,8 @@ export function watchDemoSources(
         const file = path.join(path.relative(base, root), relative);
         if (file.startsWith(path.join("packages", "zorya", "src", "ui") + path.sep)) return;
         pendingFilename = file;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(flush, debounceMs);
+        timer?.clear();
+        timer = clock.setTimeout(flush, debounceMs);
       });
       // Watch roots can disappear during a rebuild or exceed OS watcher limits.
       watcher.on("error", (error) => {
@@ -81,7 +83,7 @@ export function watchDemoSources(
 
   return () => {
     stopped = true;
-    if (timer) clearTimeout(timer);
+    timer?.clear();
     for (const watcher of watchers) watcher.close();
   };
 }

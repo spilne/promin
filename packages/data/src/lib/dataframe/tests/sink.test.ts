@@ -1,6 +1,6 @@
 import { CsvFile } from "../file-source.ts";
 import { describe, it, expect, afterEach } from "bun:test";
-import { readFileSync, unlinkSync, existsSync } from "node:fs";
+import { readFileSync, unlinkSync, existsSync, writeFileSync } from "node:fs";
 import { DataFrame } from "../dataframe.ts";
 import { CsvSink, JsonlSink } from "../sink.ts";
 
@@ -124,4 +124,14 @@ it("reads headerless CSV with c0, c1 column names even for one row", async () =>
   const path = tempPath("csv");
   await DataFrame.fromArray([{ a: 1, b: 2 }]).to(CsvSink(path, { header: false }));
   expect(await CsvFile(path, { header: false }).load()).toEqual([{ c0: 1, c1: 2 }]);
+});
+it("round trips whitespace-only text and single-column null rows", async () => {
+  const path = tempPath("csv");
+  await DataFrame.fromArray([{ a: "  " }, { a: null }, { a: "\t" }]).to(CsvSink(path));
+  expect(await CsvFile(path).load()).toEqual([{ a: "  " }, { a: null }, { a: "\t" }]);
+});
+it("keeps a stray quote in an unquoted field as text", async () => {
+  const path = tempPath("csv");
+  writeFileSync(path, 'item,n\n5" pipe,1\n');
+  expect(await CsvFile(path).load()).toEqual([{ item: '5" pipe', n: 1 }]);
 });

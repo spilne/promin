@@ -204,3 +204,5 @@ for (const topic of ["durable-execution", "saga-patterns"]) {
 await callExistingDemoWorkflow();
 
 console.log(`\n[app] done. Exiting — runner has no background loops to stop.`);
+// The supervisor's IPC channel would otherwise keep this one-shot process alive.
+process.exit(0);

@@ -652,3 +652,13 @@ describe("step waits", () => {
     expect(sweeps).toBe(0);
   });
 });
+
+it("stores no stub DAG for a parsed workflow, so recovery never skips its parser", async () => {
+  const storage = new InMemoryWorkflowStorage();
+  const runner = new DistributedWorkflowRunner({ storage, stepQueue: new InMemoryStepQueue() });
+  const parsed = workflow<number>({ name: "parsed", parseInput: (value) => Number(value) })
+    .sleep("nap", 60_000)
+    .build();
+  await runner.runSafe({ workflow: parsed, workflowId: "parsed", input: "1" });
+  expect((await storage.loadWorkflow("parsed"))?.metadata?._dag).toBeUndefined();
+});

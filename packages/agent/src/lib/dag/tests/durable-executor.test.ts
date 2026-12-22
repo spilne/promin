@@ -381,3 +381,39 @@ describe("createDagWorkflow — scope", () => {
     expect(bound).toEqual([]);
   });
 });
+
+describe("createDagWorkflow — incomplete agent turns", () => {
+  it("fails a node without an output schema whose reply was cut off or errored", async () => {
+    for (const reason of ["length", "error"] as const) {
+      const truncated = {
+        ...stubAgent(),
+        invoke: async () => ({
+          ...textOnly("partial"),
+          finishReason: Promise.resolve(reason),
+        }),
+      };
+      const { result } = await runDag({
+        dag: {
+          id: `incomplete-${reason}`,
+          version: "v1",
+          nodes: [
+            {
+              id: "a",
+              kind: "agent",
+              agentId: "cut",
+              inputs: { task: { kind: "initial", path: "task" } },
+              onError: "skip",
+            },
+          ],
+          edges: [],
+          entry: ["a"],
+          terminals: ["a"],
+        },
+        resolver: makeResolver({ cut: truncated }),
+        initialInput: { task: "go" },
+      });
+      expect(result.nodeOutputs.a).toBeUndefined();
+      expect(result.errors.a).toContain(`finished with ${reason}`);
+    }
+  });
+});

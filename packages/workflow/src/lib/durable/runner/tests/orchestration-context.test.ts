@@ -8,6 +8,8 @@
 
 import { describe, it, expect } from "bun:test";
 import { succeed, tryPromise } from "@spilne/perfect-core";
+import { LosslessJsonCodec, type Codec } from "@spilne/perfect-core/connect";
+import type { FailedWorkflowRecord } from "../../workflow-state.ts";
 import { workflow, type Workflow } from "../../durable-pipeline.ts";
 import { InMemoryWorkflowStorage } from "../../in-memory-storage.ts";
 import type { SuspendWorkflowParams } from "../../workflow-storage.ts";
@@ -435,4 +437,40 @@ it("reports cancellation when it wins the race with signal suspension", async ()
   await storage.deliverSignal({ workflowId, signalName: "yes", payload: "ok" });
   expect((await run()).data).toBeNull();
   expect((await storage.loadWorkflow(workflowId))?.status).toBe("failed");
+});
+
+it("compensates with parsed input and dead-letters the stored input", async () => {
+  const seen: unknown[] = [];
+  const dead: unknown[] = [];
+  const runner = createWorkflowRunner({
+    storage: new InMemoryWorkflowStorage(),
+  });
+  const wf = workflow<string>({
+    name: "parsed-rollback",
+    parseInput: (value) => String(value).trim(),
+    compensate: {
+      onComplete: async ({ input }) => {
+        seen.push(input);
+      },
+    },
+    dlq: {
+      codec: LosslessJsonCodec as Codec<FailedWorkflowRecord>,
+      publish: async (record) => {
+        dead.push(record.input);
+      },
+    },
+  })
+    .step("reserve", ({ input }) => input, {
+      compensate: ({ input }) => {
+        seen.push(input);
+        return succeed(undefined);
+      },
+    })
+    .step("fail", () => {
+      throw new Error("boom");
+    })
+    .build();
+  await runner.runSafe({ workflow: wf, workflowId: "parsed-rollback", input: " Ada " });
+  expect(seen).toEqual(["Ada", "Ada"]);
+  expect(dead).toEqual([" Ada "]);
 });

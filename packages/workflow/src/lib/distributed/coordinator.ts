@@ -580,7 +580,12 @@ export class DistributedWorkflowRunner implements WorkflowRunner {
       workflowName: workflow.name,
       input,
       version: workflow.version,
-      metadata: { ...workflow._definition.metadata, _dag: workflow.dag },
+      // A stub has no input parser, so a parsed workflow needs its definition
+      // to be recovered: leave the DAG out.
+      metadata: {
+        ...workflow._definition.metadata,
+        ...(!workflow._definition.parseInput && { _dag: workflow.dag }),
+      },
     });
 
     return {

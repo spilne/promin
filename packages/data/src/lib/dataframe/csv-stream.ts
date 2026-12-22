@@ -18,6 +18,8 @@ export async function* streamingCsvRows<T = Record<string, unknown>>(
     bom: true,
     skip_empty_lines: true,
     relax_column_count: true,
+    // A stray quote inside an unquoted field (`5" pipe`) is literal text.
+    relax_quotes: true,
   });
   const source = createReadStream(path);
   source.on("error", (error) => parser.destroy(error));
@@ -34,7 +36,9 @@ export async function* streamingCsvRows<T = Record<string, unknown>>(
         names.map((name, i) => {
           const value = values[i] ?? "";
           const number = Number(value);
-          return [name, value === "" ? null : Number.isNaN(number) ? value : number];
+          // Only quoted fields keep their whitespace, and Number("  ") is 0.
+          const isText = value.trim() === "" || Number.isNaN(number);
+          return [name, value === "" ? null : isText ? value : number];
         }),
       );
       yield row as T;
@@ -92,7 +96,8 @@ export function StreamingCsvSink<T>(
         columns = Object.keys(obj);
         if (includeHeader) buffer += columns.map(encodeCell).join(delim) + "\n";
       }
-      buffer += columns.map((name) => encodeCell(obj[name])).join(delim) + "\n";
+      // A lone empty cell is quoted: a blank line would be skipped on read.
+      buffer += (columns.map((name) => encodeCell(obj[name])).join(delim) || '""') + "\n";
       await flushIfFull();
     },
     end(): Promise<void> {

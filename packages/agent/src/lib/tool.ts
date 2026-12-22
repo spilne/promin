@@ -867,11 +867,12 @@ export function tool<TInput, TOutput>(
     throw new ProminConfigurationError("invalid_name", "Tool name must not be blank.");
   return {
     description(description) {
-      const empty = () => makeToolDefinitionBuilder(name, description, z.object({}));
+      const empty = () =>
+        makeToolDefinitionBuilder({ name, description, parameters: z.object({}) });
       return {
         configure: (options) => empty().configure(options),
         input(parameters) {
-          return makeToolDefinitionBuilder(name, description, parameters);
+          return makeToolDefinitionBuilder({ name, description, parameters });
         },
         execute(callback) {
           return empty().execute(callback);
@@ -881,19 +882,23 @@ export function tool<TInput, TOutput>(
   };
 }
 
-function makeToolDefinitionBuilder<TInput>(
-  name: string,
-  description: string,
-  parameters: z.ZodType<TInput>,
-  options: ToolOptions = {},
-): ToolDefinitionBuilder<TInput> {
+function makeToolDefinitionBuilder<TInput>(definition: {
+  name: string;
+  description: string;
+  parameters: z.ZodType<TInput>;
+  options?: ToolOptions;
+}): ToolDefinitionBuilder<TInput> {
+  const { name, description, parameters, options = {} } = definition;
   return {
     configure({ requireApproval, idempotent, timeoutMs }) {
-      return makeToolDefinitionBuilder(name, description, parameters, {
-        ...options,
-        ...(requireApproval !== undefined && { requireApproval }),
-        ...(idempotent !== undefined && { idempotent }),
-        ...(timeoutMs !== undefined && { timeoutMs }),
+      return makeToolDefinitionBuilder({
+        ...definition,
+        options: {
+          ...options,
+          ...(requireApproval !== undefined && { requireApproval }),
+          ...(idempotent !== undefined && { idempotent }),
+          ...(timeoutMs !== undefined && { timeoutMs }),
+        },
       });
     },
     execute(callback) {

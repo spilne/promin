@@ -34,7 +34,12 @@ export interface ProminApp<A extends Agents, W extends Workflows> {
   ): W[K] extends Workflow<infer I, infer O, infer E> ? BoundWorkflow<I, O, E> : never;
 }
 
-function register<T>(current: Record<string, T>, additions: Record<string, T>, kind: string) {
+function register<T>(params: {
+  current: Record<string, T>;
+  additions: Record<string, T>;
+  kind: string;
+}) {
+  const { current, additions, kind } = params;
   for (const key of Object.keys(additions)) {
     if (!key.trim())
       throw new ProminConfigurationError("invalid_name", `Expected a non-empty ${kind} key`);
@@ -44,7 +49,8 @@ function register<T>(current: Record<string, T>, additions: Record<string, T>, k
   return { ...current, ...additions };
 }
 
-function lookup<T>(entries: Map<string, T>, key: string, kind: string): T {
+function lookup<T>(params: { entries: Map<string, T>; key: string; kind: string }): T {
+  const { entries, key, kind } = params;
   const found = entries.get(key);
   if (!found) {
     const names = [...entries.keys()].sort();
@@ -94,7 +100,7 @@ export class ProminBuilder<A extends Agents = {}, W extends Workflows = {}> {
 
   agents<B extends Agents>(agents: B): ProminBuilder<A & B, W> {
     return new ProminBuilder(
-      register(this.agentsByName, agents, "agent") as A & B,
+      register({ current: this.agentsByName, additions: agents, kind: "agent" }) as A & B,
       this.workflowsByName,
       this.deps,
     );
@@ -103,7 +109,11 @@ export class ProminBuilder<A extends Agents = {}, W extends Workflows = {}> {
   workflows<B extends Workflows>(workflows: B): ProminBuilder<A, W & B> {
     return new ProminBuilder(
       this.agentsByName,
-      register(this.workflowsByName, workflows, "workflow") as W & B,
+      register({
+        current: this.workflowsByName,
+        additions: workflows,
+        kind: "workflow",
+      }) as W & B,
       this.deps,
     );
   }
@@ -121,7 +131,9 @@ export class ProminBuilder<A extends Agents = {}, W extends Workflows = {}> {
     );
     const defaults: AgentDefaults = {
       model: this.deps.model,
-      tools: this.deps.tools?.length ? Object.freeze(collectTools(this.deps.tools)) : undefined,
+      tools: this.deps.tools?.length
+        ? Object.freeze(collectTools({ entries: this.deps.tools }))
+        : undefined,
       hooks: this.deps.middleware?.length ? composeTurnHooks(...this.deps.middleware) : undefined,
     };
     const agents = new Map<string, LocalAgent<any>>();
@@ -133,11 +145,12 @@ export class ProminBuilder<A extends Agents = {}, W extends Workflows = {}> {
     );
     return {
       runner: app.runner,
-      agent: ((key: string) => lookup(agents, key, "agent")) as ProminApp<A, W>["agent"],
-      workflow: ((key: string) => lookup(workflows, key, "workflow")) as ProminApp<
+      agent: ((key: string) => lookup({ entries: agents, key, kind: "agent" })) as ProminApp<
         A,
         W
-      >["workflow"],
+      >["agent"],
+      workflow: ((key: string) =>
+        lookup({ entries: workflows, key, kind: "workflow" })) as ProminApp<A, W>["workflow"],
     };
   }
 }

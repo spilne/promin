@@ -848,6 +848,7 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
 
   // Parse after admission and terminal replay, before any user step. Keep
   // stored input unchanged so normalization never compounds across resumes.
+  const rawInput = input;
   if (ctx.parseInput) {
     try {
       input = ctx.parseInput(input);
@@ -855,7 +856,6 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
         void input.catch(() => {});
         throw new Error("expected a synchronous input parser");
       }
-      cycle.phase.input = input;
     } catch (cause) {
       const error = new WorkflowError({
         workflowId,
@@ -1055,7 +1055,7 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
     lock,
     clock,
     workflowId,
-    input,
+    input: rawInput,
     dagNodes,
     guard,
     workflowStartTime,
@@ -1088,6 +1088,7 @@ async function rollBackAndFail(params: {
   lock: LockContext;
   clock: WallClock;
   workflowId: string;
+  /** The input as stored, not yet parsed. */
   input: unknown;
   dagNodes: DagNode[];
   guard: FenceGuard | undefined;
@@ -1137,6 +1138,7 @@ async function rollBackAndFail(params: {
   // A cancel only rolls steps back when asked to; otherwise the run just
   // passes through the phase so its cancel is settled.
   const rollBack = !params.cancelled || ctx.compensateConfig?.onCancel === "rollback";
+  const stepInput = rollBack ? inputForRollback({ ctx, input }) : input;
   const compensationStartedAt = clock.now();
   if (rollBack && ctx.tracer !== undefined && params.traceRef !== undefined) {
     emitTrace(ctx.tracer, "compensationStart", {
@@ -1155,7 +1157,7 @@ async function rollBackAndFail(params: {
         steps: ctx.steps,
         compensateConfig: ctx.compensateConfig,
         workflowId,
-        input,
+        input: stepInput,
         dagNodes,
         guard,
         clock,
@@ -1179,7 +1181,7 @@ async function rollBackAndFail(params: {
   if (rollBack && ctx.compensateConfig?.onComplete) {
     try {
       const result = ctx.compensateConfig.onComplete({
-        input,
+        input: stepInput,
         error: lastStepError,
         compensatedSteps: compensationReport.compensated,
         failedCompensations: compensationReport.failed,
@@ -1248,6 +1250,23 @@ async function rollBackAndFail(params: {
   }
 
   throw lastStepError;
+}
+
+/**
+ * The input compensations see: parsed, as the steps saw it, on every rollback
+ * path. An input the schema now rejects is handed over as stored.
+ */
+function inputForRollback(params: { ctx: WorkflowOrchestrationContext; input: unknown }): unknown {
+  const { ctx, input } = params;
+  if (!ctx.parseInput) return input;
+  try {
+    const parsed = ctx.parseInput(input);
+    if (!(parsed instanceof Promise)) return parsed;
+    void parsed.catch(() => {});
+    return input;
+  } catch {
+    return input;
+  }
 }
 
 /**

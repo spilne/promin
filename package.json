@@ -50,7 +50,7 @@
     "release:check": "bun run build:release && bun scripts/smoke-package-exports.ts",
     "release:publish": "bun run release:check && bun scripts/publish-packages.ts",
     "release:dry": "bun scripts/release.ts --dry-run",
-    "test:release": "bun --conditions=@promin/source test scripts/test",
+    "test:release": "bun --conditions=@promin/source test ./scripts/test",
     "documentation:build": "bun documentation/build.ts",
     "documentation:check": "bun documentation/build.ts --check",
     "documentation:build:html": "bun run documentation:build && vitepress build documentation && bun scripts/check-documentation.ts",

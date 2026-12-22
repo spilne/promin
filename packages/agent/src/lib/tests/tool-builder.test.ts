@@ -47,10 +47,12 @@ describe("fluent tool builder", () => {
   });
 
   test("ignores extra runtime keys passed to configure", () => {
+    // A wider object, as an untyped caller would pass: no literal excess-key check.
+    const options = { name: "overridden", execute: "no", parameters: "no", timeoutMs: 5 };
     const built = tool("safe")
       .description("Safe.")
       .input(z.object({}))
-      .configure({ name: "overridden", execute: "overridden", parameters: "overridden" } as never)
+      .configure(options)
       .execute(() => "ok");
 
     expect(built.name).toBe("safe");

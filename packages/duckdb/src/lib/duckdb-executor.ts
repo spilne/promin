@@ -926,15 +926,16 @@ function aggFnToExpr(fn: AggFn, col: string): string {
     if (!isCompilable(fn.expr.ast) || (fn.filter && !isCompilable(fn.filter.ast))) {
       throw new Error(`Aggregate "${col}" uses an expression that cannot be compiled to SQL`);
     }
-    const inner = aggregateSql(fn.agg, astToSql(fn.expr.ast));
+    const inner = aggregateSql({ fn: fn.agg, column: astToSql(fn.expr.ast) });
     const filtered = fn.filter ? `${inner} FILTER (WHERE ${astToSql(fn.filter.ast)})` : inner;
     return fn.agg === "sum" ? `COALESCE(${filtered}, 0)` : filtered;
   }
-  const sql = aggregateSql(fn, quoteSqlIdentifier(col));
+  const sql = aggregateSql({ fn, column: quoteSqlIdentifier(col) });
   return fn === "sum" ? `COALESCE(${sql}, 0)` : sql;
 }
 
-function aggregateSql(fn: AggFn, c: string): string {
+function aggregateSql(params: { fn: AggFn; column: string }): string {
+  const { fn, column: c } = params;
   if (typeof fn === "object") {
     throw new Error("Custom aggregation functions are not supported in DuckDB executor");
   }

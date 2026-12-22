@@ -42,9 +42,11 @@ export function createGroups({ columns, aggs }: GroupByPlan) {
     const value = row[columns[0]!];
     if (columns.length === 1) {
       if (value instanceof Date) return "date:" + value.getTime();
-      return typeof value === "string" ? "text:" + value : (value ?? null);
+      if (typeof value === "string") return "text:" + value;
+      // Primitives are their own Map keys; arrays and objects need encoding.
+      if (typeof value !== "object" || value === null) return value ?? null;
     }
-    return compositeKey(row, columns);
+    return compositeKey({ row, columns });
   }
 
   function add(rows: unknown[]) {

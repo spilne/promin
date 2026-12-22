@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { acquireDemoLease } from "../examples/demo-lease.ts";
+import { acquireDemoLease } from "../../examples/demo-lease.ts";
 
 const tempDirs: string[] = [];
 

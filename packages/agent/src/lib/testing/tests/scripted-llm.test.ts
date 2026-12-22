@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { scriptedLLM } from "./scripted-llm.ts";
+import { scriptedLLM } from "../scripted-llm.ts";
 
 describe("scriptedLLM", () => {
   test("supports string replies and reports unused replies", async () => {

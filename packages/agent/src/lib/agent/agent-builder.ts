@@ -18,7 +18,8 @@ export interface AgentDefaults {
   tools?: Settings<unknown>["tools"];
 }
 
-function duplicateTool(key: string, agentName?: string) {
+function duplicateTool(params: { key: string; agentName?: string }) {
+  const { key, agentName } = params;
   const where = agentName ? `agent "${agentName}"` : "application";
   return new ProminConfigurationError(
     "duplicate_registration",
@@ -26,16 +27,17 @@ function duplicateTool(key: string, agentName?: string) {
   );
 }
 
-export function collectTools(
-  entries: readonly AgentTool<any, any>[],
-  initial?: AgentDefaults["tools"],
-  agentName?: string,
-) {
+export function collectTools(params: {
+  entries: readonly AgentTool<any, any>[];
+  initial?: AgentDefaults["tools"];
+  agentName?: string;
+}) {
+  const { entries, initial, agentName } = params;
   const tools = new Map(Object.entries(initial ?? {}));
   for (const entry of entries) {
     if (!entry.name.trim())
       throw new ProminConfigurationError("invalid_name", ".tools() requires named tools");
-    if (tools.has(entry.name)) throw duplicateTool(entry.name, agentName);
+    if (tools.has(entry.name)) throw duplicateTool({ key: entry.name, agentName });
     tools.set(entry.name, entry);
   }
   return Object.fromEntries(tools);
@@ -76,7 +78,7 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
     if (tools) {
       if (settings.tools) {
         for (const key of Object.keys(settings.tools)) {
-          if (Object.hasOwn(tools, key)) throw duplicateTool(key, settings.name);
+          if (Object.hasOwn(tools, key)) throw duplicateTool({ key, agentName: settings.name });
         }
         settings.tools = { ...settings.tools, ...tools };
       } else settings.tools = tools;
@@ -90,7 +92,11 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
 
   /** Adds tools by their declared names. A duplicate is usually a preset conflict. */
   tools(...entries: AgentTool<any, any>[]): AgentBuilder<Output, Model> {
-    const tools = collectTools(entries, this.settings.tools, this.settings.name);
+    const tools = collectTools({
+      entries,
+      initial: this.settings.tools,
+      agentName: this.settings.name,
+    });
     return new AgentBuilder({ ...this.settings, tools }, this.provider);
   }
 

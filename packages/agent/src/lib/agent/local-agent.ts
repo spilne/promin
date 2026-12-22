@@ -1516,14 +1516,18 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   }
 
   /** Check both the bound caller and any explicit retry identity before replay. */
-  private assertTurnOwner(run: WorkflowState, opts?: AgentInvokeOpts): void {
+  private assertTurnOwner(params: { run: WorkflowState; opts?: AgentInvokeOpts }): void {
+    const { run, opts } = params;
     const owner = threadTurnOfRun(run.metadata);
     const { key, agentId, securityContext } = this.deps;
     if (
       !owner ||
       owner.threadId !== key.threadId ||
       owner.agentId !== agentId ||
-      owner.resourceId !== key.resourceId ||
+      // As for thread access, an unscoped caller keeps namespace-wide reach.
+      (owner.resourceId !== undefined &&
+        key.resourceId !== undefined &&
+        owner.resourceId !== key.resourceId) ||
       run.namespace !== key.namespaceId
     ) {
       throw new ThreadTurnNotFoundError({ threadId: key.threadId, runId: run.workflowId });
@@ -1549,7 +1553,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
     const capture = makeCapture(opts);
     const existing = await this.deps.runner.storage.loadWorkflow(runId);
     if (!existing) throw new ThreadTurnNotFoundError({ threadId: this.deps.key.threadId, runId });
-    this.assertTurnOwner(existing, opts);
+    this.assertTurnOwner({ run: existing, opts });
     const promise = this.runWorkflow({
       workflowId: runId,
       input: existing.input as AgentRunInput,
@@ -2028,7 +2032,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
 
     const existing = await this.deps.runner.storage.loadWorkflow(workflowId);
     if (existing) {
-      this.assertTurnOwner(existing, opts);
+      this.assertTurnOwner({ run: existing, opts });
       // A retry of a turn that already started: its input is fixed, and
       // must be for the same task.
       assertSameTask({

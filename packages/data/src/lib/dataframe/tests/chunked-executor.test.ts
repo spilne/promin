@@ -823,3 +823,18 @@ it("keeps nullable, typed and delimiter-containing group keys distinct", async (
   expect(await df.collect()).toEqual(rows);
   expect(await df.stream({ chunkSize: 1 }).toArray().run()).toEqual(rows);
 });
+it("groups array and object keys by content", async () => {
+  const df = DataFrame.fromArray([
+    { tags: ["a"], meta: { n: 1 }, x: 1 },
+    { tags: ["a"], meta: { n: 1 }, x: 2 },
+    { tags: ["b"], meta: { n: 2 }, x: 4 },
+  ]);
+  expect(await df.groupBy("tags").agg({ x: "sum" }).collect()).toEqual([
+    { tags: ["a"], x: 3 },
+    { tags: ["b"], x: 4 },
+  ]);
+  expect(await df.groupBy("meta", "tags").agg({ x: "sum" }).collect()).toEqual([
+    { meta: { n: 1 }, tags: ["a"], x: 3 },
+    { meta: { n: 2 }, tags: ["b"], x: 4 },
+  ]);
+});

@@ -188,6 +188,15 @@ export const runAgentAttempt: RunAttempt<AgentNode> = function* (env, params) {
     };
   }
   const retryable = !followedRejectedApproval(result);
+  // A truncated or failed reply is never a node's output, schema or not.
+  if (result.finishReason === "length" || result.finishReason === "error") {
+    return {
+      ok: false,
+      error: `node "${node.id}" finished with ${result.finishReason}`,
+      retryable,
+      spend,
+    };
+  }
   if (node.output !== undefined) {
     if (routed.kind === "turn") {
       if (result.finishReason === "output_invalid") {

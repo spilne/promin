@@ -13,7 +13,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { FakeWallClock, InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
-import { ThreadTurnNotFoundError, TurnKeyConflictError } from "../errors.ts";
+import { ThreadNotFoundError, ThreadTurnNotFoundError, TurnKeyConflictError } from "../errors.ts";
 import { LocalAgent, threadTurnWorkflowId } from "../local-agent.ts";
 import { InMemoryMemoryStore } from "../../memory/in-memory-memory-store.ts";
 import type { AppendMessagesOptions, StoredMessage, ThreadKey } from "../../memory/types.ts";
@@ -145,6 +145,24 @@ describe("LocalAgent thread turn — deterministic turn id", () => {
       ThreadTurnNotFoundError,
     );
     await expect(unrelated.recoverTurn!(runId)).rejects.toBeInstanceOf(ThreadTurnNotFoundError);
+    expect(llm.calls).toHaveLength(1);
+  });
+
+  it("an unscoped handle can retry and recover a resource's turn; another resource cannot", async () => {
+    const llm = scriptedLLM([{ content: "pong", finishReason: "stop" }]);
+    const memory = new InMemoryMemoryStore();
+    const storage = new InMemoryWorkflowStorage();
+    const agent = makeAgent({ llm, memory, storage }).agent;
+    const owner = await agent.thread("t-1", { resourceId: "alice" });
+    await owner.send({ task: "ping" }, { runId: "owned" });
+
+    const unscoped = await agent.thread("t-1");
+    const retry = await unscoped.send({ task: "ping" }, { runId: "owned" });
+    expect(await retry.text).toBe("pong");
+    expect(await (await unscoped.recoverTurn!("owned")).text).toBe("pong");
+    await expect(agent.thread("t-1", { resourceId: "mallory" })).rejects.toBeInstanceOf(
+      ThreadNotFoundError,
+    );
     expect(llm.calls).toHaveLength(1);
   });
 
