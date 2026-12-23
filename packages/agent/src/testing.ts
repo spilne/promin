@@ -18,6 +18,7 @@ export {
   type UsageLedgerFactory,
   type UsageLedgerHarness,
 } from "./lib/budget/usage-ledger-test-suite.ts";
+export { workspaceStoreTestSuite } from "./lib/workspace/workspace-store-test-suite.ts";
 export { secretsStorageTestSuite } from "./lib/secrets/secrets-storage-test-suite.ts";
 export { toolHistoryStoreTestSuite } from "./lib/tool-history/tool-history-store-test-suite.ts";
 export {

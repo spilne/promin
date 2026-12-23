@@ -114,8 +114,15 @@
         "@spilne/perfect-core": "catalog:",
       },
       "devDependencies": {
+        "@promin/agent": "workspace:*",
         "@types/bun": "catalog:",
       },
+      "peerDependencies": {
+        "@promin/agent": "workspace:*",
+      },
+      "optionalPeers": [
+        "@promin/agent",
+      ],
     },
     "packages/create-promin": {
       "name": "create-promin",

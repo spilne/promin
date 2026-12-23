@@ -55,3 +55,7 @@ export {
   type PgVectorEnsureSchemaOptions,
   type PgVectorRetrieverConfig,
 } from "./lib/agent/pgvector-retriever.ts";
+export {
+  PostgresWorkspaceStore,
+  type PostgresWorkspaceStoreConfig,
+} from "./lib/agent/workspace-store.ts";

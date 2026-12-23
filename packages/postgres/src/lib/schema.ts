@@ -1280,6 +1280,36 @@ export const agentThreadLease = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Agent coding workspaces — what rebuilds a lost sandbox (image, commit,
+// checkpoint blob) under the owner's fencing epoch, and the output of every
+// finished tool call.
+// ---------------------------------------------------------------------------
+
+export const agentWorkspace = pgTable("agent_workspace", {
+  id: text("id").primaryKey(),
+  image: text("image").notNull(),
+  baseCommit: text("base_commit").notNull(),
+  epoch: bigint("epoch", { mode: "number" }).notNull().default(0),
+  checkpoint: text("checkpoint"),
+  inflight: text("inflight"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const agentWorkspaceCall = pgTable(
+  "agent_workspace_call",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => agentWorkspace.id, { onDelete: "cascade" }),
+    callId: text("call_id").notNull(),
+    output: text("output").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.callId] })],
+);
+
+// ---------------------------------------------------------------------------
 // LLM capacity cooldowns — `rotatingLLM` slots (API keys) in cooldown after
 // a 429, shared by every replica. One row per (pool, slot); the end of the
 // cooldown is a millisecond epoch on the database clock, written and

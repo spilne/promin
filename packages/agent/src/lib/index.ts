@@ -1408,3 +1408,25 @@ export type {
   DecisionResolver,
   ResolvedDecisionModel,
 } from "./decision/decision-model-catalog.ts";
+
+// Coding workspaces — a repository in a sandbox that survives its loss
+export {
+  CodingWorkspace,
+  type CodingWorkspaceConfig,
+  type WorkspaceEvent,
+} from "./workspace/coding-workspace.ts";
+export {
+  createWorkspaceTools,
+  type WorkspaceRepositories,
+  type WorkspaceToolsConfig,
+} from "./workspace/workspace-tools.ts";
+export { sharedRepositorySetup } from "./workspace/shared-repository.ts";
+export { InMemoryWorkspaceStore } from "./workspace/in-memory-workspace-store.ts";
+export {
+  SandboxLostError,
+  StaleWorkspaceError,
+  type SandboxCommand,
+  type WorkspaceRecord,
+  type WorkspaceSandboxHost,
+  type WorkspaceStore,
+} from "./workspace/types.ts";
