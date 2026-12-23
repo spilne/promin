@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata: { name: fakes, namespace: slack-agent }
+spec:
+  selector: { app: fakes }
+  ports: [{ name: http, port: 9090 }, { name: git, port: 9418 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: fakes, namespace: slack-agent }
+spec:
+  selector: { matchLabels: { app: fakes } }
+  template:
+    metadata: { labels: { app: fakes } }
+    spec:
+      containers:
+        - name: fakes
+          image: slack-agent-smoke-fakes:dev
+          imagePullPolicy: Never
+          env: [{ name: FAKES_HOST, value: "fakes.slack-agent.svc:9090" }]
+          readinessProbe: { httpGet: { path: /, port: 9090 }, periodSeconds: 2 }

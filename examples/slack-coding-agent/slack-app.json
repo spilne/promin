@@ -1,0 +1,30 @@
+{
+  "display_information": {
+    "name": "Coding agent",
+    "description": "Fixes bugs and answers questions about our code"
+  },
+  "features": {
+    "agent_view": {
+      "agent_description": "Ask about our code, or report a bug and get a pull request."
+    },
+    "app_home": { "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
+    "bot_user": { "display_name": "coding-agent", "always_online": true }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "assistant:write",
+        "chat:write",
+        "app_mentions:read",
+        "im:history",
+        "channels:history",
+        "groups:history"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": { "bot_events": ["app_mention", "message.im", "agent_session_stopped"] },
+    "interactivity": { "is_enabled": true },
+    "socket_mode_enabled": true
+  }
+}

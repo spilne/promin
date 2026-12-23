@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@kubernetes/client-node": "^1.4.0",
     "@promin/agent": "workspace:*",
+    "@promin/agent-slack": "workspace:*",
     "@promin/container": "workspace:*",
     "@promin/data": "workspace:*",
     "@promin/data-agent-tools": "workspace:*",
