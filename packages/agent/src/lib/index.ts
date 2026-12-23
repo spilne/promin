@@ -729,6 +729,15 @@ export {
 export type { SecretsStorage, ResolvedSecret } from "./secrets/types.ts";
 export { SecretScope } from "./secrets/types.ts";
 export { InMemorySecretsStorage } from "./secrets/in-memory-secrets-storage.ts";
+export {
+  MountedSecretsStorage,
+  SecretReadOnlyError,
+  type MountedSecretsStorageConfig,
+} from "./secrets/mounted-secrets-storage.ts";
+export {
+  LayeredSecretsStorage,
+  type LayeredSecretsStorageConfig,
+} from "./secrets/layered-secrets-storage.ts";
 
 // Audit log — durable record of elevated (cross-scope) tool calls.
 export type {
