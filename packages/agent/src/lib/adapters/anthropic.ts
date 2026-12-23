@@ -7,7 +7,7 @@ import type {
   LLMToolChoice,
   RateLimitHint,
 } from "../llm-provider.ts";
-import type { Message, ToolCall, ThinkingBlock } from "../message.ts";
+import type { Message, SystemMessage, ToolCall, ThinkingBlock } from "../message.ts";
 import type { MediaPart, MessageContent } from "../content-part.ts";
 import {
   assertMediaSupported,
@@ -154,7 +154,8 @@ const ERROR_TYPE_STATUS: Record<string, number> = {
  * Supports both `chat` (single request/response) and `chatStream` (SSE token stream).
  * Automatically enables prompt caching (`anthropic-beta: prompt-caching-2024-07-31`) —
  * the last system block and the last tool definition are marked `cache_control: ephemeral`
- * so the combined system + tools prefix is cached across turns.
+ * so the combined system + tools prefix is cached across turns. With tools, the last message
+ * is marked too, so each call of a tool loop reads the conversation so far from the cache.
  * Extended thinking is enabled when `params.thinkingBudgetTokens` is set.
  * User image parts become `image` blocks and PDF file parts `document`
  * blocks, inline or by URL; any other part throws `UnsupportedContentError`
@@ -176,7 +177,9 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
   const http = resolveHttpOptions(options);
 
   function buildBody(params: LLMChatParams, stream?: boolean): Record<string, unknown> {
-    const systemBlocks = extractSystemBlocks(params.messages);
+    const { system, conversation } = splitSystemPrompt(params.messages);
+    const systemBlocks = toSystemBlocks(system);
+    const hasTools = params.tools !== undefined && params.tools.length > 0;
     const requested = params.maxTokens ?? options.maxTokens;
     const thinkingTokens = params.thinkingBudgetTokens ?? 0;
     const maxTokens =
@@ -195,13 +198,17 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
     return {
       model,
       max_tokens: maxTokens,
-      messages: withoutForbiddenPrefill({
-        messages: toAnthropicMessages(params.messages),
-        forbidden: thinking !== undefined || isForcedToolChoice(params.toolChoice),
+      messages: withCachedConversation({
+        messages: withoutForbiddenPrefill({
+          messages: toAnthropicMessages(conversation),
+          forbidden: thinking !== undefined || isForcedToolChoice(params.toolChoice),
+        }),
+        // Only a tool loop sends the same conversation again right away; for a
+        // one-off call the cache write would cost more and never be read.
+        enabled: hasTools,
       }),
-      // All system messages are collected into blocks. The last block gets
-      // cache_control so the entire system prefix (including memory injections,
-      // tool descriptions, etc.) is cached as one unit.
+      // The last block gets cache_control so the entire system prefix is
+      // cached as one unit.
       ...(systemBlocks.length > 0 ? { system: systemBlocks } : {}),
       // Extended thinking requires temperature=1.
       temperature: thinking ? 1 : (params.temperature ?? undefined),
@@ -238,6 +245,34 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
     };
   }
 
+  /**
+   * Earlier thinking is only valid behind the exact history it was produced
+   * with. When the API refuses it (memory or a per-call hint changed that
+   * history), go on without it: the turn loses some reasoning, not its work.
+   */
+  async function send(call: {
+    params: LLMChatParams;
+    stream: boolean;
+    signal: AbortSignal;
+  }): Promise<Response> {
+    const { params, stream, signal } = call;
+    const resp = await http.fetch(`${baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: headers(params),
+      body: JSON.stringify(buildBody(params, stream)),
+      signal,
+    });
+    if (resp.ok) return resp;
+    const error = await httpErrorFromResponse({
+      provider: PROVIDER,
+      response: resp,
+      clock: http.clock,
+    });
+    const messages = isRejectedThinking(error) ? withoutThinking(params.messages) : undefined;
+    if (messages === undefined) throw error;
+    return send({ params: { ...params, messages }, stream, signal });
+  }
+
   return {
     async chat(params: LLMChatParams): Promise<LLMResponse> {
       const request = startLLMRequest({
@@ -247,19 +282,7 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
         clock: http.clock,
       });
       try {
-        const resp = await http.fetch(`${baseUrl}/v1/messages`, {
-          method: "POST",
-          headers: headers(params),
-          body: JSON.stringify(buildBody(params)),
-          signal: request.signal,
-        });
-        if (!resp.ok) {
-          throw await httpErrorFromResponse({
-            provider: PROVIDER,
-            response: resp,
-            clock: http.clock,
-          });
-        }
+        const resp = await send({ params, stream: false, signal: request.signal });
         const data = (await resp.json()) as AnthropicResponse;
         const parsed = parseAnthropicResponse(data);
         const rateLimitHint = parseRateLimitHeaders(resp.headers);
@@ -292,16 +315,7 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
     params: LLMChatParams,
     signal: AbortSignal,
   ): AsyncIterable<LLMStreamChunk> {
-    const resp = await http.fetch(`${baseUrl}/v1/messages`, {
-      method: "POST",
-      headers: headers(params),
-      body: JSON.stringify(buildBody(params, true)),
-      signal,
-    });
-
-    if (!resp.ok) {
-      throw await httpErrorFromResponse({ provider: PROVIDER, response: resp, clock: http.clock });
-    }
+    const resp = await send({ params, stream: true, signal });
 
     // Stream headers arrive on the response itself, before the first
     // SSE event. Capture once so the final chunk can carry the hint.
@@ -503,7 +517,7 @@ async function* parseSSE(body: ReadableStream<Uint8Array>): AsyncIterable<SSEEve
 }
 
 /**
- * Collect system messages into Anthropic system blocks.
+ * Turn the system prompt into Anthropic system blocks.
  *
  * Caching strategy: place a `cache_control` breakpoint on BOTH the first
  * and the last system block (when there are multiple). With two markers,
@@ -519,8 +533,7 @@ async function* parseSSE(body: ReadableStream<Uint8Array>): AsyncIterable<SSEEve
  * Previously this used `.find()` which silently dropped all system
  * messages after the first one — fixed; now all blocks survive.
  */
-function extractSystemBlocks(messages: Message[]): AnthropicContentBlock[] {
-  const systemMessages = messages.filter((m) => m.role === "system");
+function toSystemBlocks(systemMessages: SystemMessage[]): AnthropicContentBlock[] {
   if (systemMessages.length === 0) return [];
   const last = systemMessages.length - 1;
 
@@ -534,6 +547,66 @@ function extractSystemBlocks(messages: Message[]): AnthropicContentBlock[] {
       text: m.content,
       ...cacheBoundary,
     };
+  });
+}
+
+/**
+ * The system prompt is the system messages before the conversation starts.
+ *
+ * Instructions the engine adds during a turn stay where they are, as user
+ * messages: moving them into the system prompt would change what comes before
+ * every earlier reply. That loses the prompt cache, and models that tie their
+ * thinking to the conversation reject the request.
+ */
+function splitSystemPrompt(messages: Message[]): {
+  system: SystemMessage[];
+  conversation: Message[];
+} {
+  const system: SystemMessage[] = [];
+  const conversation: Message[] = [];
+  for (const message of messages) {
+    if (message.role !== "system") conversation.push(message);
+    else if (conversation.length === 0) system.push(message);
+    else conversation.push({ role: "user", content: message.content });
+  }
+  return { system, conversation };
+}
+
+/** Mark the last message, so the next call of the loop reads all of it from the cache. */
+function withCachedConversation(params: {
+  messages: AnthropicMessage[];
+  enabled: boolean;
+}): AnthropicMessage[] {
+  const last = params.messages.at(-1);
+  if (!params.enabled || last === undefined || last.role !== "user") return params.messages;
+  const blocks: AnthropicContentBlock[] =
+    typeof last.content === "string" ? [{ type: "text", text: last.content }] : last.content;
+  const final = blocks.at(-1);
+  if (final === undefined || final.text === "") return params.messages;
+  return [
+    ...params.messages.slice(0, -1),
+    {
+      ...last,
+      content: [...blocks.slice(0, -1), { ...final, cache_control: { type: "ephemeral" } }],
+    },
+  ];
+}
+
+/** Whether the API refused earlier thinking because something before it changed. */
+function isRejectedThinking(error: LLMHttpError): boolean {
+  return (
+    error.status === 400 && error.body.includes("The block is bound to a different conversation")
+  );
+}
+
+/** The messages without any thinking, or undefined when they hold none. */
+function withoutThinking(messages: Message[]): Message[] | undefined {
+  const holds = (m: Message) => m.role === "assistant" && !!m.thinkingBlocks?.length;
+  if (!messages.some(holds)) return undefined;
+  return messages.map((m) => {
+    if (m.role !== "assistant" || !holds(m)) return m;
+    const { thinkingBlocks: _, ...rest } = m;
+    return rest;
   });
 }
 
@@ -621,8 +694,9 @@ function parseAnthropicResponse(data: AnthropicResponse): LLMResponse {
   const thinkingBlocks: ThinkingBlock[] = [];
 
   for (const block of data.content) {
-    if (block.type === "thinking" && block.thinking && block.signature) {
-      thinkingBlocks.push({ thinking: block.thinking, signature: block.signature });
+    if (block.type === "thinking" && block.signature) {
+      // The text is empty when the model omits it; the signature still has to be sent back.
+      thinkingBlocks.push({ thinking: block.thinking ?? "", signature: block.signature });
     } else if (block.type === "text" && block.text) {
       // A reply can split its text across several blocks (e.g. around
       // citations or tool use) — keep all of it.
