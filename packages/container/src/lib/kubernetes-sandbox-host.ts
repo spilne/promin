@@ -133,6 +133,8 @@ export function buildSandboxPod(params: {
           image,
           ...(config.imagePullPolicy && { imagePullPolicy: config.imagePullPolicy }),
           command: ["sleep", "2147483647"],
+          // The image's own may lie on the scratch volume, where it would be created as root.
+          workingDir: "/tmp",
           env: Object.entries({ HOME: "/tmp", ...config.env }).map(([name, value]) => ({
             name,
             value,

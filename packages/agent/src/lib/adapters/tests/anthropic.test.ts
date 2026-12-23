@@ -69,6 +69,15 @@ describe("anthropic — message conversion", () => {
     });
   });
 
+  it("never lets a call ask for more than the configured max_tokens", async () => {
+    const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
+    const llm = anthropic("m", { apiKey: "k", maxTokens: 32_000, fetch });
+    await llm.chat({ messages: [USER], maxTokens: 150_000 });
+    await llm.chat({ messages: [USER], maxTokens: 1_000 });
+    await llm.chat({ messages: [USER] });
+    expect(requests.map((r) => r.body["max_tokens"])).toEqual([32_000, 1_000, 32_000]);
+  });
+
   it("keeps the max_tokens cap and fits or disables extended thinking", async () => {
     const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
     const llm = anthropic("m", { apiKey: "k", fetch });

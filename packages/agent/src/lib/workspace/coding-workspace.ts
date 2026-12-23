@@ -217,9 +217,8 @@ fi`,
   async patch(): Promise<Uint8Array> {
     return this.enqueue(() =>
       this.guard(async () => {
-        const record = await this.config.store.get({ id: this.config.id });
-        if (record?.epoch !== this.config.epoch) throw new StaleWorkspaceError(this.config.id);
-        return this.load(record.checkpoint);
+        const { checkpoint } = await this.claim();
+        return this.load(checkpoint);
       }),
     );
   }
@@ -451,8 +450,12 @@ git reset -q --hard "$1" && git clean -fdq && { [ "$2" -eq 0 ] || git apply --bi
   }
 }
 
-/** All changes since the base commit `$1`, new and committed files too; the model's index stays as it is. */
-const DIFF = `index=$(mktemp) && cp .git/index "$index" && export GIT_INDEX_FILE="$index" &&
+/**
+ * All changes since the base commit `$1`, new and committed files too; the
+ * model's index stays as it is. The copy keeps the time of the index: git
+ * needs it to notice an edit made in the second the index was written.
+ */
+const DIFF = `index=$(mktemp) && cp -p .git/index "$index" && export GIT_INDEX_FILE="$index" &&
 git add -A && git diff --cached --binary --full-index "$1"
 code=$?; rm -f "$index"; exit "$code"`;
 

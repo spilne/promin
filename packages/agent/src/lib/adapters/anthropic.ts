@@ -112,9 +112,11 @@ export interface AnthropicOptions extends LLMHttpOptions {
   apiKey?: string;
   baseUrl?: string;
   /**
-   * Default `max_tokens` when a call sets none. Default: 4096, expanded for large uncapped thinking requests. Extended
-   * thinking is fitted under this output cap and disabled when it cannot meet
-   * Anthropic's minimum thinking budget.
+   * The most tokens one reply may have. A call can ask for less, not for more: a
+   * turn budget asks for all it has left, which can be over the model's limit.
+   * Without it, a call that asks for nothing gets 4096, expanded for large
+   * uncapped thinking requests. Extended thinking is fitted under this output
+   * cap and disabled when it cannot meet Anthropic's minimum thinking budget.
    */
   maxTokens?: number;
   defaultHeaders?: Record<string, string>;
@@ -180,7 +182,8 @@ export function anthropic(model: string, options: AnthropicOptions = {}): LLMPro
     const { system, conversation } = splitSystemPrompt(params.messages);
     const systemBlocks = toSystemBlocks(system);
     const hasTools = params.tools !== undefined && params.tools.length > 0;
-    const requested = params.maxTokens ?? options.maxTokens;
+    const caps = [params.maxTokens, options.maxTokens].filter((cap) => cap !== undefined);
+    const requested = caps.length > 0 ? Math.min(...caps) : undefined;
     const thinkingTokens = params.thinkingBudgetTokens ?? 0;
     const maxTokens =
       requested ??

@@ -152,6 +152,32 @@ describe("CodingWorkspace", () => {
     await expect(workspace({ epoch: 2 }).open()).rejects.toThrow("lost 3 times");
   });
 
+  it("saves an edit that git's file times do not show", async () => {
+    const ws = workspace({ epoch: 1 });
+    await ws.open();
+    const direct = (script: string) => host.run({ id: "w", epoch: 1, script });
+    // Same size, same time as the index: git must compare the content.
+    const old = "touch -t 202601010000";
+    await direct(
+      `git config core.trustctime false; ${old} a.txt; git update-index --refresh; ${old} .git/index`,
+    );
+    host.after = async () => {
+      host.after = () => {};
+      await direct(`${old} a.txt`);
+    };
+    await ws.writeFile({ callId: "c1", path: "a.txt", content: "ONE\ntwo\n" });
+    await host.lose("w");
+    expect(await ws.readFile({ path: "a.txt" })).toBe("ONE\ntwo\n");
+  });
+
+  it("gives a new owner the patch before anything else", async () => {
+    await workspace({ epoch: 1 }).writeFile(write({ callId: "c1" }));
+    const stale: unknown[] = [];
+    const next = workspace({ epoch: 2, onStale: (error) => stale.push(error) });
+    expect(new TextDecoder().decode(await next.patch())).toContain("b.txt");
+    expect(stale).toEqual([]);
+  });
+
   it("gives up on a call that keeps losing its sandbox, and tells the model", async () => {
     const ws = workspace({ epoch: 1 });
     await ws.open();
