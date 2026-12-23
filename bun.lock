@@ -59,6 +59,18 @@
         "@types/bun": "catalog:",
       },
     },
+    "packages/agent-slack": {
+      "name": "@promin/agent-slack",
+      "version": "0.1.1",
+      "dependencies": {
+        "@promin/agent": "workspace:*",
+        "@promin/workflow": "workspace:*",
+        "zod": "catalog:",
+      },
+      "devDependencies": {
+        "@types/bun": "catalog:",
+      },
+    },
     "packages/ai-sdk": {
       "name": "@promin/ai-sdk",
       "version": "0.1.1",
@@ -840,6 +852,8 @@
     "@pkgjs/parseargs": ["@pkgjs/parseargs@0.11.0", "", {}, "sha512-+1VkjdD0QBLPodGrJUeqarH8VAIvQODIbwh9XpP5Syisf7YoQgsJKPNFoqqLQlu+VQ/tVSshMR6loPMn8U+dPg=="],
 
     "@promin/agent": ["@promin/agent@workspace:packages/agent"],
+
+    "@promin/agent-slack": ["@promin/agent-slack@workspace:packages/agent-slack"],
 
     "@promin/ai-sdk": ["@promin/ai-sdk@workspace:packages/ai-sdk"],
 
