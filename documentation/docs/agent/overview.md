@@ -15,6 +15,8 @@ Durable agent turns, LLM adapters, tools, memory, retrieval, and a terminal UI f
 
 - [Build an agent](#build-an-agent)
 - [Compose an application](#compose-an-application)
+- [General agents](#general-agents)
+  - [Tools that return pictures](#tools-that-return-pictures)
 - [Core concepts](#core-concepts)
 - [LocalAgent — conversations](#localagent--conversations)
   - [What the user is looking at](#what-the-user-is-looking-at)
@@ -146,6 +148,88 @@ to check requests. `model.assertDone()` catches unused replies and excess
 calls. `model.reset()` rewinds the script and clears the recorded calls.
 Build a fresh app or use a fresh run ID when testing another turn, since
 a completed run can replay without calling the model.
+
+## General agents
+
+A general agent is a main model with abilities. Each ability brings tools, tells the model when to use them, and cleans up after a turn. Put together the ones you need; none of them knows about a problem you want solved.
+
+| Ability                | What the model can do                                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `createFilesAbility`   | List the files of the conversation and look at pictures                                                        |
+| `Sandboxes`            | Work in computers with a shell, one per name and thread, started when first used. Without a network or secrets |
+| `createCommandJobs`    | Run a long command in the background, on a copy of a sandbox                                                   |
+| `createModelCatalog`   | Find another model by what it does, and run it. `createHttpModel` describes one behind an HTTP API as data     |
+| `AgentJobs`            | See and cancel the background work of the thread                                                               |
+| `createLessonsAbility` | Remember what people teach it, after an approval, and search it                                                |
+| `createSkillsAbility`  | Read your instructions when a task needs them                                                                  |
+| `createMcpAbility`     | Use the tools of MCP servers. One that is down does not stop the agent                                         |
+
+`AgentAbility` is a small interface: `{ name, instructions, tools, hooks }`. Write your own for what is missing.
+
+```ts
+const namespaceId = "studio";
+const blobs = new PostgresBlobStore({ db });
+const files = new AgentFiles({ store: new PostgresAgentFileStore({ db }), blobs });
+const jobStore = new PostgresAgentJobStore({ db });
+const jobs = new AgentJobs({ store: jobStore, threadBudgetUsd: 10 });
+
+const sandboxes = new Sandboxes({
+  specs: [{ name: "media", description: "ffmpeg and ImageMagick.", image: "media:1" }],
+  host: new KubernetesSandboxHost({ kubeConfig, namespace: "sandboxes" }),
+  store: new PostgresWorkspaceStore({ db }),
+  blobs,
+  files,
+});
+const commands = createCommandJobs({ sandboxes, jobs, workspaces: ["media"] });
+const models = createModelCatalog({
+  models: [createHttpModel({ config: clipMaker, secret: readSecret })],
+  jobs,
+  files,
+  askAboveUsd: 1,
+});
+
+const studio = agent("studio")
+  .model(anthropic("claude-opus-5-6"))
+  .instructions("You help a team make videos.")
+  .abilities(createFilesAbility({ files }), sandboxes, commands.ability, models.ability, jobs)
+  .configure({
+    toolPolicy: createAccessPolicy({
+      rules: [{ tools: ["run_model"], people: ["U123"], action: "run" }],
+    }),
+  })
+  .build({
+    namespaceId,
+    resourceId: "team",
+    blobs, // Lets the model see pictures.
+    runner: createWorkflowRunner({
+      storage: await PostgresWorkflowStorage.create({ db, instanceId: "worker-1" }),
+    }),
+    memory: new PostgresMemoryStore({ db }),
+    approvals: new PostgresPendingApprovalStore({ db }),
+  });
+
+// In every worker:
+const inbox = new PostgresAgentInbox({ db, namespaceId });
+const gate = new AgentTurnGate({ leaseStore: new PostgresLeaseStore({ db }) });
+new AgentHost({ agent: studio, namespaceId, channel, inbox, gate, ownerId: "worker-1" }).start();
+new AgentJobWorker({
+  store: jobStore,
+  handlers: [commands.handler, models.handler],
+  report: reportJobsTo(inbox),
+}).start();
+```
+
+What holds without the model's help:
+
+- **Turns and jobs survive a crash.** `AgentHost` takes messages from a durable inbox, and a lease with a fencing number decides who works on a thread. Another worker continues what a dead one left, and the result of a job comes back to its thread as a new turn.
+- **A paid request is never sent twice without knowing.** Its cost is set aside from the thread's budget first. When a worker dies in the middle of sending, the job fails and says so, unless the API takes an idempotency key.
+- **Access is checked in code.** The first rule of `createAccessPolicy` that matches a call runs it, asks a person, or denies it. `mayDecide` of `AgentHost` says who may approve.
+
+`AgentChannel` connects the host to where people are; `SlackAgentChannel` in `@promin/agent-slack` is one. `examples/slack-agent` is all of this in one configuration file, ready for a Kubernetes cluster.
+
+### Tools that return pictures
+
+`toModelMedia` puts pictures and files next to the text of a result. Point at them with a `blob` source and give the agent the same `blobs`. Anthropic and the Responses API get them inside the result, others in a message right after it, and a provider that takes none reads a line that says so.
 
 ## Core concepts
 
