@@ -27,8 +27,9 @@ describe("agent.json", () => {
 });
 
 it("shows no arguments of a command in the channel", () => {
-  const command = "cd /tmp && curl -H 'token: abc' x";
-  expect(describeCall({ name: "shell", input: { workspace: "data", command } })).toBe(
-    "Running curl in data",
-  );
+  const shown = (command: string) =>
+    describeCall({ name: "shell", input: { workspace: "data", command } });
+  expect(shown("cd /tmp && curl -H 'token: abc' x")).toBe("Running curl in data");
+  expect(shown("for i in 1 2; do echo secret; done")).toBe("Running a script in data");
+  expect(shown("TOKEN=abc curl x")).not.toContain("abc");
 });

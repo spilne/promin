@@ -95,7 +95,14 @@ const SCRIPTS: Record<string, ReadonlyArray<string | ToolCall[]>> = {
   ],
   covered: [
     calls(call("list_files", {})),
-    calls(call("view_file", { name: "cover.png" })),
+    calls(
+      call("view_file", {
+        // The file has a number of its job in front.
+        get name() {
+          return /[\w-]*cover\.png/.exec(JSON.stringify(toolResults))?.[0];
+        },
+      }),
+    ),
     text("The cover is ready."),
   ],
 };

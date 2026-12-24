@@ -9,7 +9,8 @@ export function describeCall({ name, input: raw }: Pick<ToolCall, "name" | "inpu
     case "shell": {
       // Just the program: arguments may hold anything.
       const program = /^\s*(?:cd\s+\S+\s*&&\s*)?([\w./-]+)/.exec(text("command") ?? "")?.[1];
-      return `Running ${program ?? "a command"}${place}`;
+      const isScript = !program || /^(for|while|until|if|case|set|export)$/.test(program);
+      return `Running ${isScript ? "a script" : program}${place}`;
     }
     case "run_in_background":
       return `Starting "${text("title")}"${place}`;

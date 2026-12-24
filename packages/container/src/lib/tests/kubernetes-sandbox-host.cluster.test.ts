@@ -169,7 +169,8 @@ describe.skipIf(!kubeConfigPath || !image || !baseCommit)(
       await ws.writeFile({ callId: "1", path: "mine.txt", content: "mine" });
       await kill("shared");
       expect(await ws.readFile({ path: "mine.txt" })).toBe("mine");
-      expect(await ws.readFile({ path: "README.md" })).toBe("hello\n");
+      const whole = 'git diff --quiet HEAD && test -s "$(git ls-files | head -1)" && echo whole';
+      expect(await ws.shell({ callId: "3", command: whole })).toContain("whole");
       const denied = await ws.shell({ callId: "2", command: "touch /shared/x" });
       expect(denied).toContain("Read-only file system");
     }, 60_000);

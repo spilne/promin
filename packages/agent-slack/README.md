@@ -33,14 +33,16 @@ await postSlackMarkdown({ client, thread: inbound.thread, markdown: await run.te
 await progress.finish("done");
 ```
 
+With `AgentHost` you need none of the worker code: `SlackAgentChannel` is its channel. It also keeps the files people share, gives the agent a `post_file` tool, and turns approvals into buttons. `slackInboxWriter(inbox)` is the `onInbound` for it. See `examples/slack-agent`.
+
 By default the plan shows tool names only. `describe` can show more, but everybody in the channel sees it, so keep secrets and private data out.
 
 ## Slack app settings
 
 Enable the agent feature (`agent_view`) and Socket Mode.
 
-| Setting         | Value                                                                                                    |
-| --------------- | -------------------------------------------------------------------------------------------------------- |
-| Bot scopes      | `assistant:write`, `chat:write`, `app_mentions:read`, `im:history`, `channels:history`, `groups:history` |
-| Bot events      | `app_mention`, `message.im`, `agent_session_stopped` (without it Slack shows no Stop button)             |
-| App-level token | `connections:write`                                                                                      |
+| Setting         | Value                                                                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Bot scopes      | `assistant:write`, `chat:write`, `app_mentions:read`, `im:history`, `channels:history`, `groups:history`, `files:read`, `files:write` |
+| Bot events      | `app_mention`, `message.im`, `agent_session_stopped` (without it Slack shows no Stop button)                                          |
+| App-level token | `connections:write`                                                                                                                   |

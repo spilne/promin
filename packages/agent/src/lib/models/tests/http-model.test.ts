@@ -108,7 +108,11 @@ describe("createHttpModel", () => {
   it("checks the input and computes the most it may cost", () => {
     const clips = model("http://127.0.0.1:1");
     expect(clips.input.safeParse({ seconds: 11 }).success).toBe(false);
-    expect((clips.maxCostUsd as (input: unknown) => number)({ seconds: 4 })).toBeCloseTo(2.1);
+    const maxCost = clips.maxCostUsd as (input: unknown) => number;
+    expect(maxCost({ seconds: 4 })).toBeCloseTo(2.1);
+    for (const seconds of [undefined, "4", -1, Number.NaN]) {
+      expect(() => maxCost({ seconds })).toThrow("needs a number in seconds");
+    }
   });
 
   it("tells a refusal from an unknown end", async () => {
@@ -118,8 +122,10 @@ describe("createHttpModel", () => {
     const refused = await failure(clips.start({ seconds: 1 }, context));
     expect(refused).toBeInstanceOf(JobFailedError);
     expect(String(refused)).toContain("no such size");
-    status = 502;
-    expect(await failure(clips.start({ seconds: 1 }, context))).not.toBeInstanceOf(JobFailedError);
+    for (status of [408, 409, 502]) {
+      const unknown = await failure(clips.start({ seconds: 1 }, context));
+      expect(unknown).not.toBeInstanceOf(JobFailedError);
+    }
   });
 
   it("reports a failed run", async () => {

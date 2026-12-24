@@ -16,7 +16,7 @@ export const HttpModelSchema = z.object({
   does: z.string().min(1),
   goodFor: z.string().optional(),
   limits: z.string().optional(),
-  /** Most a run may cost: a fixed part, and a part per unit of a number in the input. */
+  /** Most a run may cost: a fixed part, and a part per unit of a number the input must have. */
   cost: z.object({
     usd: z.number().nonnegative(),
     perUnit: z.record(z.string(), z.number().nonnegative()).default({}),
@@ -126,10 +126,14 @@ export function createHttpModel(params: {
     ...(limits && { limits }),
     input,
     maxCostUsd: (values) =>
-      Object.entries(cost.perUnit).reduce(
-        (sum, [field, usd]) => sum + Math.max(0, Number(values[field] ?? 0)) * usd,
-        cost.usd,
-      ),
+      Object.entries(cost.perUnit).reduce((sum, [field, usd]) => {
+        const units = values[field];
+        // Anything else would count as free.
+        if (typeof units !== "number" || !Number.isFinite(units) || units < 0) {
+          throw new Error(`${name} needs a number in ${field}, because its cost depends on it.`);
+        }
+        return sum + units * usd;
+      }, cost.usd),
     repeatable: request.idempotencyHeader !== undefined,
     start: async (values, context) => {
       const filled = { ...values };
@@ -160,7 +164,7 @@ export function createHttpModel(params: {
       const { signal } = context;
       const reply = await send({ url: request.url, init, signal }).catch((error: unknown) => {
         // The API looked at the request and refused it: nothing was made.
-        if (error instanceof HttpModelError && error.status >= 400 && error.status < 500) {
+        if (error instanceof HttpModelError && isRefusal(error.status)) {
           throw new JobFailedError({ message: `${name} refused the request: ${error.message}` });
         }
         throw error;
@@ -191,6 +195,11 @@ export function createHttpModel(params: {
       },
     }),
   };
+}
+
+/** Not 408 and 409: there the request may have been taken, now or before. */
+function isRefusal(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 409;
 }
 
 class HttpModelError extends Error {

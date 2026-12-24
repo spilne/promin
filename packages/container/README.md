@@ -252,7 +252,7 @@ the separately deployed runner service.
 
 ## Coding workspaces
 
-`@promin/container/workspace` runs the sandboxes of `Workspace` (`@promin/agent`) as plain Kubernetes pods, one per task. Commands go through the Kubernetes API, so a sandbox has no network, no credentials and no agent process inside.
+`@promin/container/workspace` runs the sandboxes of `Workspace` and `Sandboxes` (`@promin/agent`) as plain Kubernetes pods, one per workspace. Commands go through the Kubernetes API, so a sandbox has no network, no credentials and no agent process inside.
 
 ```typescript
 import { Workspace, createWorkspaceTools } from "@promin/agent";
