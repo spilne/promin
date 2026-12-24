@@ -48,8 +48,24 @@ const NODE_BUILTINS = new Set(builtinModules);
 const isRuntimeModule = (spec: string): boolean =>
   spec.startsWith("node:") || spec.startsWith("bun:") || spec === "bun" || NODE_BUILTINS.has(spec);
 
+interface RuntimeImports {
+  readonly static: string[];
+  readonly dynamic: string[];
+}
+
+/** The entries share most of their files; each is parsed once. */
+const importsByFile = new Map<string, RuntimeImports>();
+
 /** Module specifiers a file loads when it is evaluated (type-only imports are erased). */
-function runtimeImports(file: string): { static: string[]; dynamic: string[] } {
+function runtimeImports(file: string): RuntimeImports {
+  const known = importsByFile.get(file);
+  if (known) return known;
+  const found = parseRuntimeImports(file);
+  importsByFile.set(file, found);
+  return found;
+}
+
+function parseRuntimeImports(file: string): RuntimeImports {
   const sf = ts.createSourceFile(file, ts.sys.readFile(file)!, ts.ScriptTarget.Latest, true);
   const found = { static: [] as string[], dynamic: [] as string[] };
   for (const stmt of sf.statements) {
@@ -120,7 +136,8 @@ describe("entry points — what they load", () => {
   for (const name of PORTABLE) {
     it(`${name} loads no Node built-in and no bun:test eagerly`, () => {
       expect(eagerRuntimeModules(ENTRIES[name]!)).toEqual([]);
-    });
+      // The first entry parses most of the package, which takes seconds on a busy machine.
+    }, 30_000);
   }
 
   it("package.json exports every entry, pointing at its source", async () => {
