@@ -22,6 +22,13 @@ it("stores output that contains NUL bytes", async () => {
   const store = await make();
   await store.create({ id: "w", image: "i", baseCommit: "c" });
   await store.claim({ id: "w", epoch: 1 });
-  await store.finish({ id: "w", epoch: 1, callId: "a", output: "x\0y", checkpoint: null });
+  await store.finish({
+    id: "w",
+    epoch: 1,
+    callId: "a",
+    output: "x\0y",
+    checkpoint: null,
+    files: [],
+  });
   expect(await store.getOutput({ id: "w", callId: "a" })).toBe("x\uFFFDy");
 });

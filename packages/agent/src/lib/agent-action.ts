@@ -128,8 +128,16 @@ import {
   type TurnCompactionConfig,
 } from "./turn-compaction.ts";
 import { parseDelegationFrame, ROOT_FRAME, type DelegationFrame } from "./delegation/types.ts";
-import type { AgentTool, ApprovalDecision, AutoApprove, ClientEffect, ToolScope } from "./tool.ts";
-import { shouldAutoApprove } from "./tool.ts";
+import type {
+  AgentTool,
+  ApprovalDecision,
+  AutoApprove,
+  ClientEffect,
+  ToolPolicy,
+  ToolScope,
+  ToolVerdict,
+} from "./tool.ts";
+import { mayNeedApproval, shouldAutoApprove } from "./tool.ts";
 import { TURN_TRACE_META_KEY, type TurnSpan, type TurnTrace } from "./trace.ts";
 import { runTraceExport, type AgentTraceContext, type AgentTraceExporter } from "./trace-export.ts";
 import {
@@ -290,6 +298,19 @@ export interface AgentTurnHooks {
     usage: { inputTokens: number; outputTokens: number };
     workflowId: string;
   }) => Promise<void>;
+  /**
+   * Runs in this process whenever a turn stops running here: it answered,
+   * suspended on an approval, failed or was cancelled. For giving back what
+   * the turn held (sandboxes, connections). Not journaled, and not run when
+   * the process dies. When `fence.signal` is aborted another worker has the
+   * thread: leave alone what it may be using. A throw is ignored.
+   * `LocalAgent` runs it.
+   */
+  settled?: (params: {
+    readonly scope: ToolScope;
+    readonly fence: TurnFence | undefined;
+    readonly workflowId: string;
+  }) => Promise<void>;
 }
 
 /**
@@ -373,6 +394,12 @@ export interface AgentActionConfig<TOutput = any> {
    */
   toolSearch?: ToolSearchConfig;
   autoApprove?: AutoApprove;
+  /**
+   * Rules about every tool call, checked before the tool's own
+   * `requireApproval` and before `autoApprove`. Verdicts are journaled. A
+   * sub-agent follows the policy of its own configuration, not this one.
+   */
+  toolPolicy?: ToolPolicy;
   /**
    * Async callback invoked when a tool with `requireApproval: true` needs a decision.
    * When omitted, approval falls back to `ctx.approval(<toolCallId>)` (the
@@ -865,13 +892,14 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           const plan = yield* ctx.activity(
             `plan-${step}`,
             async () => ({
+              ...(config.toolPolicy && { policy: true }),
               tools: Object.entries(resolveTools(config)).map(
                 ([name, t]): ToolSnapshotEntry => ({
                   name,
                   // Elevated tools are approval-gated by definition. Journal
                   // that boundary even when an author omitted the redundant
                   // flag, so replay can never observe a live config downgrade.
-                  requireApproval: t.kind === "elevated" || t.requireApproval === true,
+                  requireApproval: t.kind === "elevated" || mayNeedApproval(t),
                   idempotent: t.idempotent === true,
                   delegated: t.delegation !== undefined,
                   elevated: t.kind === "elevated",
@@ -879,9 +907,9 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
                   ...(t.revalidate !== undefined && { revalidate: true }),
                   // A tool that needs approval is taken to change things too,
                   // so one that forgot `affects` still holds the screen.
-                  ...((t.affects !== undefined ||
-                    t.requireApproval === true ||
-                    t.kind === "elevated") && { writes: true }),
+                  ...((t.affects !== undefined || mayNeedApproval(t) || t.kind === "elevated") && {
+                    writes: true,
+                  }),
                   ...(t.clientEffects !== undefined && { effects: true }),
                   ...(config.toolSearch &&
                     !config.toolSearch.always.includes(name) && { deferred: true }),
@@ -1286,26 +1314,20 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           // ---- approvals (sequential), then tools (parallel) ----
           const results: ToolResultMessage[] = [];
           const toRun: Array<{ index: number; call: ToolCall; entry: ToolSnapshotEntry }> = [];
-          // The autoApprove policy reads live config; journal its verdicts so
-          // a policy changed while the turn is suspended can't alter replay.
-          const needsApproval = calls.some((c) => {
-            const entry = snapshotByName.get(c.name);
-            return entry?.elevated === true || entry?.requireApproval === true;
-          })
-            ? yield* ctx.activity(
-                `step-${step}-approvals`,
-                async () =>
-                  calls.map((c) => {
-                    const entry = snapshotByName.get(c.name);
-                    return (
-                      entry !== undefined &&
-                      (entry.elevated || entry.requireApproval) &&
-                      !autoApproved(c, entry)
-                    );
-                  }),
-                { idempotent: true },
-              )
-            : calls.map(() => false);
+          // Policies read live config; journal their verdicts so a policy
+          // changed while the turn is suspended can't alter replay.
+          const verdicts: ReadonlyArray<ToolVerdict> =
+            plan.policy ||
+            calls.some((c) => {
+              const entry = snapshotByName.get(c.name);
+              return entry?.elevated === true || entry?.requireApproval === true;
+            })
+              ? yield* ctx.activity(
+                  `step-${step}-approvals`,
+                  () => Promise.all(calls.map((c) => judge(c, snapshotByName.get(c.name)))),
+                  { idempotent: true },
+                )
+              : calls.map(() => "run");
           // Keep the view: a screen tool does not run next to or after a write.
           const stepWrites = calls.some((c) => snapshotByName.get(c.name)?.writes === true);
           for (const [index, call] of calls.entries()) {
@@ -1338,7 +1360,12 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               results[index] = errorResult(call, KEEP_VIEW_MESSAGE);
               continue;
             }
-            if (needsApproval[index]) {
+            const verdict = verdicts[index]!;
+            if (typeof verdict === "object") {
+              results[index] = errorResult(call, `Not allowed: ${verdict.deny}`);
+              continue;
+            }
+            if (verdict === "ask") {
               const decision = yield* approve({ step, call, entry });
               if (!decision.approved) {
                 results[index] = errorResult(
@@ -1961,6 +1988,31 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     const startedAt = clock.currentTimeMs();
     const value = await fn();
     return { value, startedAt, durationMs: clock.currentTimeMs() - startedAt };
+  }
+
+  async function judge(call: ToolCall, entry: ToolSnapshotEntry | undefined): Promise<ToolVerdict> {
+    // Unknown and engine tools are answered by the engine itself.
+    if (!entry) return "run";
+    const tool = resolveTools(config)[call.name];
+    let ruled: ToolVerdict | undefined;
+    try {
+      ruled = await config.toolPolicy?.({ call, tool, scope: config.scope });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      return { deny: `the tool policy failed (${reason})` };
+    }
+    if (typeof ruled === "object" || ruled === "ask") return ruled;
+    if (entry.elevated) return "ask";
+    if (ruled === "run" || !entry.requireApproval || autoApproved(call, entry)) return "run";
+    if (typeof tool?.requireApproval !== "function") return "ask";
+    // Input the tool cannot take never runs, so there is nothing to approve.
+    const input = tool.parameters.safeParse(call.input);
+    if (!input.success) return "run";
+    try {
+      return (await tool.requireApproval(input.data)) ? "ask" : "run";
+    } catch {
+      return "ask";
+    }
   }
 
   function autoApproved(call: ToolCall, entry: ToolSnapshotEntry): boolean {

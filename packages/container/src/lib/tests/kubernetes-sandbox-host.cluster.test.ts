@@ -5,11 +5,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as k8s from "@kubernetes/client-node";
 import {
-  CodingWorkspace,
+  Workspace,
   InMemoryWorkspaceStore,
   StaleWorkspaceError,
   sharedRepositorySetup,
-  type CodingWorkspaceConfig,
+  type WorkspaceConfig,
 } from "@promin/agent";
 import { InMemoryBlobStore } from "@promin/workflow";
 import { KubernetesSandboxHost, sandboxPodName } from "../kubernetes-sandbox-host.ts";
@@ -50,9 +50,9 @@ describe.skipIf(!kubeConfigPath || !image || !baseCommit)(
       await core?.deleteNamespace({ name: namespace }).catch(() => {});
     });
 
-    const open = async (config: { id: string; epoch: number } & Partial<CodingWorkspaceConfig>) => {
+    const open = async (config: { id: string; epoch: number } & Partial<WorkspaceConfig>) => {
       await store.create({ id: config.id, image: image!, baseCommit: baseCommit! });
-      const workspace = new CodingWorkspace({ store, blobs, host, ...config });
+      const workspace = new Workspace({ store, blobs, host, ...config });
       await workspace.open();
       return workspace;
     };

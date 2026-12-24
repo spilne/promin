@@ -59,3 +59,8 @@ export {
   PostgresWorkspaceStore,
   type PostgresWorkspaceStoreConfig,
 } from "./lib/agent/workspace-store.ts";
+export {
+  PostgresAgentFileStore,
+  type PostgresAgentFileStoreConfig,
+} from "./lib/agent/file-store.ts";
+export { PostgresAgentJobStore, type PostgresAgentJobStoreConfig } from "./lib/agent/job-store.ts";

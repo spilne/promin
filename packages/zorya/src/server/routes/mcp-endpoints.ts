@@ -40,6 +40,7 @@
 import {
   agentToolJsonSchema,
   listAllVersioned,
+  mayNeedApproval,
   type AgentTool,
   handleMcpEndpointRequest,
   type McpEndpointMetadata,
@@ -194,7 +195,7 @@ export function getMcpEndpointCatalog(deps: McpEndpointGatewayDeps) {
     const view = (tool: AgentTool<any, any>): McpEndpointCatalogTool => ({
       name: tool.name,
       description: tool.description,
-      requireApproval: tool.requireApproval === true,
+      requireApproval: mayNeedApproval(tool),
       idempotent: tool.idempotent === true,
       enabled: tool.enabled !== false,
       kind: tool.kind ?? "plain",

@@ -18,16 +18,21 @@ const call = (name: string, input: Json): ToolCall => ({ name, input });
 const SCRIPTS: Record<string, ReadonlyArray<string | ToolCall[]>> = {
   fix: [
     calls(
-      call("read_file", { repo: "api", path: "add.sh" }),
-      call("read_file", { repo: "client", path: "README.md" }),
+      call("read_file", { workspace: "api", path: "add.sh" }),
+      call("read_file", { workspace: "client", path: "README.md" }),
     ),
     calls(
-      call("edit_file", { repo: "api", path: "add.sh", oldText: "$1 - $2", newText: "$1 + $2" }),
-      call("write_file", { repo: "client", path: "NOTES.md", content: "add.sh is fixed\n" }),
+      call("edit_file", {
+        workspace: "api",
+        path: "add.sh",
+        oldText: "$1 - $2",
+        newText: "$1 + $2",
+      }),
+      call("write_file", { workspace: "client", path: "NOTES.md", content: "add.sh is fixed\n" }),
     ),
     // The test takes the worker away during the first, and the sandbox during the second.
-    calls(call("shell", { repo: "api", command: "sleep 12; sh test.sh" })),
-    calls(call("shell", { repo: "api", command: "sleep 8 && sh test.sh" })),
+    calls(call("shell", { workspace: "api", command: "sleep 12; sh test.sh" })),
+    calls(call("shell", { workspace: "api", command: "sleep 8 && sh test.sh" })),
     calls(
       call("open_pull_request", { repo: "api", title: "Fix add", body: "It subtracted." }),
       call("open_pull_request", { repo: "client", title: "Add a note", body: "See api." }),
@@ -35,11 +40,11 @@ const SCRIPTS: Record<string, ReadonlyArray<string | ToolCall[]>> = {
     text("Fixed: add.sh subtracted. The test passes."),
   ],
   again: [
-    calls(call("shell", { repo: "api", command: "sh test.sh" })),
+    calls(call("shell", { workspace: "api", command: "sh test.sh" })),
     text("Still fixed in this sandbox."),
   ],
   stop: [
-    calls(call("shell", { repo: "api", command: "sleep 100" })),
+    calls(call("shell", { workspace: "api", command: "sleep 100" })),
     text("This must never be said."),
   ],
   remember: [
@@ -51,7 +56,7 @@ const SCRIPTS: Record<string, ReadonlyArray<string | ToolCall[]>> = {
     text("Looked it up."),
   ],
   protected: [
-    calls(call("write_file", { repo: "api", path: ".github/workflows/x.yml", content: "x" })),
+    calls(call("write_file", { workspace: "api", path: ".github/workflows/x.yml", content: "x" })),
     calls(call("open_pull_request", { repo: "api", title: "CI", body: "CI" })),
     text("Tried it."),
   ],

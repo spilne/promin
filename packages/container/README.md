@@ -252,14 +252,14 @@ the separately deployed runner service.
 
 ## Coding workspaces
 
-`@promin/container/workspace` runs the sandboxes of `CodingWorkspace` (`@promin/agent`) as plain Kubernetes pods, one per task. Commands go through the Kubernetes API, so a sandbox has no network, no credentials and no agent process inside.
+`@promin/container/workspace` runs the sandboxes of `Workspace` (`@promin/agent`) as plain Kubernetes pods, one per task. Commands go through the Kubernetes API, so a sandbox has no network, no credentials and no agent process inside.
 
 ```typescript
-import { CodingWorkspace, createWorkspaceTools } from "@promin/agent";
+import { Workspace, createWorkspaceTools } from "@promin/agent";
 import { KubernetesSandboxHost } from "@promin/container/workspace";
 import { PostgresWorkspaceStore } from "@promin/postgres/agent";
 
-const workspace = new CodingWorkspace({
+const workspace = new Workspace({
   id: taskId,
   epoch: lease.epoch, // grows with every owner, so an old worker is refused
   store: new PostgresWorkspaceStore({ db }),
@@ -278,7 +278,7 @@ A shared volume can hold the repositories instead, so that a new commit needs a 
 
 ```typescript
 const directory = "/workspace/repo";
-const workspace = new CodingWorkspace({
+const workspace = new Workspace({
   // ...
   directory,
   setup: sharedRepositorySetup({

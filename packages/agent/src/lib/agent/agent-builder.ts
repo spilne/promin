@@ -4,6 +4,7 @@ import type { z } from "zod";
 import { composeTurnHooks } from "./turn-middleware.ts";
 import type { AgentEngineConfig, AgentTurnHooks } from "../agent-action.ts";
 import type { LLMProvider } from "../llm-provider.ts";
+import type { AgentAbility } from "../ability/ability.ts";
 import type { AgentTool } from "../tool.ts";
 import { LocalAgent, type LocalAgentConfig } from "./local-agent.ts";
 
@@ -43,11 +44,37 @@ export function collectTools(params: {
   return Object.fromEntries(tools);
 }
 
+function withAbilities<Output>(params: {
+  settings: Settings<Output>;
+  abilities: readonly AgentAbility[];
+}): Settings<Output> {
+  const { settings, abilities } = params;
+  if (abilities.length === 0) return settings;
+  const sections = abilities.flatMap(({ name, instructions }) =>
+    instructions ? [`# ${name}\n${instructions.trim()}`] : [],
+  );
+  const systemPrompt = [settings.systemPrompt, ...sections].filter(Boolean).join("\n\n");
+  const hooks = [...abilities.map((ability) => ability.hooks), settings.hooks].filter(
+    (layer) => layer !== undefined,
+  );
+  return {
+    ...settings,
+    ...(systemPrompt && { systemPrompt }),
+    ...(hooks.length > 0 && { hooks: composeTurnHooks(...hooks) }),
+    tools: collectTools({
+      entries: abilities.flatMap((ability) => ability.tools ?? []),
+      initial: settings.tools,
+      agentName: settings.name,
+    }),
+  };
+}
+
 /** Immutable agent settings. Each build creates a fresh in-memory runner unless supplied. */
 export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefined = undefined> {
   private constructor(
     private readonly settings: Settings<Output>,
     private readonly provider: Model,
+    private readonly attached: readonly AgentAbility[] = [],
   ) {}
 
   static named(name: string): AgentBuilder {
@@ -57,7 +84,7 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
   }
 
   model(provider: LLMProvider): AgentBuilder<Output, LLMProvider> {
-    return new AgentBuilder(this.settings, provider);
+    return new AgentBuilder(this.settings, provider, this.attached);
   }
 
   private requireModel(fallback?: LLMProvider): LLMProvider {
@@ -83,11 +110,11 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
         settings.tools = { ...settings.tools, ...tools };
       } else settings.tools = tools;
     }
-    return new AgentBuilder(settings, this.requireModel(model));
+    return new AgentBuilder(settings, this.requireModel(model), this.attached);
   }
 
   instructions(systemPrompt: string): AgentBuilder<Output, Model> {
-    return new AgentBuilder({ ...this.settings, systemPrompt }, this.provider);
+    return new AgentBuilder({ ...this.settings, systemPrompt }, this.provider, this.attached);
   }
 
   /** Adds tools by their declared names. A duplicate is usually a preset conflict. */
@@ -97,7 +124,23 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
       initial: this.settings.tools,
       agentName: this.settings.name,
     });
-    return new AgentBuilder({ ...this.settings, tools }, this.provider);
+    return new AgentBuilder({ ...this.settings, tools }, this.provider, this.attached);
+  }
+
+  /**
+   * Add what the agent can do. Each ability brings its tools, a section of
+   * instructions after the agent's own, and its turn hooks.
+   */
+  abilities(...abilities: readonly AgentAbility[]): AgentBuilder<Output, Model> {
+    const attached = [...this.attached, ...abilities];
+    const names = attached.map((ability) => ability.name);
+    const twice = names.find((name, i) => names.indexOf(name) !== i);
+    if (twice !== undefined)
+      throw new ProminConfigurationError(
+        "duplicate_registration",
+        `Duplicate ability "${twice}" on agent "${this.settings.name}"`,
+      );
+    return new AgentBuilder(this.settings, this.provider, attached);
   }
 
   /** Limit model steps per turn. Defaults to 20. */
@@ -106,7 +149,11 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
   }
 
   output<T>(outputSchema: z.ZodType<T>): AgentBuilder<T, Model> {
-    return new AgentBuilder<T, Model>({ ...this.settings, outputSchema }, this.provider);
+    return new AgentBuilder<T, Model>(
+      { ...this.settings, outputSchema },
+      this.provider,
+      this.attached,
+    );
   }
 
   /** Configure less common engine settings, including budgets and guardrails. */
@@ -120,7 +167,7 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
         "invalid_limit",
         `Agent "${settings.name}" requires maxSteps to be a positive integer`,
       );
-    return new AgentBuilder(settings, this.provider);
+    return new AgentBuilder(settings, this.provider, this.attached);
   }
 
   build(
@@ -131,7 +178,7 @@ export class AgentBuilder<Output = unknown, Model extends LLMProvider | undefine
     return new LocalAgent<Output>({
       ...runtime,
       runner: runtime.runner ?? createWorkflowRunner({ storage: new InMemoryWorkflowStorage() }),
-      agent: { ...this.settings, llm },
+      agent: { ...withAbilities({ settings: this.settings, abilities: this.attached }), llm },
     });
   }
 }

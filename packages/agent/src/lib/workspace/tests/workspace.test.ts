@@ -12,8 +12,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryBlobStore } from "@promin/workflow";
-import { CodingWorkspace, type CodingWorkspaceConfig } from "../coding-workspace.ts";
+import { Workspace, type WorkspaceConfig } from "../workspace.ts";
 import { InMemoryWorkspaceStore } from "../in-memory-workspace-store.ts";
+import { AgentFiles } from "../../files/agent-files.ts";
+import { InMemoryAgentFileStore } from "../../files/in-memory-agent-file-store.ts";
+import { SCRATCH_COMMIT, scratchWorkspaceSetup } from "../scratch.ts";
 import { sharedRepositorySetup } from "../shared-repository.ts";
 import { createWorkspaceTools } from "../workspace-tools.ts";
 import { StaleWorkspaceError, type SandboxCommand } from "../types.ts";
@@ -52,8 +55,8 @@ beforeEach(async () => {
 });
 afterEach(() => host.lose("w"));
 
-function workspace(config: { epoch: number } & Partial<CodingWorkspaceConfig>): CodingWorkspace {
-  return new CodingWorkspace({
+function workspace(config: { epoch: number } & Partial<WorkspaceConfig>): Workspace {
+  return new Workspace({
     id: "w",
     store,
     host,
@@ -72,7 +75,7 @@ const write = (params: { callId: string; path?: string; content?: string }) => (
 /** The script that writes a file, as opposed to those that restore or save. */
 const isWrite = (command: SandboxCommand) => command.script.includes("Wrote $1.");
 
-describe("CodingWorkspace", () => {
+describe("Workspace", () => {
   it("edits files and gives the change as a patch", async () => {
     const ws = workspace({ epoch: 1 });
     await ws.open();
@@ -278,7 +281,7 @@ describe("CodingWorkspace", () => {
   });
 
   it("works on two repositories in one conversation, each with its own patch", async () => {
-    const opened = new Map<string, Promise<CodingWorkspace>>();
+    const opened = new Map<string, Promise<Workspace>>();
     const open = async (name: string) => {
       await store.create({ id: name, image, baseCommit });
       const ws = workspace({ id: name, epoch: 1 });
@@ -303,14 +306,22 @@ describe("CodingWorkspace", () => {
       const file = { path: "b.txt", content: "x" };
       // Same call id in both: the record is per workspace.
       await Promise.all([
-        call({ tool: "write_file", id: "1", input: { repo: "api", ...file } }),
-        call({ tool: "write_file", id: "1", input: { repo: "client", ...file, content: "y" } }),
+        call({ tool: "write_file", id: "1", input: { workspace: "api", ...file } }),
+        call({
+          tool: "write_file",
+          id: "1",
+          input: { workspace: "client", ...file, content: "y" },
+        }),
       ]);
-      const read = (repo: string) =>
-        call({ tool: "read_file", id: "2", input: { repo, path: "b.txt" } });
+      const read = (workspace: string) =>
+        call({ tool: "read_file", id: "2", input: { workspace, path: "b.txt" } });
       expect(await Promise.all([read("api"), read("client")])).toEqual(["x", "y"]);
       expect(host.created.toSorted()).toEqual(["api", "client"]);
-      const unknown = call({ tool: "shell", id: "3", input: { repo: "other", command: "ls" } });
+      const unknown = call({
+        tool: "shell",
+        id: "3",
+        input: { workspace: "other", command: "ls" },
+      });
       await expect(unknown).rejects.toThrow();
       await expect(call({ tool: "shell", id: "4", input: { command: "ls" } })).rejects.toThrow();
     } finally {
@@ -344,5 +355,124 @@ describe("CodingWorkspace", () => {
     await ws.suspend();
     expect(host.sandboxes.size).toBe(0);
     expect(await ws.readFile({ path: "b.txt" })).toBe("new\n");
+  });
+
+  describe("with files of the conversation", () => {
+    const thread = { namespaceId: "n", threadId: "t" };
+    const large = "x".repeat(3_000);
+    let conversation: AgentFiles;
+    const open = (epoch = 1) =>
+      workspace({
+        epoch,
+        largeFileBytes: 1_000,
+        files: { store: conversation, thread },
+      });
+    const save = (params: { name: string; text: string }) =>
+      conversation.save({ thread, name: params.name, content: [Buffer.from(params.text)] });
+    const contentOf = async (name: string) => {
+      const file = (await conversation.get({ thread, name }))!;
+      const read = conversation.read({ namespaceId: "n", file });
+      return Buffer.concat(await Array.fromAsync(read)).toString();
+    };
+    beforeEach(() => {
+      conversation = new AgentFiles({
+        store: new InMemoryAgentFileStore(),
+        blobs,
+        chunkBytes: 700,
+      });
+    });
+
+    it("puts large files back into a new sandbox, but not into the patch", async () => {
+      await save({ name: "in.bin", text: large });
+      await save({ name: "small.txt", text: "small" });
+      const ws = open();
+      const odd = "media dir/it's [1].bin";
+      expect(await ws.importFile({ callId: "c1", name: "in.bin", path: odd })).toBe(
+        `Copied in.bin (3.0 KB) to ${odd}.`,
+      );
+      await ws.importFile({ callId: "c2", name: "small.txt", path: "small.txt" });
+      const patch = new TextDecoder().decode(await ws.patch());
+      expect(patch).toContain("small.txt");
+      expect(patch).not.toContain("media dir");
+      await host.lose("w");
+      const next = open(2);
+      expect(await next.readFile({ path: odd })).toBe(large);
+      expect(await next.readFile({ path: "small.txt" })).toBe("small");
+      expect(await next.importFile({ callId: "c3", name: "none", path: "x" })).toContain("no file");
+    });
+
+    it("saves a result once, and keeps it from then on", async () => {
+      const ws = open();
+      const made = await ws.writeFile({ callId: "c1", path: "out.bin", content: large });
+      expect(made).toContain("Too large to keep with the sandbox: out.bin (3.0 KB)");
+      const params = { callId: "c2", path: "out.bin", name: "result.bin" };
+      expect(await ws.exportFile(params)).toBe("Saved out.bin as result.bin (3.0 KB).");
+      expect(await contentOf("result.bin")).toBe(large);
+      expect(await ws.exportFile(params)).toContain("Saved");
+      expect(events).toContain("answered-from-record");
+      await ws.exportFile({ callId: "c3", path: "a.txt", name: "a.txt" });
+      expect(await contentOf("a.txt")).toBe("one\ntwo\n");
+      expect(await ws.exportFile({ ...params, callId: "c4", path: "none" })).toContain("Not saved");
+      await host.lose("w");
+      expect(await ws.readFile({ path: "out.bin" })).toBe(large);
+    });
+
+    it("does not bring back a stored file that was changed or deleted since", async () => {
+      await save({ name: "one.bin", text: large });
+      await save({ name: "two.bin", text: large });
+      const ws = open();
+      await ws.importFile({ callId: "c1", name: "one.bin", path: "one.bin" });
+      await ws.importFile({ callId: "c2", name: "two.bin", path: "two.bin" });
+      const changed = await ws.writeFile({ callId: "c3", path: "one.bin", content: `${large}y` });
+      expect(changed).toContain("Too large to keep with the sandbox: one.bin");
+      await host.run({ id: "w", epoch: 1, script: "rm two.bin" });
+      expect(await ws.writeFile(write({ callId: "c5" }))).toBe("Wrote b.txt.\n");
+      expect((await store.get({ id: "w" }))!.files).toEqual([]);
+      await host.lose("w");
+      expect(await ws.readFile({ path: "one.bin" })).toBeNull();
+      expect(await ws.readFile({ path: "two.bin" })).toBeNull();
+    });
+
+    it("keeps an imported file that git ignores", async () => {
+      await save({ name: "ignored", text: "small" });
+      const ws = open();
+      await ws.importFile({ callId: "c1", name: "ignored", path: "ignored" });
+      await host.lose("w");
+      expect(await ws.readFile({ path: "ignored" })).toBe("small");
+    });
+
+    it("starts a copy over when the sandbox goes away half way", async () => {
+      await save({ name: "in.bin", text: large });
+      let pieces = 0;
+      host.after = async (command) => {
+        if (command.script.startsWith("cat") && ++pieces === 2) await host.lose("w");
+      };
+      const ws = open();
+      expect(await ws.importFile({ callId: "c1", name: "in.bin", path: "in.bin" })).toContain(
+        "Copied",
+      );
+      expect(await ws.readFile({ path: "in.bin" })).toBe(large);
+    });
+
+    it("works in an empty folder without a repository", async () => {
+      const empty = await mkdtemp(join(tmpdir(), "promin-empty-"));
+      try {
+        await store.create({ id: "s", image: empty, baseCommit: SCRATCH_COMMIT });
+        const ws = workspace({
+          id: "s",
+          epoch: 1,
+          directory: "it's work",
+          setup: scratchWorkspaceSetup({ directory: "it's work" }),
+        });
+        await ws.writeFile(write({ callId: "c1" }));
+        await host.lose("s");
+        expect(await ws.readFile({ path: "b.txt" })).toBe("new\n");
+        expect(await ws.reset({ callId: "c2" })).toContain("changes are gone");
+        expect(await ws.readFile({ path: "b.txt" })).toBeNull();
+      } finally {
+        await host.lose("s");
+        await rm(empty, { recursive: true, force: true });
+      }
+    });
   });
 });

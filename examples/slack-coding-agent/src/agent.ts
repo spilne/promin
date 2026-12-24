@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  CodingWorkspace,
+  Workspace,
   LocalAgent,
   createWorkspaceTools,
   sharedRepositorySetup,
@@ -69,10 +69,10 @@ export function createTurnAgent(params: {
   const { db } = deps.database;
   const store = new PostgresWorkspaceStore({ db });
   const blobs = new PostgresBlobStore({ db });
-  const opened = new Map<string, Promise<CodingWorkspace>>();
+  const opened = new Map<string, Promise<Workspace>>();
   const repository = (name: string) => deps.catalog.find((r) => r.name === name)!;
 
-  const start = async (name: string): Promise<CodingWorkspace> => {
+  const start = async (name: string): Promise<Workspace> => {
     const repo = repository(name);
     const { image, directory, mirror, install } = repo;
     const id = `${threadKey}:${name}`;
@@ -81,7 +81,7 @@ export function createTurnAgent(params: {
     await store.create({ id, image, baseCommit: commit });
     // The thread stays on the commit it started with, also after the catalog moved on.
     const { baseCommit } = (await store.get({ id }))!;
-    return new CodingWorkspace({
+    return new Workspace({
       id,
       epoch,
       store,
@@ -95,7 +95,7 @@ export function createTurnAgent(params: {
       }),
     });
   };
-  const open = (name: string): Promise<CodingWorkspace> => {
+  const open = (name: string): Promise<Workspace> => {
     const known = opened.get(name);
     if (known) return known;
     const workspace = start(name);
@@ -187,7 +187,8 @@ export function createTurnAgent(params: {
 /** One line per tool call for the thread. Never file contents or whole commands. */
 export function describeCall(call: { readonly name: string; readonly input: unknown }): string {
   const input = (call.input ?? {}) as Record<string, unknown>;
-  const repo = typeof input["repo"] === "string" ? ` in ${input["repo"]}` : "";
+  const place = input["workspace"] ?? input["repo"];
+  const repo = typeof place === "string" ? ` in ${place}` : "";
   const path = typeof input["path"] === "string" ? input["path"] : "a file";
   switch (call.name) {
     case "shell": {

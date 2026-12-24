@@ -1291,6 +1291,7 @@ export const agentWorkspace = pgTable("agent_workspace", {
   baseCommit: text("base_commit").notNull(),
   epoch: bigint("epoch", { mode: "number" }).notNull().default(0),
   checkpoint: text("checkpoint"),
+  files: jsonb("files").notNull().default([]),
   inflight: text("inflight"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1307,6 +1308,59 @@ export const agentWorkspaceCall = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [primaryKey({ columns: [t.workspaceId, t.callId] })],
+);
+
+// ---------------------------------------------------------------------------
+// Files of a conversation (`PostgresAgentFileStore`; the bytes are blobs) and
+// its background jobs (`PostgresAgentJobStore`). While a job runs, `cost_usd`
+// is the most it may cost.
+// ---------------------------------------------------------------------------
+
+export const agentFile = pgTable(
+  "agent_file",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    name: text("name").notNull(),
+    mediaType: text("media_type").notNull(),
+    size: bigint("size", { mode: "number" }).notNull(),
+    chunks: jsonb("chunks").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.namespaceId, t.threadId, t.name] })],
+);
+
+export const agentJob = pgTable(
+  "agent_job",
+  {
+    id: text("id").primaryKey(),
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+    namespaceId: text("namespace_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    input: jsonb("input").notNull(),
+    status: text("status").notNull().default("queued"),
+    epoch: bigint("epoch", { mode: "number" }).notNull().default(0),
+    attempts: integer("attempts").notNull().default(0),
+    state: jsonb("state"),
+    result: text("result"),
+    costUsd: doublePrecision("cost_usd").notNull().default(0),
+    cancelRequested: boolean("cancel_requested").notNull().default(false),
+    reported: boolean("reported").notNull().default(false),
+    claimableAt: timestamp("claimable_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("agent_job_thread_idx").on(t.namespaceId, t.threadId, t.seq),
+    index("agent_job_open_idx")
+      .on(t.seq)
+      .where(sql`${t.status} IN ('queued', 'running')`),
+    index("agent_job_unreported_idx")
+      .on(t.seq)
+      .where(sql`NOT ${t.reported} AND ${t.status} NOT IN ('queued', 'running')`),
+  ],
 );
 
 // ---------------------------------------------------------------------------

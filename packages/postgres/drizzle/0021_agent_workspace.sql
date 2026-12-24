@@ -1,4 +1,4 @@
--- Coding workspaces: what is needed to rebuild a lost sandbox, and the output
+-- Workspaces: what is needed to rebuild a lost sandbox, and the output
 -- of every finished tool call, so that a replayed call does not run twice.
 CREATE TABLE IF NOT EXISTS "agent_workspace" (
   "id" text PRIMARY KEY,
@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS "agent_workspace" (
   "base_commit" text NOT NULL,
   "epoch" bigint NOT NULL DEFAULT 0,
   "checkpoint" text,
+  "files" jsonb NOT NULL DEFAULT '[]'::jsonb,
   "inflight" text,
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
   "updated_at" timestamp with time zone NOT NULL DEFAULT now()

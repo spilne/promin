@@ -19,7 +19,7 @@
 
 import type { WallClock } from "@promin/workflow";
 import { McpInputValidators } from "../mcp/mcp-schema-validator.ts";
-import { IMPLICIT_ELEVATED_CAPABILITY, type AgentTool } from "../tool.ts";
+import { IMPLICIT_ELEVATED_CAPABILITY, mayNeedApproval, type AgentTool } from "../tool.ts";
 import { createMcpAgentTool, createMcpWorkflowTools } from "./mcp-endpoint-target-tools.ts";
 import {
   MCP_ENDPOINT_TOOL_NAME,
@@ -190,7 +190,7 @@ function toolRefusal(params: {
 }): McpEndpointSkipCode | undefined {
   const { tool, endpoint } = params;
   if (tool.enabled === false) return "disabled";
-  if (tool.requireApproval === true && !endpoint.trustClientApproval) return "requires_approval";
+  if (mayNeedApproval(tool) && !endpoint.trustClientApproval) return "requires_approval";
   if (tool.delegation !== undefined) return "delegated";
   if (
     tool.kind === "elevated" &&

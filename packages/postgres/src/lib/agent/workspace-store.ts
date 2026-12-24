@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 import { sql } from "drizzle-orm";
-import type { WorkspaceRecord, WorkspaceStore } from "@promin/agent";
+import type { KeptFile, WorkspaceRecord, WorkspaceStore } from "@promin/agent";
 import type { DrizzleDb } from "@spilne/perfect-postgres";
 import { execRaw } from "../exec-raw.ts";
 
@@ -22,6 +22,7 @@ interface Row {
   base_commit: string;
   epoch: string | number;
   checkpoint: string | null;
+  files: KeptFile[];
   inflight: string | null;
 }
 
@@ -32,11 +33,18 @@ export class PostgresWorkspaceStore implements WorkspaceStore {
     this.db = config.db;
   }
 
-  async create(params: { id: string; image: string; baseCommit: string }): Promise<void> {
+  async create(params: {
+    id: string;
+    image: string;
+    baseCommit: string;
+    checkpoint?: string | null;
+    files?: ReadonlyArray<KeptFile>;
+  }): Promise<void> {
     await execRaw(
       this.db,
-      sql`INSERT INTO agent_workspace (id, image, base_commit)
-          VALUES (${params.id}, ${params.image}, ${params.baseCommit})
+      sql`INSERT INTO agent_workspace (id, image, base_commit, checkpoint, files)
+          VALUES (${params.id}, ${params.image}, ${params.baseCommit}, ${params.checkpoint ?? null},
+                  ${JSON.stringify(params.files ?? [])}::text::jsonb)
           ON CONFLICT (id) DO NOTHING`,
     );
   }
@@ -81,6 +89,7 @@ export class PostgresWorkspaceStore implements WorkspaceStore {
     callId: string;
     output: string;
     checkpoint: string | null;
+    files: ReadonlyArray<KeptFile>;
   }): Promise<boolean> {
     // Postgres text cannot hold NUL, which a command may well print.
     const output = params.output.replaceAll("\0", "\uFFFD");
@@ -88,7 +97,8 @@ export class PostgresWorkspaceStore implements WorkspaceStore {
       this.db,
       sql`WITH moved AS (
             UPDATE agent_workspace
-            SET checkpoint = ${params.checkpoint}, inflight = NULL, updated_at = now()
+            SET checkpoint = ${params.checkpoint}, files = ${JSON.stringify(params.files)}::text::jsonb,
+                inflight = NULL, updated_at = now()
             WHERE id = ${params.id} AND epoch = ${params.epoch}
             RETURNING id
           )
@@ -112,6 +122,7 @@ function decode(row: Row | undefined): WorkspaceRecord | null {
     baseCommit: row.base_commit,
     epoch: Number(row.epoch),
     checkpoint: row.checkpoint,
+    files: row.files,
     inflight: row.inflight,
   };
 }

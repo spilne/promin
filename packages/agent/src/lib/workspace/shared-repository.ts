@@ -1,5 +1,5 @@
 /**
- * `CodingWorkspace` setup script for a repository on a shared read-only
+ * `Workspace` setup script for a repository on a shared read-only
  * volume. The sandbox borrows the git objects of `mirror` (a bare clone)
  * instead of copying them, so even a large repository costs one checkout.
  *

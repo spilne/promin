@@ -914,8 +914,13 @@ export {
   ToolConflictError,
 } from "./tool.ts";
 export { agentToolJsonSchema, normalizeToolJsonSchema } from "./tool-json-schema.ts";
+export type { AgentAbility } from "./ability/ability.ts";
+export { mayNeedApproval } from "./tool.ts";
 export type {
   AgentTool,
+  ApprovalRequirement,
+  ToolPolicy,
+  ToolVerdict,
   NamedToolBuilder,
   DescribedToolBuilder,
   ToolDefinitionBuilder,
@@ -1410,23 +1415,50 @@ export type {
 } from "./decision/decision-model-catalog.ts";
 
 // Coding workspaces — a repository in a sandbox that survives its loss
-export {
-  CodingWorkspace,
-  type CodingWorkspaceConfig,
-  type WorkspaceEvent,
-} from "./workspace/coding-workspace.ts";
+export { Workspace, type WorkspaceConfig, type WorkspaceEvent } from "./workspace/workspace.ts";
 export {
   createWorkspaceTools,
-  type WorkspaceRepositories,
+  type WorkspaceSet,
   type WorkspaceToolsConfig,
 } from "./workspace/workspace-tools.ts";
 export { sharedRepositorySetup } from "./workspace/shared-repository.ts";
+export { SCRATCH_COMMIT, scratchWorkspaceSetup } from "./workspace/scratch.ts";
 export { InMemoryWorkspaceStore } from "./workspace/in-memory-workspace-store.ts";
 export {
   SandboxLostError,
   StaleWorkspaceError,
   type SandboxCommand,
+  type KeptFile,
   type WorkspaceRecord,
   type WorkspaceSandboxHost,
   type WorkspaceStore,
 } from "./workspace/types.ts";
+
+// Files of a conversation: what people attach and what the agent makes.
+export {
+  AgentFiles,
+  DEFAULT_FILE_CHUNK_BYTES,
+  FileTooLargeError,
+  formatBytes,
+  mediaTypeOf,
+  safeFileName,
+  type AgentFilesConfig,
+  type FileContent,
+} from "./files/agent-files.ts";
+export { InMemoryAgentFileStore } from "./files/in-memory-agent-file-store.ts";
+export type { AgentFile, AgentFileStore, FileThread } from "./files/types.ts";
+
+// Background jobs: work that outlives the turn and reports back to its thread.
+export { AgentJobWorker, type AgentJobWorkerConfig } from "./jobs/agent-job-worker.ts";
+export { InMemoryAgentJobStore } from "./jobs/in-memory-agent-job-store.ts";
+export {
+  JobFailedError,
+  JobLostError,
+  type AgentJob,
+  type AgentJobContext,
+  type AgentJobHandler,
+  type AgentJobOutcome,
+  type AgentJobStatus,
+  type AgentJobStore,
+  type NewAgentJob,
+} from "./jobs/types.ts";
