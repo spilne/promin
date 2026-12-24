@@ -129,7 +129,8 @@ export class Workspace {
       callId: params.callId,
       ...(params.signal && { signal: params.signal }),
       stdin: Buffer.from(params.command),
-      args: [params.callId.replace(/[^\w-]/g, "_")],
+      // The end of the id tells calls apart; file names have a limit.
+      args: [params.callId.replace(/[^\w-]/g, "_").slice(-100)],
       script: `dir=/tmp/promin-commands; mkdir -p "$dir"; log="$dir/$1.log"; cat > "$dir/$1.sh"
 timeout -s KILL ${seconds} setsid sh -c 'echo $$ > "$1.pid"; exec sh "$1.sh"' sh "$dir/$1" > "$log" 2>&1 < /dev/null
 code=$?

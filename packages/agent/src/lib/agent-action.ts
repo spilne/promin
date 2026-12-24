@@ -1847,7 +1847,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
         try {
           const ran = yield* ctx.activity(
             `tool-${call.name}-${step}-${call.id}`,
-            () => timed(() => executeTool({ step, call })),
+            () => timed(() => executeTool({ step, call, workflowId })),
             { idempotent: entry.idempotent },
           );
           spans.push({
@@ -2211,8 +2211,12 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
     });
   }
 
-  async function executeTool(params: { step: number; call: ToolCall }): Promise<ToolResultMessage> {
-    const { step, call } = params;
+  async function executeTool(params: {
+    step: number;
+    call: ToolCall;
+    workflowId: string;
+  }): Promise<ToolResultMessage> {
+    const { step, call, workflowId } = params;
     toolStarted({ step, call });
     const start = clock.currentTimeMs();
     // The live tool at execution time: a hot-reloaded tool runs its new code.
@@ -2226,6 +2230,7 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           ...(config.scope && { scope: config.scope }),
           ...(config.toolAuditLogger && { toolAuditLogger: config.toolAuditLogger }),
           ...(config.signal && { signal: config.signal }),
+          turnId: workflowId,
           ...(config.fence && { turnFence: config.fence }),
           ...(timeoutFor(call) !== undefined && { timeoutMs: timeoutFor(call) }),
           clock,

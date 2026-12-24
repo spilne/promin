@@ -16,12 +16,6 @@ export interface WorkspaceSet {
 export interface WorkspaceToolsConfig {
   /** One workspace, or several: then every tool takes the name as `workspace`. */
   readonly workspace: Workspace | WorkspaceSet;
-  /**
-   * Prefix that makes tool call ids unique within the workspace, for a
-   * provider that numbers them anew in every turn. Must be the same when the
-   * turn is replayed.
-   */
-  readonly callScope?: string;
   /** Adds tools that copy files of the conversation (`Workspace`'s `files`) in and out. */
   readonly fileTools?: boolean;
 }
@@ -31,7 +25,7 @@ export interface WorkspaceToolsConfig {
  * workspace answers a repeated call from its record.
  */
 export function createWorkspaceTools(config: WorkspaceToolsConfig): AgentTool[] {
-  const { workspace, callScope } = config;
+  const { workspace } = config;
   const several = "names" in workspace ? workspace : undefined;
   /** `name` was checked against `names` by the tool's schema. */
   const use = async (name: unknown, ctx: ToolExecuteContext | undefined): Promise<Workspace> =>
@@ -41,7 +35,7 @@ export function createWorkspaceTools(config: WorkspaceToolsConfig): AgentTool[] 
   };
   const call = (ctx: ToolExecuteContext | undefined) => {
     if (!ctx?.toolCallId) throw new Error("Workspace tools need the engine's toolCallId.");
-    const callId = callScope ? `${callScope}:${ctx.toolCallId}` : ctx.toolCallId;
+    const callId = ctx.turnId ? `${ctx.turnId}:${ctx.toolCallId}` : ctx.toolCallId;
     return { callId, ...(ctx.signal && { signal: ctx.signal }) };
   };
   const path = z.string().min(1).describe("Path relative to the workspace's root");

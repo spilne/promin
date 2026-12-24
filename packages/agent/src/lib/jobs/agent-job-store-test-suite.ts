@@ -27,7 +27,7 @@ export function agentJobStoreTestSuite(
   describe("AgentJobStore conformance", () => {
     it("adds a job once and hands out the oldest first", async () => {
       const { store } = await factory();
-      expect(await store.create({ job: make("a") })).toBe("created");
+      expect(await store.create({ job: make("a", { startedBy: "U1" }) })).toBe("created");
       expect(await store.create({ job: make("a", { title: "again" }) })).toBe("exists");
       await store.create({ job: make("b") });
       await store.create({ job: make("c", { kind: "other", thread: other }) });
@@ -41,8 +41,9 @@ export function agentJobStoreTestSuite(
         result: null,
         costUsd: 0,
         cancelRequested: false,
+        startedBy: "U1",
       });
-      expect((await store.claim(claim))?.id).toBe("b");
+      expect(await store.claim(claim)).toMatchObject({ id: "b", startedBy: null });
       expect(await store.claim(claim)).toBeNull();
       expect((await store.list({ thread })).map((job) => job.id)).toEqual(["b", "a"]);
       expect(await store.list({ thread, limit: 1 })).toHaveLength(1);
@@ -87,14 +88,16 @@ export function agentJobStoreTestSuite(
     });
 
     it("reports the end of a job until it is marked", async () => {
-      const { store } = await factory();
+      const { store, advance } = await factory();
       await store.create({ job: make("a") });
       await store.create({ job: make("b") });
       await store.claim(claim);
       expect(await store.unreported({ limit: 10 })).toEqual([]);
       await store.finish({ id: "a", epoch: 1, ...end });
       expect((await store.unreported({ limit: 10 })).map((job) => job.id)).toEqual(["a"]);
-      expect(await store.unreported({ limit: 10 })).toHaveLength(1);
+      expect(await store.unreported({ limit: 10, endedForMs: 60_000 })).toEqual([]);
+      await advance(60_000);
+      expect(await store.unreported({ limit: 10, endedForMs: 60_000 })).toHaveLength(1);
       await store.markReported({ id: "a" });
       expect(await store.unreported({ limit: 10 })).toEqual([]);
     });

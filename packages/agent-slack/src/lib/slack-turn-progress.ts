@@ -107,6 +107,13 @@ export class SlackTurnProgress {
     await this.setStatus(outcome === "waiting" ? "suspended" : "active");
   }
 
+  /** Stop without a word: another worker shows this turn now. */
+  abandon(): void {
+    this.outcome ??= "stopped";
+    this.keepAlive?.clear();
+    this.timer?.clear();
+  }
+
   private title(call: ToolCall): string {
     let title: string | undefined;
     try {

@@ -108,6 +108,11 @@ export interface ToolExecuteContext {
    * Always set by the agent engine.
    */
   readonly signal?: AbortSignal;
+  /**
+   * Workflow id of the turn, the same on every replay of it. Some providers
+   * use a `toolCallId` again in a later turn: together the two are unique.
+   */
+  readonly turnId?: string;
   /** Turn lease fencing thread-scoped writes, when this is a thread turn. */
   readonly turnFence?: TurnFence;
   /** Time limit the engine enforces on this call, when one applies. */

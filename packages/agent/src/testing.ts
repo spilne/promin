@@ -19,6 +19,8 @@ export {
   type UsageLedgerHarness,
 } from "./lib/budget/usage-ledger-test-suite.ts";
 export { workspaceStoreTestSuite } from "./lib/workspace/workspace-store-test-suite.ts";
+export { agentInboxTestSuite } from "./lib/host/agent-inbox-test-suite.ts";
+export { lessonStoreTestSuite } from "./lib/lessons/lesson-store-test-suite.ts";
 export {
   agentJobStoreTestSuite,
   type AgentJobStoreHarness,

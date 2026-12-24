@@ -1,9 +1,16 @@
 import { beforeAll, expect, it } from "bun:test";
-import { agentFileStoreTestSuite, agentJobStoreTestSuite } from "@promin/agent/testing";
+import {
+  agentFileStoreTestSuite,
+  agentInboxTestSuite,
+  agentJobStoreTestSuite,
+  lessonStoreTestSuite,
+} from "@promin/agent/testing";
 import { migrate } from "../../migrate.ts";
 import { PostgresTestContainer } from "../../test-utils.ts";
 import { PostgresAgentFileStore } from "../file-store.ts";
+import { PostgresAgentInbox } from "../inbox.ts";
 import { PostgresAgentJobStore } from "../job-store.ts";
+import { PostgresLessonStore } from "../lesson-store.ts";
 
 const pg = new PostgresTestContainer();
 
@@ -17,6 +24,16 @@ agentFileStoreTestSuite(async () => {
   return new PostgresAgentFileStore({ db: pg.db });
 });
 
+agentInboxTestSuite(async () => {
+  await pg.sql`TRUNCATE agent_inbox`;
+  return new PostgresAgentInbox({ db: pg.db, namespaceId: "n" });
+});
+
+lessonStoreTestSuite(async () => {
+  await pg.sql`TRUNCATE agent_lesson`;
+  return new PostgresLessonStore({ db: pg.db });
+});
+
 async function makeJobStore() {
   await pg.sql`TRUNCATE agent_job`;
   return new PostgresAgentJobStore({ db: pg.db });
@@ -25,7 +42,8 @@ async function makeJobStore() {
 agentJobStoreTestSuite(async () => ({
   store: await makeJobStore(),
   advance: async (ms) => {
-    await pg.sql`UPDATE agent_job SET claimable_at = claimable_at - ${ms} * interval '1 millisecond'`;
+    await pg.sql`UPDATE agent_job SET claimable_at = claimable_at - ${ms} * interval '1 millisecond',
+      finished_at = finished_at - ${ms} * interval '1 millisecond'`;
   },
 }));
 

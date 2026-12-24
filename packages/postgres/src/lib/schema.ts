@@ -1347,6 +1347,7 @@ export const agentJob = pgTable(
     result: text("result"),
     costUsd: doublePrecision("cost_usd").notNull().default(0),
     cancelRequested: boolean("cancel_requested").notNull().default(false),
+    startedBy: text("started_by"),
     reported: boolean("reported").notNull().default(false),
     claimableAt: timestamp("claimable_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1360,6 +1361,50 @@ export const agentJob = pgTable(
     index("agent_job_unreported_idx")
       .on(t.seq)
       .where(sql`NOT ${t.reported} AND ${t.status} NOT IN ('queued', 'running')`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Inbox of an agent (`PostgresAgentInbox`) and what people taught it
+// (`PostgresLessonStore`). A row of kind `stop` is no work of its own.
+// ---------------------------------------------------------------------------
+
+export const agentInbox = pgTable(
+  "agent_inbox",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    id: text("id").notNull(),
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+    threadId: text("thread_id").notNull(),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").notNull(),
+    state: jsonb("state"),
+    attempts: integer("attempts").notNull().default(0),
+    held: boolean("held").notNull().default(false),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.id] }),
+    index("agent_inbox_open_idx")
+      .on(t.namespaceId, t.threadId, t.seq)
+      .where(sql`${t.doneAt} IS NULL`),
+    index("agent_inbox_thread_idx").on(t.namespaceId, t.threadId, t.seq),
+  ],
+);
+
+export const agentLesson = pgTable(
+  "agent_lesson",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    id: text("id").notNull(),
+    text: text("text").notNull(),
+    threadId: text("thread_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.id] }),
+    index("agent_lesson_search_idx").using("gin", sql`to_tsvector('english', ${t.text})`),
   ],
 );
 

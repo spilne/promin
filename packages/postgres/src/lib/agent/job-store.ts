@@ -36,6 +36,7 @@ interface Row {
   result: string | null;
   cost_usd: number;
   cancel_requested: boolean;
+  started_by: string | null;
 }
 
 const after = (ms: number) => sql`clock_timestamp() + ${ms} * interval '1 millisecond'`;
@@ -57,7 +58,7 @@ export class PostgresAgentJobStore implements AgentJobStore {
     threadBudgetUsd?: number;
   }): Promise<"created" | "exists" | "over_budget"> {
     const { job, threadBudgetUsd } = params;
-    const { id, thread, kind, title, input, maxCostUsd = 0 } = job;
+    const { id, thread, kind, title, input, maxCostUsd = 0, startedBy = null } = job;
     return this.db.transaction(async (tx) => {
       const db = tx as unknown as DrizzleDb;
       const lock = JSON.stringify(["agent_job", thread.namespaceId, thread.threadId]);
@@ -72,9 +73,10 @@ export class PostgresAgentJobStore implements AgentJobStore {
       }
       const added = await execRaw(
         db,
-        sql`INSERT INTO agent_job (id, namespace_id, thread_id, kind, title, input, cost_usd)
+        sql`INSERT INTO agent_job (id, namespace_id, thread_id, kind, title, input, cost_usd,
+                                   started_by)
             VALUES (${id}, ${thread.namespaceId}, ${thread.threadId}, ${kind}, ${title},
-                    ${json(input)}, ${maxCostUsd})
+                    ${json(input)}, ${maxCostUsd}, ${startedBy})
             ON CONFLICT (id) DO NOTHING RETURNING id`,
       );
       return added.length > 0 ? "created" : "exists";
@@ -170,9 +172,10 @@ export class PostgresAgentJobStore implements AgentJobStore {
     return rows.length > 0;
   }
 
-  async unreported(params: { limit: number }): Promise<AgentJob[]> {
+  async unreported(params: { limit: number; endedForMs?: number }): Promise<AgentJob[]> {
     return this.jobs(
       sql`SELECT * FROM agent_job WHERE NOT reported AND status NOT IN ('queued', 'running')
+            AND finished_at <= ${after(-(params.endedForMs ?? 0))}
           ORDER BY seq LIMIT ${params.limit}`,
     );
   }
@@ -217,5 +220,6 @@ function decode(row: Row): AgentJob {
     result: row.result,
     costUsd: Number(row.cost_usd),
     cancelRequested: row.cancel_requested,
+    startedBy: row.started_by,
   };
 }

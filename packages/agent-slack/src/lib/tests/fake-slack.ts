@@ -18,7 +18,7 @@ export function fakeSlack(params: {
     fetch: async (url, init) => {
       const call = {
         method: url.split("/").at(-1)!,
-        body: JSON.parse(String(init.body)) as Record<string, unknown>,
+        body: readBody(init),
       };
       calls.push(call);
       return (await params.reply?.(call)) ?? Response.json({ ok: true, ts: `ts-${calls.length}` });
@@ -26,6 +26,16 @@ export function fakeSlack(params: {
   });
   const of = (method: string) => calls.filter((call) => call.method === method);
   return { client, calls, of };
+}
+
+/** Slack ignores a JSON body where it takes only forms, and calls the arguments missing. */
+function readBody(init: RequestInit): Record<string, unknown> {
+  const type = new Headers(init.headers).get("content-type") ?? "";
+  if (type.startsWith("application/json")) {
+    return JSON.parse(String(init.body)) as Record<string, unknown>;
+  }
+  if (!type.startsWith("application/x-www-form-urlencoded")) return { content: init.body };
+  return { form: true, ...Object.fromEntries(new URLSearchParams(String(init.body))) };
 }
 
 /** Let pending promises run until `done`, without sleeping. */

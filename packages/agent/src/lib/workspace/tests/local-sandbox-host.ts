@@ -1,3 +1,4 @@
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,17 @@ import {
   type SandboxCommand,
   type WorkspaceSandboxHost,
 } from "../types.ts";
+
+/** macOS has no `setsid`, which every sandbox image has. */
+const PATH = Bun.which("setsid") ? process.env["PATH"] : `${setsidFolder()}:${process.env["PATH"]}`;
+
+function setsidFolder(): string {
+  const folder = mkdtempSync(join(tmpdir(), "promin-setsid-"));
+  const file = join(folder, "setsid");
+  writeFileSync(file, `#!/bin/sh\nexec perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$@"\n`);
+  chmodSync(file, 0o755);
+  return folder;
+}
 
 interface Sandbox {
   readonly directory: string;
@@ -50,6 +62,7 @@ export class LocalSandboxHost implements WorkspaceSandboxHost {
     if (!sandbox) throw new SandboxLostError("no sandbox");
     const child = Bun.spawn(["sh", "-c", command.script, "sh", ...(command.args ?? [])], {
       cwd: sandbox.directory,
+      env: { ...process.env, PATH },
       stdin: command.stdin ?? "ignore",
       stdout: "pipe",
       stderr: "ignore",

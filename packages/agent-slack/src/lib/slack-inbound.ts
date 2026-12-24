@@ -5,6 +5,15 @@ import type { SlackThread } from "./slack-client.ts";
 
 const MAX_REQUEST_AGE_SECONDS = 5 * 60;
 
+/** A file that came with a message. `SlackClient.downloadFile` reads it. */
+export interface SlackSharedFile {
+  readonly id: string;
+  readonly name: string;
+  readonly mimetype: string;
+  readonly size: number;
+  readonly url: string;
+}
+
 /** Something a person did in Slack that is meant for the agent. */
 export type SlackInbound =
   | {
@@ -16,6 +25,7 @@ export type SlackInbound =
       readonly ts: string;
       readonly userId: string;
       readonly text: string;
+      readonly files?: ReadonlyArray<SlackSharedFile>;
       /** A direct message, not a mention in a channel. */
       readonly direct: boolean;
     }
@@ -47,6 +57,16 @@ const MessageSchema = z.object({
   thread_ts: z.string().optional(),
   subtype: z.string().optional(),
   bot_id: z.string().optional(),
+  files: z.array(z.unknown()).default([]),
+});
+
+/** Files Slack hides or keeps elsewhere have no download URL, and are left out. */
+const FileSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  mimetype: z.string().default("application/octet-stream"),
+  size: z.number(),
+  url_private_download: z.string(),
 });
 
 const StoppedSchema = z.object({
@@ -108,7 +128,14 @@ export function parseSlackPayload(payload: unknown): SlackInbound | undefined {
 
   const message = MessageSchema.safeParse(event);
   if (!message.success) return undefined;
-  const { type, channel, channel_type, user, text, ts, thread_ts, subtype, bot_id } = message.data;
+  const { type, channel, channel_type, user, text, ts, thread_ts, subtype, bot_id, files } =
+    message.data;
+  const shared = files.flatMap((raw): SlackSharedFile[] => {
+    const file = FileSchema.safeParse(raw);
+    if (!file.success) return [];
+    const { url_private_download: url, ...rest } = file.data;
+    return [{ ...rest, url }];
+  });
   if (bot_id !== undefined || (subtype !== undefined && subtype !== "file_share")) return undefined;
   const direct = type === "message" && channel_type === "im";
   if (type === "message" && !direct) return undefined;
@@ -122,6 +149,7 @@ export function parseSlackPayload(payload: unknown): SlackInbound | undefined {
     // The mention that starts the message says who is asked, not what.
     text: text.replace(/^\s*<@[A-Z0-9]+(\|[^>]*)?>[\s,:]*/, "").trim(),
     direct,
+    ...(shared.length > 0 && { files: shared }),
   };
 }
 

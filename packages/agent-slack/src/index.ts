@@ -11,3 +11,4 @@ export {
   type SlackSessionStatus,
   type SlackThread,
 } from "./lib/slack-client.ts";
+export * from "./lib/slack-agent-channel.ts";

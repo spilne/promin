@@ -10,6 +10,8 @@ import {
 const DEFAULT_LEASE_MS = 60_000;
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
+/** Lets a tool that waits for a short job take its result first. */
+const REPORT_AFTER_MS = 3_000;
 const MAX_RETRY_DELAY_MS = 60_000;
 
 export interface AgentJobWorkerConfig {
@@ -83,7 +85,7 @@ export class AgentJobWorker {
             });
           this.running.set(work, controller);
         }
-        for (const job of await store.unreported({ limit: 20 })) {
+        for (const job of await store.unreported({ limit: 20, endedForMs: REPORT_AFTER_MS })) {
           await report(job);
           await store.markReported({ id: job.id });
         }

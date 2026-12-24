@@ -25,6 +25,8 @@ export interface AgentJob {
   /** Most it may cost while it runs; what it did cost once it ended. */
   readonly costUsd: number;
   readonly cancelRequested: boolean;
+  /** The person whose request led to it. */
+  readonly startedBy: string | null;
 }
 
 export interface NewAgentJob {
@@ -36,6 +38,7 @@ export interface NewAgentJob {
   readonly input: unknown;
   /** Set aside from the thread's budget until the job ends. Default 0. */
   readonly maxCostUsd?: number;
+  readonly startedBy?: string | null;
 }
 
 /**
@@ -92,8 +95,11 @@ export interface AgentJobStore {
    * stop. The thread is not told about it. `false`: it had ended already.
    */
   cancel(params: { readonly id: string }): Promise<boolean>;
-  /** Jobs that ended and whose thread was not told yet. */
-  unreported(params: { readonly limit: number }): Promise<AgentJob[]>;
+  /**
+   * Jobs that ended and whose thread was not told yet. `endedForMs` leaves out
+   * those that ended a shorter time ago.
+   */
+  unreported(params: { readonly limit: number; readonly endedForMs?: number }): Promise<AgentJob[]>;
   markReported(params: { readonly id: string }): Promise<void>;
 }
 

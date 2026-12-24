@@ -1462,3 +1462,50 @@ export {
   type AgentJobStore,
   type NewAgentJob,
 } from "./jobs/types.ts";
+export { AgentJobs, describeJob, type AgentJobsConfig } from "./jobs/jobs-ability.ts";
+export { createCommandJobs, type CommandJobsConfig } from "./jobs/command-jobs.ts";
+
+// Abilities to build a general agent from.
+export {
+  Sandboxes,
+  type SandboxesConfig,
+  type SandboxSnapshot,
+  type SandboxSpec,
+} from "./workspace/sandboxes.ts";
+export { createFilesAbility } from "./files/files-ability.ts";
+export {
+  catalogModel,
+  createModelCatalog,
+  type CatalogModel,
+  type ModelCatalogConfig,
+  type ModelOutput,
+  type ModelRunContext,
+} from "./models/model-catalog.ts";
+export {
+  createLessonsAbility,
+  InMemoryLessonStore,
+  type Lesson,
+  type LessonStore,
+} from "./lessons/lessons.ts";
+export { createSkillsAbility } from "./skills/skills-ability.ts";
+export { createMcpAbility, type McpAbilityConfig } from "./mcp/mcp-ability.ts";
+export { createAccessPolicy, type AccessRule } from "./policy/access-policy.ts";
+
+// Hosts: an agent that answers in the threads of a channel.
+export {
+  AgentHost,
+  reportJobsTo,
+  type AgentHostConfig,
+  type AgentHostEvent,
+} from "./host/agent-host.ts";
+export { InMemoryAgentInbox } from "./host/in-memory-agent-inbox.ts";
+export type {
+  AgentChannel,
+  AgentInbox,
+  ApprovalRequest,
+  ChannelInput,
+  ChannelOutcome,
+  ChannelTurn,
+  HostNotice,
+  InboxItem,
+} from "./host/types.ts";

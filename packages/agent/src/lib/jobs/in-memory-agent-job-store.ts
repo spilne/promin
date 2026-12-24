@@ -5,6 +5,7 @@ import type { AgentJob, AgentJobStore, NewAgentJob } from "./types.ts";
 interface Row {
   job: AgentJob;
   claimableAt: number;
+  endedAt: number;
   reported: boolean;
 }
 
@@ -20,7 +21,7 @@ export class InMemoryAgentJobStore implements AgentJobStore {
   async create(params: { job: NewAgentJob; threadBudgetUsd?: number }) {
     const { job, threadBudgetUsd } = params;
     if (this.rows.has(job.id)) return "exists";
-    const { maxCostUsd = 0, ...rest } = job;
+    const { maxCostUsd = 0, startedBy = null, ...rest } = job;
     if (threadBudgetUsd !== undefined && this.costOf(job.thread) + maxCostUsd > threadBudgetUsd) {
       return "over_budget";
     }
@@ -34,8 +35,10 @@ export class InMemoryAgentJobStore implements AgentJobStore {
         result: null,
         costUsd: maxCostUsd,
         cancelRequested: false,
+        startedBy,
       },
       claimableAt: 0,
+      endedAt: 0,
       reported: false,
     });
     return "created";
@@ -89,6 +92,7 @@ export class InMemoryAgentJobStore implements AgentJobStore {
     if (!row) return false;
     const { status, result, costUsd } = params;
     row.job = { ...row.job, status, result, costUsd };
+    row.endedAt = this.clock.currentTimeMs();
     return true;
   }
 
@@ -116,8 +120,11 @@ export class InMemoryAgentJobStore implements AgentJobStore {
     return true;
   }
 
-  async unreported(params: { limit: number }): Promise<AgentJob[]> {
-    const open = [...this.rows.values()].filter((row) => ended(row.job) && !row.reported);
+  async unreported(params: { limit: number; endedForMs?: number }): Promise<AgentJob[]> {
+    const before = this.clock.currentTimeMs() - (params.endedForMs ?? 0);
+    const open = [...this.rows.values()].filter(
+      (row) => ended(row.job) && !row.reported && row.endedAt <= before,
+    );
     return open.slice(0, params.limit).map((row) => row.job);
   }
 
