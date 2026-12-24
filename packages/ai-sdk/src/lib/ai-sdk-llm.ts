@@ -48,6 +48,7 @@ import {
   type RateLimitHint,
   type ThinkingBlock,
   type ToolCall,
+  mediaAfterToolResults,
 } from "@promin/agent";
 import { SystemWallClock, type WallClock } from "@promin/workflow";
 import { mapAiSdkError } from "./ai-sdk-errors.ts";
@@ -317,7 +318,8 @@ function toPrompt(params: {
   const prompt: LanguageModelV4Message[] = [];
   // Tool results name their tool in the spec; promin's carry only the call id.
   const toolNames = new Map<string, string>();
-  for (const msg of params.messages) {
+  const { provider, contentSupport: support } = params;
+  for (const msg of mediaAfterToolResults({ messages: params.messages, provider, support })) {
     if (msg.role === "system") {
       prompt.push({ role: "system", content: msg.content });
     } else if (msg.role === "user") {

@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: worker, namespace: slack-agent }
+spec:
+  # Any worker can take any thread. Add replicas for more threads at once.
+  replicas: 2
+  selector: { matchLabels: { app: worker } }
+  template:
+    metadata: { labels: { app: worker } }
+    spec:
+      serviceAccountName: worker
+      securityContext:
+        {
+          runAsNonRoot: true,
+          runAsUser: 1000,
+          fsGroup: 1000,
+          seccompProfile: { type: RuntimeDefault },
+        }
+      initContainers:
+        - &app
+          name: migrate
+          image: slack-agent
+          args: [migrate]
+          envFrom: [{ configMapRef: { name: slack-agent-settings } }]
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { memory: 1Gi } }
+          securityContext:
+            {
+              allowPrivilegeEscalation: false,
+              readOnlyRootFilesystem: true,
+              capabilities: { drop: [ALL] },
+            }
+          volumeMounts:
+            - { name: secrets, mountPath: /secrets, readOnly: true }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      containers:
+        - <<: *app
+          name: worker
+          args: [worker]
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        - { name: config, configMap: { name: slack-agent-config } }
+        - name: secrets
+          projected:
+            sources:
+              - secret:
+                  name: slack-agent-secrets
+                  items:
+                    - { key: DATABASE_URL, path: DATABASE_URL }
+                    - { key: SLACK_BOT_TOKEN, path: SLACK_BOT_TOKEN }
+                    - { key: GITHUB_TOKEN, path: GITHUB_TOKEN }
+              # Keys of the model, and of the services in agent.json.
+              - secret: { name: slack-agent-keys }

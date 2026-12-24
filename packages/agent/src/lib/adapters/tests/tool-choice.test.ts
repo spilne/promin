@@ -78,7 +78,12 @@ describe("anthropic — tool_choice and is_error", () => {
         content: "Tool timed out after 5ms.",
         is_error: true,
       },
-      { type: "tool_result", tool_use_id: "b", content: "fine" },
+      {
+        type: "tool_result",
+        tool_use_id: "b",
+        content: "fine",
+        cache_control: { type: "ephemeral" },
+      },
     ]);
   });
 });

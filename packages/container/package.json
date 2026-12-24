@@ -34,6 +34,12 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./workspace": {
+      "types": "./dist/workspace.d.ts",
+      "@promin/source": "./src/workspace.ts",
+      "import": "./dist/workspace.js",
+      "default": "./dist/workspace.js"
+    },
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -45,7 +51,16 @@
     "@spilne/perfect-core": "catalog:"
   },
   "devDependencies": {
+    "@promin/agent": "workspace:*",
     "@types/bun": "catalog:"
+  },
+  "peerDependencies": {
+    "@promin/agent": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@promin/agent": {
+      "optional": true
+    }
   },
   "nx": {
     "targets": {

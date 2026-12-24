@@ -156,6 +156,8 @@ export interface ExecuteToolCallOptions {
   readonly toolAuditLogger?: ToolAuditLogger;
   /** Turn cancellation. Aborting it aborts `ctx.signal` and fails the call. */
   readonly signal?: AbortSignal;
+  /** Workflow id of the turn, surfaced on `ctx.turnId`. */
+  readonly turnId?: string;
   /** Thread turn lease surfaced on `ctx.turnFence`. */
   readonly turnFence?: TurnFence;
   /** Time limit for this call. Unset or `0`: none. */
@@ -270,6 +272,7 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
   const ctx: ToolExecuteContext = {
     toolCallId: call.id,
     signal: controller.signal,
+    ...(options.turnId && { turnId: options.turnId }),
     ...(options.turnFence && { turnFence: options.turnFence }),
     ...(timeoutMs > 0 && { timeoutMs }),
     ...(options.onProgress && { writer: { write: options.onProgress } }),
@@ -308,7 +311,14 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
     // never shown to the LLM; most tools declare no `toResultMetadata`
     // and emit none.
     const metadata = tool.toResultMetadata?.(output);
-    return { role: "tool", toolCallId: call.id, content, ...(metadata && { metadata }) };
+    const media = tool.toModelMedia?.(output);
+    return {
+      role: "tool",
+      toolCallId: call.id,
+      content,
+      ...(media?.length && { media }),
+      ...(metadata && { metadata }),
+    };
   } catch (err) {
     if (timedOut) return errorResult(`Tool timed out after ${timeoutMs}ms.`);
     if (controller.signal.aborted) return errorResult(TOOL_CANCELLED_MESSAGE);

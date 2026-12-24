@@ -1,0 +1,32 @@
+{
+  "display_information": {
+    "name": "Agent",
+    "description": "Does work for the team: questions, data, documents, code, media"
+  },
+  "features": {
+    "agent_view": {
+      "agent_description": "Ask a question, share a file, or describe what you need."
+    },
+    "app_home": { "messages_tab_enabled": true, "messages_tab_read_only_enabled": false },
+    "bot_user": { "display_name": "agent", "always_online": true }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "assistant:write",
+        "chat:write",
+        "app_mentions:read",
+        "im:history",
+        "channels:history",
+        "groups:history",
+        "files:read",
+        "files:write"
+      ]
+    }
+  },
+  "settings": {
+    "event_subscriptions": { "bot_events": ["app_mention", "message.im", "agent_session_stopped"] },
+    "interactivity": { "is_enabled": true },
+    "socket_mode_enabled": true
+  }
+}

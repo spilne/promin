@@ -1280,6 +1280,135 @@ export const agentThreadLease = pgTable(
 );
 
 // ---------------------------------------------------------------------------
+// Agent coding workspaces — what rebuilds a lost sandbox (image, commit,
+// checkpoint blob) under the owner's fencing epoch, and the output of every
+// finished tool call.
+// ---------------------------------------------------------------------------
+
+export const agentWorkspace = pgTable("agent_workspace", {
+  id: text("id").primaryKey(),
+  image: text("image").notNull(),
+  baseCommit: text("base_commit").notNull(),
+  epoch: bigint("epoch", { mode: "number" }).notNull().default(0),
+  checkpoint: text("checkpoint"),
+  files: jsonb("files").notNull().default([]),
+  inflight: text("inflight"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const agentWorkspaceCall = pgTable(
+  "agent_workspace_call",
+  {
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => agentWorkspace.id, { onDelete: "cascade" }),
+    callId: text("call_id").notNull(),
+    output: text("output").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.callId] })],
+);
+
+// ---------------------------------------------------------------------------
+// Files of a conversation (`PostgresAgentFileStore`; the bytes are blobs) and
+// its background jobs (`PostgresAgentJobStore`). While a job runs, `cost_usd`
+// is the most it may cost.
+// ---------------------------------------------------------------------------
+
+export const agentFile = pgTable(
+  "agent_file",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    name: text("name").notNull(),
+    mediaType: text("media_type").notNull(),
+    size: bigint("size", { mode: "number" }).notNull(),
+    chunks: jsonb("chunks").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.namespaceId, t.threadId, t.name] })],
+);
+
+export const agentJob = pgTable(
+  "agent_job",
+  {
+    id: text("id").primaryKey(),
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+    namespaceId: text("namespace_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    input: jsonb("input").notNull(),
+    status: text("status").notNull().default("queued"),
+    epoch: bigint("epoch", { mode: "number" }).notNull().default(0),
+    attempts: integer("attempts").notNull().default(0),
+    state: jsonb("state"),
+    result: text("result"),
+    costUsd: doublePrecision("cost_usd").notNull().default(0),
+    cancelRequested: boolean("cancel_requested").notNull().default(false),
+    startedBy: text("started_by"),
+    reported: boolean("reported").notNull().default(false),
+    claimableAt: timestamp("claimable_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("agent_job_thread_idx").on(t.namespaceId, t.threadId, t.seq),
+    index("agent_job_open_idx")
+      .on(t.seq)
+      .where(sql`${t.status} IN ('queued', 'running')`),
+    index("agent_job_unreported_idx")
+      .on(t.seq)
+      .where(sql`NOT ${t.reported} AND ${t.status} NOT IN ('queued', 'running')`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Inbox of an agent (`PostgresAgentInbox`) and what people taught it
+// (`PostgresLessonStore`). A row of kind `stop` is no work of its own.
+// ---------------------------------------------------------------------------
+
+export const agentInbox = pgTable(
+  "agent_inbox",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    id: text("id").notNull(),
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
+    threadId: text("thread_id").notNull(),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").notNull(),
+    state: jsonb("state"),
+    attempts: integer("attempts").notNull().default(0),
+    held: boolean("held").notNull().default(false),
+    receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+    doneAt: timestamp("done_at", { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.id] }),
+    index("agent_inbox_open_idx")
+      .on(t.namespaceId, t.threadId, t.seq)
+      .where(sql`${t.doneAt} IS NULL`),
+    index("agent_inbox_thread_idx").on(t.namespaceId, t.threadId, t.seq),
+  ],
+);
+
+export const agentLesson = pgTable(
+  "agent_lesson",
+  {
+    namespaceId: text("namespace_id").notNull(),
+    id: text("id").notNull(),
+    text: text("text").notNull(),
+    threadId: text("thread_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.namespaceId, t.id] }),
+    index("agent_lesson_search_idx").using("gin", sql`to_tsvector('english', ${t.text})`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
 // LLM capacity cooldowns — `rotatingLLM` slots (API keys) in cooldown after
 // a 429, shared by every replica. One row per (pool, slot); the end of the
 // cooldown is a millisecond epoch on the database clock, written and

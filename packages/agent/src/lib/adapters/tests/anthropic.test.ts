@@ -69,6 +69,15 @@ describe("anthropic — message conversion", () => {
     });
   });
 
+  it("never lets a call ask for more than the configured max_tokens", async () => {
+    const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
+    const llm = anthropic("m", { apiKey: "k", maxTokens: 32_000, fetch });
+    await llm.chat({ messages: [USER], maxTokens: 150_000 });
+    await llm.chat({ messages: [USER], maxTokens: 1_000 });
+    await llm.chat({ messages: [USER] });
+    expect(requests.map((r) => r.body["max_tokens"])).toEqual([32_000, 1_000, 32_000]);
+  });
+
   it("keeps the max_tokens cap and fits or disables extended thinking", async () => {
     const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
     const llm = anthropic("m", { apiKey: "k", fetch });
@@ -90,6 +99,114 @@ describe("anthropic — message conversion", () => {
       max_tokens: 2048,
       thinking: { type: "enabled", budget_tokens: 2047 },
     });
+  });
+});
+
+describe("anthropic — replaying a conversation", () => {
+  const CALL: Message = {
+    role: "assistant",
+    content: null,
+    toolCalls: [{ id: "t1", name: "x", input: {} }],
+    thinkingBlocks: [{ thinking: "", signature: "sig" }],
+  };
+  const RESULT: Message = { role: "tool", toolCallId: "t1", content: "done" };
+  const TOOLS = [{ name: "x", description: "x", parameters: { type: "object" } }];
+  const REJECTED = JSON.stringify({
+    type: "error",
+    error: {
+      type: "invalid_request_error",
+      message:
+        "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block.",
+    },
+  });
+
+  it("keeps the system prompt fixed and sends later system messages in place", async () => {
+    const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
+    const llm = anthropic("m", { apiKey: "k", fetch });
+    const start: Message[] = [
+      { role: "system", content: "persona" },
+      { role: "system", content: "rules" },
+      USER,
+      CALL,
+      RESULT,
+    ];
+    await llm.chat({ messages: start });
+    await llm.chat({ messages: [...start, { role: "system", content: "wrap up" }] });
+    const [before, after] = requests.map((r) => r.body);
+    expect(after!["system"]).toEqual(before!["system"]);
+    expect((after!["system"] as Array<{ text: string }>).map((b) => b.text)).toEqual([
+      "persona",
+      "rules",
+    ]);
+    const sent = after!["messages"] as unknown[];
+    expect(sent.slice(0, -1)).toEqual(before!["messages"] as unknown[]);
+    expect(sent.at(-1)).toEqual({ role: "user", content: "wrap up" });
+  });
+
+  it("returns thinking blocks whose text is empty and sends them back", async () => {
+    const { fetch, requests } = fakeFetch(() =>
+      jsonResponse({
+        ...OK_BODY,
+        content: [
+          { type: "thinking", thinking: "", signature: "sig" },
+          { type: "text", text: "ok" },
+        ],
+      }),
+    );
+    const llm = anthropic("m", { apiKey: "k", fetch });
+    const reply = await llm.chat({ messages: [USER] });
+    expect(reply.thinkingBlocks).toEqual([{ thinking: "", signature: "sig" }]);
+    await llm.chat({ messages: [USER, CALL, RESULT] });
+    const sent = requests[1]!.body["messages"] as Array<{ content: unknown[] }>;
+    expect(sent[1]!.content[0]).toEqual({ type: "thinking", thinking: "", signature: "sig" });
+  });
+
+  it("caches the conversation of a tool loop, and leaves one-off calls alone", async () => {
+    const { fetch, requests } = fakeFetch(() => jsonResponse(OK_BODY));
+    const llm = anthropic("m", { apiKey: "k", fetch });
+    await llm.chat({ messages: [USER], tools: TOOLS });
+    await llm.chat({ messages: [USER, CALL, RESULT], tools: TOOLS });
+    await llm.chat({ messages: [USER] });
+    const last = (i: number) => (requests[i]!.body["messages"] as unknown[]).at(-1);
+    const cache_control = { type: "ephemeral" };
+    expect(last(0)).toEqual({
+      role: "user",
+      content: [{ type: "text", text: "hi", cache_control }],
+    });
+    expect(last(1)).toEqual({
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "t1", content: "done", cache_control }],
+    });
+    expect(last(2)).toEqual({ role: "user", content: "hi" });
+  });
+
+  it("drops earlier thinking and tries once more when the API rejects it", async () => {
+    for (const mode of ["chat", "chatStream"] as const) {
+      const { fetch, requests } = fakeFetch(() => {
+        if (requests.length === 1) return new Response(REJECTED, { status: 400 });
+        return mode === "chat" ? jsonResponse(OK_BODY) : sseResponse(streamOf());
+      });
+      const llm = anthropic("m", { apiKey: "k", fetch });
+      const params = { messages: [USER, CALL, RESULT] };
+      if (mode === "chat") await llm.chat(params);
+      else await collect(llm.chatStream!(params));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[0]!.body)).toContain('"signature"');
+      expect(JSON.stringify(requests[1]!.body)).not.toContain('"signature"');
+    }
+  });
+
+  it("does not retry other 400s, or a rejection it has nothing left to drop for", async () => {
+    const other = fakeFetch(() => new Response('{"error":{"message":"bad"}}', { status: 400 }));
+    const first = anthropic("m", { apiKey: "k", fetch: other.fetch });
+    await expect(first.chat({ messages: [USER, CALL, RESULT] })).rejects.toBeInstanceOf(
+      LLMHttpError,
+    );
+    expect(other.requests).toHaveLength(1);
+    const same = fakeFetch(() => new Response(REJECTED, { status: 400 }));
+    const second = anthropic("m", { apiKey: "k", fetch: same.fetch });
+    await expect(second.chat({ messages: [USER] })).rejects.toBeInstanceOf(LLMHttpError);
+    expect(same.requests).toHaveLength(1);
   });
 });
 

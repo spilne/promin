@@ -63,6 +63,7 @@ import {
   type AgentEngineConfig,
   type AgentInput as TurnInput,
   type AgentResult,
+  type AgentTurnHooks,
   type TurnApprovalIndex,
   type TurnTranscript,
   type TurnUsageRecorder,
@@ -163,7 +164,7 @@ import {
 } from "./errors.ts";
 import type { TurnFence } from "../lease/agent-turn-gate.ts";
 import { FORK_IN_PROGRESS_METADATA_KEY, THREAD_AGENT_METADATA_KEY } from "./types.ts";
-import type { AgentTool, ApprovalDecision } from "../tool.ts";
+import type { AgentTool, ApprovalDecision, ToolScope } from "../tool.ts";
 import { resolveLocalAgent } from "../registry/resolve-local-agent.ts";
 import type { ResolveLocalAgentDeps } from "../registry/resolve-local-agent.ts";
 import type { AgentRegistry } from "../registry/types.ts";
@@ -466,6 +467,21 @@ function expandMemoryProfile<TOutput>(
     consolidatorOptions: profile.consolidation,
     contextBudget: profile.context,
   };
+}
+
+/** Run the `settled` hook of a turn that stopped running here. Its failure is not the turn's. */
+async function settleTurn(params: {
+  readonly hooks: AgentTurnHooks | undefined;
+  readonly scope: ToolScope;
+  readonly fence: TurnFence | undefined;
+  readonly workflowId: string;
+}): Promise<void> {
+  const { hooks, scope, fence, workflowId } = params;
+  try {
+    await hooks?.settled?.({ scope, fence, workflowId });
+  } catch {
+    // The turn's outcome is already recorded.
+  }
 }
 
 export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>, DelegableAgent {
@@ -1283,6 +1299,25 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
     const workflowId =
       opts?.runId ?? `${this.config.invokeIdPrefix ?? wf.name}-${randomUUID().slice(0, 8)}`;
 
+    const run = async (turn: unknown): Promise<AgentResult> => {
+      try {
+        return (await this.config.runner.run({
+          workflow: wf,
+          workflowId,
+          input: turn as TurnInput,
+          ...(namespaceId !== undefined && { namespace: namespaceId }),
+          ...(securityContext !== undefined && { securityContext }),
+        })) as AgentResult;
+      } finally {
+        await settleTurn({
+          hooks: this.config.agent.hooks,
+          scope: { ...scope, agentId: this.agentId() },
+          fence: undefined,
+          workflowId,
+        });
+      }
+    };
+
     // A retried run keeps its first input; replay reads the journal.
     const existing = await this.config.runner.storage.loadWorkflow(workflowId);
     if (existing) {
@@ -1291,24 +1326,12 @@ export class LocalAgent<TOutput = unknown> implements Agent<AgentInput, TOutput>
         input: existing.input,
         task: frameTask(input),
       });
-      return (await this.config.runner.run({
-        workflow: wf,
-        workflowId,
-        input: existing.input,
-        ...(namespaceId !== undefined && { namespace: namespaceId }),
-        ...(securityContext !== undefined && { securityContext }),
-      })) as AgentResult;
+      return run(existing.input);
     }
     const ceiling =
       budgets && namespaceId !== undefined ? await admitTurn({ budgets, namespaceId }) : undefined;
     const turn = await this.prepareOneShotTurn({ input, scope, bus });
-    return (await this.config.runner.run({
-      workflow: wf,
-      workflowId,
-      input: ceiling ? { ...turn, budget: ceiling } : turn,
-      ...(namespaceId !== undefined && { namespace: namespaceId }),
-      ...(securityContext !== undefined && { securityContext }),
-    })) as AgentResult;
+    return run(ceiling ? { ...turn, budget: ceiling } : turn);
   }
 
   /** Resolve tenant, resource and authorization once for a turn entry point. */
@@ -1445,9 +1468,7 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
   }
 
   /** ToolScope surfaced via `ctx.scope` to scope-aware tools per call. */
-  private toolScope(
-    securityContext: RunSecurityContext | undefined,
-  ): import("../tool.ts").ToolScope {
+  private toolScope(securityContext: RunSecurityContext | undefined): ToolScope {
     return {
       namespaceId: this.deps.key.namespaceId,
       ...(this.deps.key.resourceId !== undefined && {
@@ -2176,15 +2197,24 @@ class LocalAgentThread<TOutput = unknown> implements AgentThread<AgentInput, TOu
       }),
     });
     this.deps.runner.exemptInternalWorkflowFromRunAdmission?.(wf);
-    return (await this.deps.runner.run({
-      workflow: wf,
-      workflowId,
-      input,
-      namespace: this.deps.key.namespaceId,
-      ...(params.securityContext !== undefined && {
-        securityContext: params.securityContext,
-      }),
-    })) as AgentResult;
+    try {
+      return (await this.deps.runner.run({
+        workflow: wf,
+        workflowId,
+        input,
+        namespace: this.deps.key.namespaceId,
+        ...(params.securityContext !== undefined && {
+          securityContext: params.securityContext,
+        }),
+      })) as AgentResult;
+    } finally {
+      await settleTurn({
+        hooks: this.deps.engine.hooks,
+        scope: this.toolScope(params.securityContext),
+        fence: capture.fence,
+        workflowId,
+      });
+    }
   }
 
   /**

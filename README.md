@@ -130,6 +130,7 @@ const topRegions = await DataFrame.fromArray(sales)
 | **[@promin/zorya](./packages/zorya/)**                     | Self-hosted agent and workflow server with dashboard                                              |
 | **[@promin/zorya-host](./packages/zorya-host/)**           | Production host image, migrations, Helm chart and isolated sandbox runner                         |
 | **[@promin/zorya-client](./packages/zorya-client/)**       | Typed client for the Zorya API, agent chat, remote workflow workers                               |
+| **[@promin/agent-slack](./packages/agent-slack/)** | An agent in Slack: Socket Mode, live progress, approvals and files |
 | **[@promin/ai-sdk](./packages/ai-sdk/)** | Any AI SDK model provider as an agent LLM or embedding provider |
 | **[@promin/cli](./packages/cli/)** | `promin dev` and `promin start`: host a project's agents, workflows and evals with the dashboard |
 | **[create-promin](./packages/create-promin/)** | Project scaffolder: `bun create promin my-app` |

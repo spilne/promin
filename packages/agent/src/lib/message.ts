@@ -1,4 +1,4 @@
-import type { MessageContent } from "./content-part.ts";
+import type { MediaPart, MessageContent } from "./content-part.ts";
 
 export interface SystemMessage {
   role: "system";
@@ -78,6 +78,12 @@ export interface ToolResultMessage {
   role: "tool";
   toolCallId: string;
   content: string;
+  /**
+   * Pictures and files the model sees next to `content`, from
+   * `AgentTool.toModelMedia`. An adapter leaves out what its provider does
+   * not take, and says so in the text.
+   */
+  media?: ReadonlyArray<MediaPart>;
   /**
    * `true` when `content` reports a failure instead of the tool's output:
    * invalid input, a thrown error, a timeout, a cancellation, a rejected
