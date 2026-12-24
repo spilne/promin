@@ -7,7 +7,7 @@ import type { AgentJobs } from "./jobs-ability.ts";
 import { JobFailedError, type AgentJobHandler } from "./types.ts";
 
 const KIND = "command";
-const DEFAULT_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+const DEFAULT_TIMEOUT_MS = 55 * 60 * 1000;
 
 interface CommandInput {
   readonly snapshot: SandboxSnapshot;
@@ -20,7 +20,7 @@ export interface CommandJobsConfig {
   readonly jobs: AgentJobs;
   /** Names of the workspaces, as in the specs of `sandboxes`. */
   readonly workspaces: ReadonlyArray<string>;
-  /** Longest a command may run. Default 2 hours; the sandbox must live longer. */
+  /** Longest a command may run. Default 55 minutes; the sandbox host must allow it. */
   readonly timeoutMs?: number;
 }
 

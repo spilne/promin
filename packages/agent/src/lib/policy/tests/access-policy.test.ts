@@ -4,10 +4,10 @@ import { createAccessPolicy } from "../access-policy.ts";
 
 const policy = createAccessPolicy({
   rules: [
-    { tools: ["db__*"], threads: ["T1:public:*"], then: { deny: "Not in this channel." } },
-    { tools: ["db__read.all", "web_*"], then: "run" },
-    { tools: ["db__*"], people: ["U1", "U2"], then: "ask" },
-    { tools: ["db__*"], then: { deny: "Ask the data team." } },
+    { tools: ["db__*"], threads: ["T1:public:*"], action: { deny: "Not in this channel." } },
+    { tools: ["db__read.all", "web_*"], action: "run" },
+    { tools: ["db__*"], people: ["U1", "U2"], action: "ask" },
+    { tools: ["db__*"], action: { deny: "Ask the data team." } },
   ],
 });
 const verdict = (name: string, params: { who?: string; threadId?: string } = {}) => {

@@ -1,6 +1,7 @@
 import { ProminConfigurationError } from "./agent/configuration-error.ts";
 import { z } from "zod";
 import type { RunPrincipalRef, RunSecurityContext } from "@promin/workflow";
+import type { MediaPart } from "./content-part.ts";
 import type { SubAgentDelegation } from "./delegation/types.ts";
 import type { ToolAuditEntry, ToolAuditLogger } from "./tool-audit/types.ts";
 import type { TurnFence } from "./lease/agent-turn-gate.ts";
@@ -259,6 +260,11 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    */
   timeoutMs?: number;
   toModelOutput?: (output: TOutput) => string;
+  /**
+   * Pictures and files the model sees with the result. Point at large ones
+   * with a `blob` source: the result is stored with every step of the turn.
+   */
+  toModelMedia?: (output: TOutput) => ReadonlyArray<MediaPart>;
   /**
    * Set by `subAgentTool`: the agent engines run each call of this tool as
    * a journaled child workflow of the turn (see `SubAgentDelegation`) and

@@ -1,0 +1,39 @@
+{
+  "name": "developer",
+  "instructions": "You support a development team. Answer questions about their code from the code itself. When something is broken, look at the logs and the code before you say why.",
+  "model": { "provider": "anthropic", "name": "claude-opus-5-6" },
+  "sandboxes": [
+    {
+      "name": "api",
+      "description": "The backend, in TypeScript. Test with: bun test",
+      "image": "registry.example.com/sandboxes/api:0123abc",
+      "repository": {
+        "url": "https://github.com/your-org/api.git",
+        "commit": "0123456789abcdef0123456789abcdef01234567"
+      }
+    },
+    {
+      "name": "web",
+      "description": "The web app. Test with: npm test",
+      "image": "registry.example.com/sandboxes/node:1",
+      "repository": {
+        "url": "https://github.com/your-org/web.git",
+        "mirror": "/shared/web.git",
+        "install": "npm ci --offline --cache /shared/npm"
+      }
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "logs",
+      "description": "Search the logs and metrics of production.",
+      "url": "http://logs-mcp.tools.svc:8080/mcp",
+      "privateNetwork": true,
+      "secret": "LOGS_TOKEN"
+    }
+  ],
+  "rules": [
+    { "tools": ["logs__search*", "logs__get*"], "action": "run" },
+    { "tools": ["logs__*"], "action": { "deny": "This agent only reads logs." } }
+  ]
+}

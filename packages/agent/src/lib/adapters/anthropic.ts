@@ -15,6 +15,7 @@ import {
   COMMON_IMAGE_MEDIA_TYPES,
   type ContentSupport,
 } from "./content-support.ts";
+import { withSendableMedia } from "./tool-media.ts";
 import {
   LLMHttpError,
   LLMStreamInterruptedError,
@@ -34,7 +35,7 @@ interface AnthropicContentBlock {
   tool_use_id?: string;
   name?: string;
   input?: unknown;
-  content?: string;
+  content?: string | AnthropicContentBlock[];
   is_error?: boolean;
   cache_control?: { type: "ephemeral" };
   /** `image` / `document` blocks. */
@@ -646,10 +647,18 @@ function toAnthropicMessages(messages: Message[]): AnthropicMessage[] {
 
     if (msg.role === "tool") {
       const last = result[result.length - 1];
-      const toolResult = {
+      const { content, media } = withSendableMedia({
+        message: msg,
+        provider: PROVIDER,
+        support: ANTHROPIC_CONTENT_SUPPORT,
+      });
+      const toolResult: AnthropicContentBlock = {
         type: "tool_result",
         tool_use_id: msg.toolCallId,
-        content: msg.content,
+        content:
+          media.length === 0
+            ? content
+            : [{ type: "text", text: content }, ...media.map(toAnthropicMedia)],
         ...(msg.isError === true && { is_error: true }),
       };
 
@@ -676,13 +685,17 @@ function toAnthropicUserContent(content: MessageContent): string | AnthropicCont
   return content.map((part): AnthropicContentBlock => {
     if (part.type === "text") return { type: "text", text: part.text };
     assertMediaSupported({ provider: PROVIDER, support: ANTHROPIC_CONTENT_SUPPORT, part });
-    if (part.type === "image") return { type: "image", source: toAnthropicSource(part) };
-    return {
-      type: "document",
-      source: toAnthropicSource(part),
-      ...(part.filename !== undefined && { title: part.filename }),
-    };
+    return toAnthropicMedia(part);
   });
+}
+
+function toAnthropicMedia(part: MediaPart): AnthropicContentBlock {
+  if (part.type === "image") return { type: "image", source: toAnthropicSource(part) };
+  return {
+    type: "document",
+    source: toAnthropicSource(part),
+    ...(part.filename !== undefined && { title: part.filename }),
+  };
 }
 
 function toAnthropicSource(part: MediaPart): AnthropicMediaSource {

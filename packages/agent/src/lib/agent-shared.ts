@@ -311,7 +311,14 @@ export async function executeToolCall(options: ExecuteToolCallOptions): Promise<
     // never shown to the LLM; most tools declare no `toResultMetadata`
     // and emit none.
     const metadata = tool.toResultMetadata?.(output);
-    return { role: "tool", toolCallId: call.id, content, ...(metadata && { metadata }) };
+    const media = tool.toModelMedia?.(output);
+    return {
+      role: "tool",
+      toolCallId: call.id,
+      content,
+      ...(media?.length && { media }),
+      ...(metadata && { metadata }),
+    };
   } catch (err) {
     if (timedOut) return errorResult(`Tool timed out after ${timeoutMs}ms.`);
     if (controller.signal.aborted) return errorResult(TOOL_CANCELLED_MESSAGE);

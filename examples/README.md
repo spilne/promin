@@ -53,7 +53,7 @@ its temporary database on exit.
 | 01-video-pipeline      | Download → transcribe → summarize (same code for dev and prod) |
 | 02-multi-queue-workers | Coordinator + GPU/AI/default workers, capability routing       |
 
-`slack-coding-agent/` is a complete coding agent in Slack for any Kubernetes
+`slack-agent/` is a general agent in Slack, set up with one file, for any Kubernetes
 cluster, with a bootstrap script and a smoke test.
 
 Docker topology examples live under `docker/`. In particular,

@@ -142,6 +142,7 @@ export function estimateMessageTokens(messages: ReadonlyArray<Message>): number 
     } else {
       chars += m.content?.length ?? 0;
     }
+    if (m.role === "tool" && m.media) mediaTokens += estimateContentTokens(m.media);
     if (m.role === "assistant") {
       for (const call of m.toolCalls ?? []) chars += call.name.length + jsonLength(call.input);
       for (const block of m.thinkingBlocks ?? []) chars += block.thinking.length;

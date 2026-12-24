@@ -17,6 +17,7 @@ import {
   UnsupportedContentError,
   type ContentSupport,
 } from "./content-support.ts";
+import { mediaAfterToolResults } from "./tool-media.ts";
 import {
   LLMHttpError,
   LLMStreamInterruptedError,
@@ -359,7 +360,8 @@ function toOpenAIMessages(params: {
   provider: string;
   contentSupport: ContentSupport;
 }): OpenAIMessage[] {
-  const { messages, provider, contentSupport } = params;
+  const { provider, contentSupport } = params;
+  const messages = mediaAfterToolResults({ ...params, support: contentSupport });
   const result: OpenAIMessage[] = [];
   for (const msg of messages) {
     if (msg.role === "system") {

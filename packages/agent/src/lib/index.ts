@@ -1223,6 +1223,7 @@ export {
   UnsupportedContentError,
 } from "./adapters/content-support.ts";
 export type { ContentSupport, MediaSupport } from "./adapters/content-support.ts";
+export { mediaAfterToolResults, withSendableMedia } from "./adapters/tool-media.ts";
 
 export { rotatingLLM } from "./adapters/rotating-llm.ts";
 export type { RotatingLLMOptions, RotatingLLMStrategy } from "./adapters/rotating-llm.ts";
@@ -1509,3 +1510,4 @@ export type {
   HostNotice,
   InboxItem,
 } from "./host/types.ts";
+export { createHttpModel, HttpModelSchema, type HttpModelConfig } from "./models/http-model.ts";

@@ -8,7 +8,7 @@ export interface AccessRule {
   readonly people?: ReadonlyArray<string>;
   /** Ids of threads. */
   readonly threads?: ReadonlyArray<string>;
-  readonly then: ToolVerdict;
+  readonly action: ToolVerdict;
 }
 
 /**
@@ -20,11 +20,11 @@ export interface AccessRule {
 export function createAccessPolicy(params: {
   readonly rules: ReadonlyArray<AccessRule>;
 }): ToolPolicy {
-  const rules = params.rules.map(({ tools, people, threads, then }) => ({
+  const rules = params.rules.map(({ tools, people, threads, action }) => ({
     tools: matcher(tools),
     people: people && matcher(people),
     threads: threads && matcher(threads),
-    then,
+    action,
   }));
   return ({ call, scope }) =>
     rules.find(
@@ -32,7 +32,7 @@ export function createAccessPolicy(params: {
         rule.tools(call.name) &&
         (!rule.people || rule.people(scope?.securityContext?.actor.id)) &&
         (!rule.threads || rule.threads(scope?.threadId)),
-    )?.then;
+    )?.action;
 }
 
 function matcher(patterns: ReadonlyArray<string>): (value: string | undefined) => boolean {

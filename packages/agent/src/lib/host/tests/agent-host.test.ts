@@ -79,8 +79,8 @@ function host(llm: LLMProvider, config: Partial<AgentHostConfig> = {}): AgentHos
         llmRetry: false,
         toolPolicy: createAccessPolicy({
           rules: [
-            { tools: ["secret"], people: ["boss"], then: "run" },
-            { tools: ["secret"], then: { deny: "Only for the boss." } },
+            { tools: ["secret"], people: ["boss"], action: "run" },
+            { tools: ["secret"], action: { deny: "Only for the boss." } },
           ],
         }),
       })
