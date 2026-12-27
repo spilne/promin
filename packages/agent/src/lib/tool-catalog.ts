@@ -14,7 +14,7 @@
 // stores or returns executable functions, just metadata.
 // ---------------------------------------------------------------------------
 
-import type { AgentTool } from "./tool.ts";
+import { mayNeedApproval, type AgentTool } from "./tool.ts";
 import { agentToolJsonSchema } from "./tool-json-schema.ts";
 import type { McpClientPool } from "./mcp/mcp-client-pool.ts";
 import { createMcpTools, displayToolName, type McpSkipCode } from "./mcp/mcp-tools.ts";
@@ -288,7 +288,7 @@ function toEntry(
     parameters: agentToolJsonSchema(tool),
     source,
     enabled: tool.enabled !== false,
-    requireApproval: tool.requireApproval === true,
+    requireApproval: mayNeedApproval(tool),
     idempotent: tool.idempotent === true,
     requiredSecrets: tool.requiredSecrets ?? [],
     usesMemory: tool.usesMemory === true,

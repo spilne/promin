@@ -249,3 +249,62 @@ namespace quotas are shared across restarts and replicas. Session IDs are
 rejected for the configured replay window and are not authorization keys.
 `createSandboxRunnerFetchHandler` is the narrow authenticated boundary used by
 the separately deployed runner service.
+
+## Coding workspaces
+
+`@promin/container/workspace` runs the sandboxes of `Workspace` and `Sandboxes` (`@promin/agent`) as plain Kubernetes pods, one per workspace. Commands go through the Kubernetes API, so a sandbox has no network, no credentials and no agent process inside.
+
+```typescript
+import { Workspace, createWorkspaceTools } from "@promin/agent";
+import { KubernetesSandboxHost } from "@promin/container/workspace";
+import { PostgresWorkspaceStore } from "@promin/postgres/agent";
+
+const workspace = new Workspace({
+  id: taskId,
+  epoch: lease.epoch, // grows with every owner, so an old worker is refused
+  store: new PostgresWorkspaceStore({ db }),
+  blobs: new PostgresBlobStore({ db }),
+  host: new KubernetesSandboxHost({ kubeConfig, namespace: "sandboxes" }),
+});
+await workspace.open();
+const tools = createWorkspaceTools({ workspace });
+```
+
+The image holds the repository in `/workspace/repo`, owned by user 1000, with its packages installed. It needs `sh`, `git`, `flock`, `timeout` and `setsid`. The worker's service account needs `create`, `get` and `delete` on `pods`, and `create` and `get` on `pods/exec`, in the sandbox namespace only.
+
+### Without an image per repository
+
+A shared volume can hold the repositories instead, so that a new commit needs a `git fetch` and no image build. Sandboxes mount it read-only and borrow the git objects from it. What an agent changes stays in its own sandbox.
+
+```typescript
+const directory = "/workspace/repo";
+const workspace = new Workspace({
+  // ...
+  directory,
+  setup: sharedRepositorySetup({
+    mirror: "/shared/app.git",
+    commit,
+    directory,
+    install: "bun install --frozen-lockfile --offline",
+  }),
+  host: new KubernetesSandboxHost({
+    kubeConfig,
+    namespace: "sandboxes",
+    scratchPath: "/workspace",
+    sharedVolumes: [
+      { mountPath: "/shared", source: { persistentVolumeClaim: { claimName: "repos" } } },
+    ],
+  }),
+});
+```
+
+The volume must be readable from every node (`ReadOnlyMany` or `ReadWriteMany`: EFS, Filestore, NFS). Create the mirror with `git clone --mirror` and refresh it with `git fetch` from one job. Set `gc.auto 0` in it: running workspaces read its objects, so none may be removed under them.
+
+|            | Image per repository                 | Shared volume                                |
+| ---------- | ------------------------------------ | -------------------------------------------- |
+| New commit | build and push an image              | `git fetch`                                  |
+| Packages   | installed already                    | installed in every new sandbox, from a cache |
+| Needs      | a registry                           | storage that many nodes can read             |
+| Best for   | large repositories and slow installs | many, or often changing, repositories        |
+
+The cluster test runs only when you name a disposable local cluster: see `src/lib/tests/kubernetes-sandbox-host.cluster.test.ts`.

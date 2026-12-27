@@ -19,5 +19,11 @@ export function composeTurnHooks(...layers: AgentTurnHooks[]): AgentTurnHooks {
       for (const run of after) await run(turn);
     };
   }
+  const settled = layers.flatMap((layer) => layer.settled ?? []).reverse();
+  if (settled.length) {
+    hooks.settled = async (turn) => {
+      await Promise.allSettled(settled.map((run) => run(turn)));
+    };
+  }
   return hooks;
 }

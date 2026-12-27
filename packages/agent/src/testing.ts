@@ -18,6 +18,14 @@ export {
   type UsageLedgerFactory,
   type UsageLedgerHarness,
 } from "./lib/budget/usage-ledger-test-suite.ts";
+export { workspaceStoreTestSuite } from "./lib/workspace/workspace-store-test-suite.ts";
+export { agentInboxTestSuite } from "./lib/host/agent-inbox-test-suite.ts";
+export { lessonStoreTestSuite } from "./lib/lessons/lesson-store-test-suite.ts";
+export {
+  agentJobStoreTestSuite,
+  type AgentJobStoreHarness,
+} from "./lib/jobs/agent-job-store-test-suite.ts";
+export { agentFileStoreTestSuite } from "./lib/files/agent-file-store-test-suite.ts";
 export { secretsStorageTestSuite } from "./lib/secrets/secrets-storage-test-suite.ts";
 export { toolHistoryStoreTestSuite } from "./lib/tool-history/tool-history-store-test-suite.ts";
 export {

@@ -13,6 +13,7 @@ import {
   UnsupportedContentError,
   type ContentSupport,
 } from "./content-support.ts";
+import { mediaAfterToolResults } from "./tool-media.ts";
 import {
   LLMHttpError,
   httpErrorFromResponse,
@@ -297,7 +298,12 @@ function toOllamaMessages(params: {
   messages: Message[];
   contentSupport: ContentSupport;
 }): OllamaMessage[] {
-  const { messages, contentSupport } = params;
+  const { contentSupport } = params;
+  const messages = mediaAfterToolResults({
+    messages: params.messages,
+    provider: PROVIDER,
+    support: contentSupport,
+  });
   const result: OllamaMessage[] = [];
   for (const msg of messages) {
     if (msg.role === "system") {

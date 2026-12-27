@@ -22,6 +22,9 @@
       "path": "./tsconfig.lib.json"
     },
     {
+      "path": "../agent/tsconfig.lib.json"
+    },
+    {
       "path": "../workflow/tsconfig.lib.json"
     }
   ]

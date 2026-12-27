@@ -5,7 +5,7 @@
 // ---------------------------------------------------------------------------
 
 import { describe, expect, it } from "bun:test";
-import { InMemorySecretsStorage, SecretScope } from "@promin/agent";
+import { InMemorySecretsStorage, SecretReadOnlyError, SecretScope } from "@promin/agent";
 import { InMemoryWorkflowStorage, createWorkflowRunner } from "@promin/workflow";
 import { LocalWorkflows } from "../../../index.ts";
 import { ZoryaServer } from "../../server.ts";
@@ -23,6 +23,39 @@ async function bootServerWithSecrets() {
   const server = new ZoryaServer({ insecure: true, workflows, secrets });
   return { server, secrets };
 }
+
+describe("secrets HTTP routes — secrets managed outside the server", () => {
+  it("409 on storing or deleting one, and lists its name", async () => {
+    const { secrets } = await bootServerWithSecrets();
+    await secrets.set({ scope: SecretScope.global(), key: "MANAGED", value: "x" });
+    const readOnly = async (params: { key: string }) => {
+      throw new SecretReadOnlyError(params.key);
+    };
+    secrets.set = readOnly;
+    secrets.delete = readOnly;
+    const storage = new InMemoryWorkflowStorage();
+    const workflows = new LocalWorkflows({
+      storage,
+      runner: createWorkflowRunner({ storage }),
+      definitions: {},
+      sleepScanIntervalMs: 0,
+    });
+    const server = new ZoryaServer({ insecure: true, workflows, secrets });
+    const store = await server.handle(
+      new Request("http://test/api/secrets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ key: "MANAGED", value: "y" }),
+      }),
+    );
+    const remove = await server.handle(
+      new Request("http://test/api/secrets/MANAGED", { method: "DELETE" }),
+    );
+    expect([store.status, remove.status]).toEqual([409, 409]);
+    const list = await server.handle(new Request("http://test/api/secrets"));
+    expect(((await list.json()) as { keys: string[] }).keys).toEqual(["MANAGED"]);
+  });
+});
 
 describe("secrets HTTP routes — POST /api/secrets", () => {
   it("stores a secret at global scope, returns 201", async () => {

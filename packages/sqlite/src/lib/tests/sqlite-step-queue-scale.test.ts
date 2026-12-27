@@ -1,4 +1,4 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import { Database } from "bun:sqlite";
 import { FakeWallClock } from "@promin/workflow";
 import type { StepQueueEnqueueParams } from "@promin/workflow/distributed";
@@ -10,6 +10,10 @@ import { SqliteStepQueue } from "../sqlite-step-queue.ts";
 // ---------------------------------------------------------------------------
 
 const BACKLOG = 20_000;
+
+// Most of a test is filling the backlog, which takes seconds on a busy machine.
+// What is checked is the cost of a claim next to one without a backlog.
+setDefaultTimeout(30_000);
 
 function open(params: { clock?: FakeWallClock } = {}) {
   const db = new Database(":memory:");

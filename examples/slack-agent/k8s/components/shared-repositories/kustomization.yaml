@@ -1,0 +1,5 @@
+# Repositories on a shared volume, so that a new commit needs no new image.
+# Set SHARED_VOLUME_CLAIM=repositories, and `mirror` in the catalog.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: [mirror.yaml]

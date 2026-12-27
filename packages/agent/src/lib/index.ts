@@ -729,6 +729,15 @@ export {
 export type { SecretsStorage, ResolvedSecret } from "./secrets/types.ts";
 export { SecretScope } from "./secrets/types.ts";
 export { InMemorySecretsStorage } from "./secrets/in-memory-secrets-storage.ts";
+export {
+  MountedSecretsStorage,
+  SecretReadOnlyError,
+  type MountedSecretsStorageConfig,
+} from "./secrets/mounted-secrets-storage.ts";
+export {
+  LayeredSecretsStorage,
+  type LayeredSecretsStorageConfig,
+} from "./secrets/layered-secrets-storage.ts";
 
 // Audit log — durable record of elevated (cross-scope) tool calls.
 export type {
@@ -905,8 +914,13 @@ export {
   ToolConflictError,
 } from "./tool.ts";
 export { agentToolJsonSchema, normalizeToolJsonSchema } from "./tool-json-schema.ts";
+export type { AgentAbility } from "./ability/ability.ts";
+export { mayNeedApproval } from "./tool.ts";
 export type {
   AgentTool,
+  ApprovalRequirement,
+  ToolPolicy,
+  ToolVerdict,
   NamedToolBuilder,
   DescribedToolBuilder,
   ToolDefinitionBuilder,
@@ -1209,6 +1223,7 @@ export {
   UnsupportedContentError,
 } from "./adapters/content-support.ts";
 export type { ContentSupport, MediaSupport } from "./adapters/content-support.ts";
+export { mediaAfterToolResults, withSendableMedia } from "./adapters/tool-media.ts";
 
 export { rotatingLLM } from "./adapters/rotating-llm.ts";
 export type { RotatingLLMOptions, RotatingLLMStrategy } from "./adapters/rotating-llm.ts";
@@ -1399,3 +1414,100 @@ export type {
   DecisionResolver,
   ResolvedDecisionModel,
 } from "./decision/decision-model-catalog.ts";
+
+// Coding workspaces — a repository in a sandbox that survives its loss
+export { Workspace, type WorkspaceConfig, type WorkspaceEvent } from "./workspace/workspace.ts";
+export {
+  createWorkspaceTools,
+  type WorkspaceSet,
+  type WorkspaceToolsConfig,
+} from "./workspace/workspace-tools.ts";
+export { sharedRepositorySetup } from "./workspace/shared-repository.ts";
+export { SCRATCH_COMMIT, scratchWorkspaceSetup } from "./workspace/scratch.ts";
+export { InMemoryWorkspaceStore } from "./workspace/in-memory-workspace-store.ts";
+export {
+  SandboxLostError,
+  StaleWorkspaceError,
+  type SandboxCommand,
+  type KeptFile,
+  type WorkspaceRecord,
+  type WorkspaceSandboxHost,
+  type WorkspaceStore,
+} from "./workspace/types.ts";
+
+// Files of a conversation: what people attach and what the agent makes.
+export {
+  AgentFiles,
+  DEFAULT_FILE_CHUNK_BYTES,
+  FileTooLargeError,
+  formatBytes,
+  mediaTypeOf,
+  safeFileName,
+  type AgentFilesConfig,
+  type FileContent,
+} from "./files/agent-files.ts";
+export { InMemoryAgentFileStore } from "./files/in-memory-agent-file-store.ts";
+export type { AgentFile, AgentFileStore, FileThread } from "./files/types.ts";
+
+// Background jobs: work that outlives the turn and reports back to its thread.
+export { AgentJobWorker, type AgentJobWorkerConfig } from "./jobs/agent-job-worker.ts";
+export { InMemoryAgentJobStore } from "./jobs/in-memory-agent-job-store.ts";
+export {
+  JobFailedError,
+  JobLostError,
+  type AgentJob,
+  type AgentJobContext,
+  type AgentJobHandler,
+  type AgentJobOutcome,
+  type AgentJobStatus,
+  type AgentJobStore,
+  type NewAgentJob,
+} from "./jobs/types.ts";
+export { AgentJobs, describeJob, type AgentJobsConfig } from "./jobs/jobs-ability.ts";
+export { createCommandJobs, type CommandJobsConfig } from "./jobs/command-jobs.ts";
+
+// Abilities to build a general agent from.
+export {
+  Sandboxes,
+  type SandboxesConfig,
+  type SandboxSnapshot,
+  type SandboxSpec,
+} from "./workspace/sandboxes.ts";
+export { createFilesAbility } from "./files/files-ability.ts";
+export {
+  catalogModel,
+  createModelCatalog,
+  type CatalogModel,
+  type ModelCatalogConfig,
+  type ModelOutput,
+  type ModelRunContext,
+} from "./models/model-catalog.ts";
+export {
+  createLessonsAbility,
+  InMemoryLessonStore,
+  type Lesson,
+  type LessonStore,
+} from "./lessons/lessons.ts";
+export { createSkillsAbility } from "./skills/skills-ability.ts";
+export { createMcpAbility, type McpAbilityConfig } from "./mcp/mcp-ability.ts";
+export { createAccessPolicy, type AccessRule } from "./policy/access-policy.ts";
+
+// Hosts: an agent that answers in the threads of a channel.
+export {
+  AgentHost,
+  reportJobsTo,
+  type AgentHostConfig,
+  type AgentHostEvent,
+} from "./host/agent-host.ts";
+export { InMemoryAgentInbox } from "./host/in-memory-agent-inbox.ts";
+export type {
+  AgentChannel,
+  AgentInbox,
+  ApprovalRequest,
+  ChannelInput,
+  ChannelOutcome,
+  ChannelTurn,
+  HostNotice,
+  InboxItem,
+} from "./host/types.ts";
+export { createHttpModel, HttpModelSchema, type HttpModelConfig } from "./models/http-model.ts";

@@ -32,6 +32,7 @@ import {
   dataUrl,
   type ContentSupport,
 } from "./content-support.ts";
+import { withSendableMedia } from "./tool-media.ts";
 import {
   LLMHttpError,
   LLMStreamInterruptedError,
@@ -102,7 +103,7 @@ type InputItem =
       encrypted_content: string;
     }
   | { type: "function_call"; call_id: string; name: string; arguments: string }
-  | { type: "function_call_output"; call_id: string; output: string };
+  | { type: "function_call_output"; call_id: string; output: string | InputContentPart[] };
 
 interface ReasoningItem {
   type: "reasoning";
@@ -357,7 +358,11 @@ function toInputItems(params: {
         content: toUserContent({ content: msg.content, provider, contentSupport }),
       });
     } else if (msg.role === "tool") {
-      items.push({ type: "function_call_output", call_id: msg.toolCallId, output: msg.content });
+      const result = withSendableMedia({ message: msg, provider, support: contentSupport });
+      const { content: text, media } = result;
+      const content: MessageContent = media.length > 0 ? [{ type: "text", text }, ...media] : text;
+      const output = toUserContent({ content, provider, contentSupport });
+      items.push({ type: "function_call_output", call_id: msg.toolCallId, output });
     } else {
       items.push(...replayableReasoning(msg.thinkingBlocks));
       if (msg.content?.trim()) items.push({ role: "assistant", content: msg.content });

@@ -1,0 +1,65 @@
+{
+  "name": "studio",
+  "instructions": "You help a team make videos: cut long recordings into shorts, add captions and covers, combine clips. Look at a recording before you cut it, and check every result with ffprobe before you post it.",
+  "model": { "provider": "anthropic", "name": "claude-opus-5-6" },
+  "sandboxes": [
+    {
+      "name": "media",
+      "description": "ffmpeg, ImageMagick and Python with Pillow. For video, sound and pictures.",
+      "image": "registry.example.com/sandboxes/media:1"
+    }
+  ],
+  "models": [
+    {
+      "name": "transcriber",
+      "does": "Turns speech in a sound file into text with a time for each sentence.",
+      "goodFor": "Finding the best moments of a recording, and captions.",
+      "limits": "Send only the sound, as mp3, up to 20 MB.",
+      "cost": { "usd": 0, "perUnit": { "minutes": 0.01 } },
+      "input": {
+        "type": "object",
+        "properties": {
+          "audio": { "type": "string", "description": "Name of the file in the conversation" },
+          "minutes": { "type": "number", "description": "Length, rounded up" }
+        },
+        "required": ["audio", "minutes"]
+      },
+      "request": {
+        "url": "https://models.example.com/v1/transcriptions",
+        "secret": "MODELS_API_KEY",
+        "fileFields": ["audio"]
+      },
+      "output": { "text": "segments" }
+    },
+    {
+      "name": "clip-maker",
+      "does": "Makes a video clip from a text, and an optional first picture.",
+      "limits": "At most 10 seconds.",
+      "cost": { "usd": 0, "perUnit": { "seconds": 0.2 } },
+      "input": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string" },
+          "image": { "type": "string", "description": "Name of a file in the conversation" },
+          "seconds": { "type": "integer", "minimum": 2, "maximum": 10 }
+        },
+        "required": ["prompt", "seconds"]
+      },
+      "request": {
+        "url": "https://models.example.com/v1/clips",
+        "secret": "MODELS_API_KEY",
+        "fileFields": ["image"],
+        "idempotencyHeader": "Idempotency-Key"
+      },
+      "poll": {
+        "url": "https://models.example.com/v1/clips/{id}",
+        "status": "status",
+        "done": ["succeeded"],
+        "failed": ["failed", "cancelled"],
+        "error": "error.message"
+      },
+      "output": { "files": "output", "fileName": "clip.mp4", "costUsd": "usage.usd" }
+    }
+  ],
+  "limits": { "modelsUsd": 20, "askAboveUsd": 2, "jobMinutes": 180 }
+}

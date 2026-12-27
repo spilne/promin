@@ -148,6 +148,27 @@
       "when": 1797465600000,
       "tag": "0020_step_generations",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797552000000,
+      "tag": "0021_agent_workspace",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797638400000,
+      "tag": "0022_agent_host",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797724800000,
+      "tag": "0023_agent_inbox_retry",
+      "breakpoints": true
     }
   ]
 }

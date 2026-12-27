@@ -2,9 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compileOnSave": false,
   "compilerOptions": {
-    "types": [
-      "@types/bun"
-    ]
+    "types": ["@types/bun"]
   },
   "files": [],
   "references": [
@@ -13,6 +11,9 @@
     },
     {
       "path": "./packages/container"
+    },
+    {
+      "path": "./packages/agent-slack"
     },
     {
       "path": "./packages/redis"

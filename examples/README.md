@@ -53,6 +53,9 @@ its temporary database on exit.
 | 01-video-pipeline      | Download → transcribe → summarize (same code for dev and prod) |
 | 02-multi-queue-workers | Coordinator + GPU/AI/default workers, capability routing       |
 
+`slack-agent/` is a general agent in Slack, set up with one file, for any Kubernetes
+cluster, with a bootstrap script and a smoke test.
+
 Docker topology examples live under `docker/`. In particular,
 `docker/zorya-distributed` runs a Zorya coordinator with four remote workflow
 workers and two self-registering remote agent nodes, including an end-to-end

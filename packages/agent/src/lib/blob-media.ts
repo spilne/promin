@@ -135,7 +135,7 @@ export class BlobBytesCache {
 }
 
 /**
- * Replace every `blob` source in the user messages with inline bytes read
+ * Replace every `blob` source in user messages and tool results with inline bytes read
  * from `blobs` under `scope`. A blob the store no longer has becomes a text
  * placeholder such as `[image unavailable: chart]`. Returns `messages`
  * itself when no message holds a blob.
@@ -154,11 +154,16 @@ export async function resolveBlobMedia(params: {
       out.push(message);
       continue;
     }
-    const content: ContentPart[] = [];
-    for (const part of message.content as ReadonlyArray<ContentPart>) {
-      content.push(await resolvePart({ ...params, part }));
+    const parts: ContentPart[] = [];
+    for (const part of mediaOf(message)) parts.push(await resolvePart({ ...params, part }));
+    if (message.role !== "tool") {
+      out.push({ ...message, content: parts } as Message);
+      continue;
     }
-    out.push({ ...message, content } as Message);
+    // What is gone is told in the text of the result.
+    const gone = parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    const media = parts.filter((part) => part.type !== "text");
+    out.push({ ...message, content: [message.content, ...gone].join("\n"), media });
   }
   return out;
 }
@@ -193,11 +198,13 @@ async function resolvePart(params: {
 }
 
 function holdsBlob(message: Message): boolean {
-  return (
-    message.role === "user" &&
-    typeof message.content !== "string" &&
-    message.content.some((p) => p.type !== "text" && p.source.type === "blob")
-  );
+  return mediaOf(message).some((p) => p.type !== "text" && p.source.type === "blob");
+}
+
+/** The parts of a person's message, or the media of a tool result. */
+function mediaOf(message: Message): ReadonlyArray<ContentPart> {
+  if (message.role === "tool") return message.media ?? [];
+  return message.role === "user" && typeof message.content !== "string" ? message.content : [];
 }
 
 /**

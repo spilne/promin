@@ -19,7 +19,7 @@
 // otherwise.
 // ---------------------------------------------------------------------------
 
-import type { SecretScope, SecretsStorage } from "@promin/agent";
+import { SecretReadOnlyError, type SecretScope, type SecretsStorage } from "@promin/agent";
 import type { NamespaceRegistry } from "@promin/workflow";
 import { z } from "zod";
 import { json, jsonError, noContent } from "../router.ts";
@@ -149,6 +149,9 @@ export function createSecret(deps: SecretsGatewayDeps) {
       const response: CreateSecretResponse = { scope, key: body.key };
       return json(201, response);
     } catch (err) {
+      if (err instanceof SecretReadOnlyError) {
+        return jsonError(409, "secret_managed_externally", err.message);
+      }
       return internalError({ code: "set_failed", err });
     }
   };
@@ -181,6 +184,9 @@ export function deleteSecret(deps: SecretsGatewayDeps) {
       await deps.secrets.delete({ scope, key });
       return noContent();
     } catch (err) {
+      if (err instanceof SecretReadOnlyError) {
+        return jsonError(409, "secret_managed_externally", err.message);
+      }
       return internalError({ code: "delete_failed", err });
     }
   };

@@ -1,6 +1,7 @@
 import { ProminConfigurationError } from "./agent/configuration-error.ts";
 import { z } from "zod";
 import type { RunPrincipalRef, RunSecurityContext } from "@promin/workflow";
+import type { MediaPart } from "./content-part.ts";
 import type { SubAgentDelegation } from "./delegation/types.ts";
 import type { ToolAuditEntry, ToolAuditLogger } from "./tool-audit/types.ts";
 import type { TurnFence } from "./lease/agent-turn-gate.ts";
@@ -108,6 +109,11 @@ export interface ToolExecuteContext {
    * Always set by the agent engine.
    */
   readonly signal?: AbortSignal;
+  /**
+   * Workflow id of the turn, the same on every replay of it. Some providers
+   * use a `toolCallId` again in a later turn: together the two are unique.
+   */
+  readonly turnId?: string;
   /** Turn lease fencing thread-scoped writes, when this is a thread turn. */
   readonly turnFence?: TurnFence;
   /** Time limit the engine enforces on this call, when one applies. */
@@ -148,6 +154,14 @@ export type ToolRevalidation =
   | { readonly ok: true }
   | { readonly ok: false; readonly reason: string };
 
+/** Whether a call needs a person's approval, for every input or decided per input. */
+export type ApprovalRequirement<TInput> = boolean | ((input: TInput) => boolean | Promise<boolean>);
+
+/** Whether some call of the tool may need approval. */
+export function mayNeedApproval(tool: Pick<AgentTool<any, any>, "requireApproval">): boolean {
+  return tool.requireApproval !== undefined && tool.requireApproval !== false;
+}
+
 export interface AgentTool<TInput = unknown, TOutput = unknown> {
   /** Stable identifier — used as the LLM tool name and registry key. */
   name: string;
@@ -179,7 +193,12 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    * result saying the tool ran (its effects may have happened).
    */
   outputSchema?: z.ZodType<TOutput>;
-  requireApproval?: boolean;
+  /**
+   * Ask a person before the call runs: always, or when the function says so
+   * for this input (above an amount, outside a folder). The function must not
+   * have side effects; its verdict is journaled, and throwing counts as yes.
+   */
+  requireApproval?: ApprovalRequirement<TInput>;
   /**
    * Checked right before `execute`, after any approval: is the call still
    * valid against the current state? An approval can be decided hours
@@ -241,6 +260,11 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    */
   timeoutMs?: number;
   toModelOutput?: (output: TOutput) => string;
+  /**
+   * Pictures and files the model sees with the result. Point at large ones
+   * with a `blob` source: the result is stored with every step of the turn.
+   */
+  toModelMedia?: (output: TOutput) => ReadonlyArray<MediaPart>;
   /**
    * Set by `subAgentTool`: the agent engines run each call of this tool as
    * a journaled child workflow of the turn (see `SubAgentDelegation`) and
@@ -480,7 +504,7 @@ export interface ScopedToolConfig<TInput, TOutput> {
   parameters: z.ZodType<TInput>;
   /** Raw JSON Schema advertised to the LLM; see `AgentTool.jsonSchema`. */
   jsonSchema?: Readonly<Record<string, unknown>>;
-  requireApproval?: boolean;
+  requireApproval?: ApprovalRequirement<TInput>;
   toModelOutput?: (output: TOutput) => string;
   /**
    * Optional declarative secret injection. When set, the factory
@@ -815,7 +839,9 @@ async function resolveDeclaredSecrets(
   return out;
 }
 
-type ToolOptions = Pick<AgentTool, "requireApproval" | "idempotent" | "timeoutMs">;
+type ToolOptions = Pick<AgentTool<any>, "idempotent" | "timeoutMs"> & {
+  readonly requireApproval?: boolean;
+};
 
 /** A reusable tool preset with a known input type. */
 export interface ToolDefinitionBuilder<TInput> {
@@ -921,6 +947,24 @@ export interface ApprovalDecision {
   /** Collision-safe identity of the authenticated approver. */
   byPrincipal?: RunPrincipalRef;
 }
+
+/**
+ * What a policy says about one tool call: run it without asking, ask a
+ * person first, or refuse it with a reason the model reads.
+ */
+export type ToolVerdict = "run" | "ask" | { readonly deny: string };
+
+/**
+ * Rules of the host about tool calls, on top of what each tool asks for
+ * itself: who may use what, in which thread, with which input. `undefined`
+ * leaves the call to the tool's own `requireApproval`. `"run"` cannot lift
+ * the approval of an elevated tool. A throw refuses the call.
+ */
+export type ToolPolicy = (params: {
+  readonly call: { readonly id: string; readonly name: string; readonly input: unknown };
+  readonly tool: AgentTool<any, any> | undefined;
+  readonly scope: ToolScope | undefined;
+}) => ToolVerdict | undefined | Promise<ToolVerdict | undefined>;
 
 export type AutoApprove =
   | boolean

@@ -1,0 +1,5 @@
+# A database in the cluster, without backups. Use a managed one for real work:
+# leave this component out and give bootstrap.sh a DATABASE_URL.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: [postgres.yaml]

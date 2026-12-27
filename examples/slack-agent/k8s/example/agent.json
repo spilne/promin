@@ -1,0 +1,13 @@
+{
+  "name": "helper",
+  "instructions": "You help a product team with whatever they bring: questions, data, documents, code. Do the work yourself and show the result. When a request is unclear, ask one short question.",
+  "model": { "provider": "anthropic", "name": "claude-opus-5-6" },
+  "web": true,
+  "sandboxes": [
+    {
+      "name": "data",
+      "description": "Python with pandas, DuckDB, matplotlib and openpyxl. For tables, charts, calculations and documents.",
+      "image": "registry.example.com/sandboxes/data:1"
+    }
+  ]
+}
