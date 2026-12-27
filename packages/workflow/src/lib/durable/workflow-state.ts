@@ -5,13 +5,7 @@
 import type { RunSecurityContext } from "./run-security-context.ts";
 
 export type WorkflowStatus =
-  | "pending"
-  | "running"
-  | "completed"
-  | "failed"
-  | "suspended"
-  | "compensating"
-  | "tripwire";
+  "pending" | "running" | "completed" | "failed" | "suspended" | "compensating" | "tripwire";
 
 /** Every `WorkflowStatus`, in enum order. Use instead of hand-written lists. */
 export const WORKFLOW_STATUSES: readonly WorkflowStatus[] = [

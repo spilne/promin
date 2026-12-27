@@ -151,8 +151,7 @@ export class ToolConflictError extends Error {
  * the model, so say what the current state is.
  */
 export type ToolRevalidation =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly reason: string };
+  { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
 /** Whether a call needs a person's approval, for every input or decided per input. */
 export type ApprovalRequirement<TInput> = boolean | ((input: TInput) => boolean | Promise<boolean>);
@@ -223,8 +222,7 @@ export interface AgentTool<TInput = unknown, TOutput = unknown> {
    * model. Nothing is sent for a failed call.
    */
   affects?:
-    | ReadonlyArray<string>
-    | ((call: { input: TInput; output: TOutput }) => ReadonlyArray<string>);
+    ReadonlyArray<string> | ((call: { input: TInput; output: TOutput }) => ReadonlyArray<string>);
   /**
    * What the caller's UI should do after a successful call (open a record,
    * apply a filter): a list, or a function of the call's input and output.

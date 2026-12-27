@@ -35,8 +35,7 @@ export interface WorkerRpcRequest {
 }
 
 export type WorkerRpcResponse =
-  | { readonly ok: true; readonly result: unknown }
-  | { readonly ok: false; readonly error: string };
+  { readonly ok: true; readonly result: unknown } | { readonly ok: false; readonly error: string };
 
 /** Shared codec — must match on both client and server. */
 export const WORKER_WIRE_CODEC = LosslessJsonCodec;

@@ -19,9 +19,7 @@ export type PiiInputGuardrailOptions = PiiGuardrailBaseOptions & { stage?: "inpu
 export type PiiStreamGuardrailOptions = PiiGuardrailBaseOptions & { stage: "stream" };
 export type PiiOutputGuardrailOptions = PiiGuardrailBaseOptions & { stage: "output" };
 export type PiiGuardrailOptions =
-  | PiiInputGuardrailOptions
-  | PiiStreamGuardrailOptions
-  | PiiOutputGuardrailOptions;
+  PiiInputGuardrailOptions | PiiStreamGuardrailOptions | PiiOutputGuardrailOptions;
 
 export function piiGuardrail(options?: PiiInputGuardrailOptions): Guardrail<Message[]>;
 export function piiGuardrail(options: PiiStreamGuardrailOptions): Guardrail<string>;

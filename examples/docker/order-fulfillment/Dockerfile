@@ -3,7 +3,7 @@
 # example — one base image, compose overrides `command` per service.
 # ---------------------------------------------------------------------------
 
-FROM oven/bun:1.3
+FROM oven/bun:1.5
 
 WORKDIR /app
 
@@ -11,7 +11,8 @@ COPY package.json bun.lock ./
 COPY packages packages
 COPY examples examples
 
-RUN bun install
+# The example needs no native module, and duckdb has no prebuilt one for Bun.
+RUN bun install --ignore-scripts
 
 WORKDIR /app/examples/docker/order-fulfillment
 

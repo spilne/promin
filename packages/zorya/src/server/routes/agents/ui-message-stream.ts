@@ -75,13 +75,7 @@ export interface ChatMessageMetadata {
 
 /** The UI message stream finish reasons. */
 export type UiFinishReason =
-  | "stop"
-  | "length"
-  | "content-filter"
-  | "tool-calls"
-  | "error"
-  | "interrupted"
-  | "other";
+  "stop" | "length" | "content-filter" | "tool-calls" | "error" | "interrupted" | "other";
 
 /** The UI message stream chunks this server writes (a subset of the protocol). */
 export type UiMessageChunk =

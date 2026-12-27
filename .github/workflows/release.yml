@@ -13,7 +13,7 @@ permissions:
   id-token: write
 
 env:
-  BUN_VERSION: "1.4.4"
+  BUN_VERSION: "1.5.0"
   NX_DAEMON: "false"
   NX_ISOLATE_PLUGINS: "false"
 

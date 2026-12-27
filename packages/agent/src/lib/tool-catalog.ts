@@ -81,10 +81,7 @@ export type ToolCatalogSource =
 
 /** Why a catalog source (or one of its tools) could not be listed. */
 export type ToolCatalogErrorCode =
-  | "unreachable"
-  | "credential_missing"
-  | "oauth_required"
-  | McpSkipCode;
+  "unreachable" | "credential_missing" | "oauth_required" | McpSkipCode;
 
 /**
  * A source the catalog could not (fully) list. `message` is a fixed text

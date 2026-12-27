@@ -197,11 +197,10 @@ export function compileMcpEndpoint(params: {
     }
     privateTools[name] = tool;
   }
-  const resolved = split.bindings.map(
-    (b): McpEndpointBinding =>
-      b.kind === "tool" && !b.private && Object.hasOwn(folderTools, b.tool)
-        ? { ...b, private: true }
-        : b,
+  const resolved = split.bindings.map((b): McpEndpointBinding =>
+    b.kind === "tool" && !b.private && Object.hasOwn(folderTools, b.tool)
+      ? { ...b, private: true }
+      : b,
   );
   const listed = new Set(
     resolved.flatMap((b) => (b.kind === "tool" && b.private === true ? [b.tool] : [])),

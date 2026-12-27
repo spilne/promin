@@ -58,8 +58,6 @@
       "typecheck": {},
       "test": {},
       "lint": {},
-      "format": {},
-      "format-check": {},
       "ci": {}
     }
   }

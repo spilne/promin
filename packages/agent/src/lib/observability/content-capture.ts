@@ -29,11 +29,7 @@ import { GEN_AI_ATTRIBUTES, PROMIN_AGENT_ATTRIBUTES } from "./gen-ai-conventions
 
 /** Which piece of content a text belongs to, for `redact`. */
 export type CapturedContentKind =
-  | "system_instructions"
-  | "input"
-  | "output"
-  | "tool_arguments"
-  | "tool_result";
+  "system_instructions" | "input" | "output" | "tool_arguments" | "tool_result";
 
 export interface AgentContentCaptureOptions {
   /**

@@ -32,7 +32,7 @@
       "typecheck": {
         "executor": "nx:run-commands",
         "options": {
-          "command": "tsc --noEmit -p examples/tsconfig.json",
+          "command": "bun check -p examples/tsconfig.json",
           "cwd": "{workspaceRoot}"
         },
         "inputs": [
@@ -40,17 +40,11 @@
           "{workspaceRoot}/benchmarks/**/*.ts",
           "^production",
           "{workspaceRoot}/tsconfig.base.json",
-          "{workspaceRoot}/bun.lock",
-          {
-            "dependentTasksOutputFiles": "**/*.d.ts",
-            "transitive": true
-          }
+          "{workspaceRoot}/bun.lock"
         ],
         "outputs": []
       },
-      "lint": {},
-      "format": {},
-      "format-check": {}
+      "lint": {}
     }
   }
 }

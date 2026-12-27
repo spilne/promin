@@ -21,7 +21,7 @@ FROM slack-agent-media:smoke AS recording
 RUN ffmpeg -loglevel error -f lavfi -i testsrc=size=640x360:rate=25 -f lavfi -i sine=440 \
     -t 20 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac /workspace/talk.mp4
 
-FROM oven/bun:1.4.4-alpine AS fakes
+FROM oven/bun:1.5.0-alpine AS fakes
 RUN apk add --no-cache git git-daemon
 COPY --from=repositories --chown=1000:1000 /git /git
 COPY --from=recording /workspace/talk.mp4 /files/talk.mp4

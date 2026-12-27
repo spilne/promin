@@ -354,16 +354,16 @@ describe("durable execution security paths", () => {
         });
 
       const oldWorker = await claim(request("worker-1"));
-      expect((await oldWorker.json()).starts).toEqual([]);
+      expect(await oldWorker.json()).toMatchObject({ starts: [] });
       await queued.workerRegistry.register({
         workerId: "worker-2",
         capabilities: [AGENT_STREAM_PROTOCOL_CAPABILITY],
         concurrency: 1,
       });
       const newWorker = await claim(request("worker-2"));
-      expect((await newWorker.json()).starts).toEqual([
-        expect.objectContaining({ workflowId: "durable-recovery" }),
-      ]);
+      expect(await newWorker.json()).toMatchObject({
+        starts: [{ workflowId: "durable-recovery" }],
+      });
     });
 
     it("a claim asking for the agent stream negotiates it on a run no one started, for a capable worker", async () => {

@@ -26,8 +26,7 @@ export interface RecoveryResult {
 }
 
 export type StaleTerminationAction =
-  | { readonly kind: "cancel" }
-  | { readonly kind: "fail"; readonly error: string };
+  { readonly kind: "cancel" } | { readonly kind: "fail"; readonly error: string };
 
 interface RecoveryStrategyOpts {
   readonly staleThresholdMs: number | undefined;

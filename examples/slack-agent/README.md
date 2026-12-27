@@ -75,7 +75,7 @@ Any image with a user 1000 who owns `/workspace`, and `sh`, `git`, `flock`, `tim
 For a repository, build the image in its CI from a clean clone, with the packages installed:
 
 ```dockerfile
-FROM oven/bun:1.4.4
+FROM oven/bun:1.5.0
 RUN apt-get update && apt-get install -y git && mkdir /workspace && chown 1000 /workspace
 USER 1000
 WORKDIR /workspace/repo

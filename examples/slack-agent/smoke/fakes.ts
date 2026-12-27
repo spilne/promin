@@ -152,7 +152,10 @@ function slack(method: string, body: Json): Json {
     }
     case "files.completeUploadExternal":
       for (const { id } of JSON.parse(String(body["files"])) as Array<{ id: string }>) {
-        Object.assign(uploads.find((upload) => upload.id === id)!, { thread: body["thread_ts"] });
+        Object.assign(
+          uploads.find((upload) => upload.id === id)!,
+          { thread: body["thread_ts"] },
+        );
       }
       return { ok: true };
     default:

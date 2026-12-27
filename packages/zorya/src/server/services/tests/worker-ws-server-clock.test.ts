@@ -32,12 +32,12 @@ function connect(server: WorkerWebSocketServer, workerId: string): SocketDouble 
     },
   };
   handlers.open?.(asBun(ws));
-  handlers.message(asBun(ws), JSON.stringify({ kind: "identify", workerId }));
+  handlers.message?.(asBun(ws), JSON.stringify({ kind: "identify", workerId }));
   return ws;
 }
 
 function message(server: WorkerWebSocketServer, ws: SocketDouble, msg: unknown): void {
-  server.websocketHandlers().message(asBun(ws), JSON.stringify(msg));
+  server.websocketHandlers().message?.(asBun(ws), JSON.stringify(msg));
 }
 
 function asBun(ws: SocketDouble): ServerWebSocket<any> {

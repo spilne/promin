@@ -66,12 +66,7 @@ export interface CorrelationPair {
 }
 
 export type WarningType =
-  | "high_nulls"
-  | "high_cardinality"
-  | "constant"
-  | "duplicates"
-  | "high_correlation"
-  | "outliers";
+  "high_nulls" | "high_cardinality" | "constant" | "duplicates" | "high_correlation" | "outliers";
 
 export interface ProfileWarning {
   readonly severity: "info" | "warning" | "error";

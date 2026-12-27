@@ -58,8 +58,7 @@ export interface SecurityPrincipalRef {
 }
 
 export type AccessSubjectRef =
-  | SecurityPrincipalRef
-  | { readonly kind: "group"; readonly id: string };
+  SecurityPrincipalRef | { readonly kind: "group"; readonly id: string };
 
 export interface ProviderIdentity {
   readonly providerId: string;

@@ -1402,9 +1402,7 @@ function sessionFromRow(row: DbRow): SecuritySession {
 
 function auditFromRow(row: DbRow): SecurityAuditRecord {
   const metadata = row.metadata as
-    | Record<string, string | number | boolean | null>
-    | null
-    | undefined;
+    Record<string, string | number | boolean | null> | null | undefined;
   return freeze({
     id: row.id as string,
     namespaceId: row.namespace_id as string,

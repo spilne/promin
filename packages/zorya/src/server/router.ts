@@ -91,8 +91,7 @@ export type ResolvedProtectedRouteAccess = {
 }[SecurityResourceKind];
 
 export type ResolvedRouteAccess =
-  | ResolvedProtectedRouteAccess
-  | Exclude<RouteAccess, ProtectedRouteAccess>;
+  ResolvedProtectedRouteAccess | Exclude<RouteAccess, ProtectedRouteAccess>;
 
 export type DeclaredRouteHandler = (
   req: Request,

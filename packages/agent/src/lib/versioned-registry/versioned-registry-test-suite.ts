@@ -35,8 +35,7 @@ export interface VersionedRegistryFactory {
     readonly kind: RegistryKind<TBody, TFilter, TInput>;
     readonly clock: WallClock;
   }):
-    | VersionedRegistry<TBody, TFilter, TInput>
-    | Promise<VersionedRegistry<TBody, TFilter, TInput>>;
+    VersionedRegistry<TBody, TFilter, TInput> | Promise<VersionedRegistry<TBody, TFilter, TInput>>;
 }
 
 /** How a kind's conformance run builds bodies and filters. */

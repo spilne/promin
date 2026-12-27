@@ -47,7 +47,7 @@ async function fixture(): Promise<string> {
     JSON.stringify({
       name: "release-fixture",
       private: true,
-      packageManager: "bun@1.4.4",
+      packageManager: "bun@1.5.0",
       workspaces: ["packages/*"],
       scripts: {
         ci: "bun --version",

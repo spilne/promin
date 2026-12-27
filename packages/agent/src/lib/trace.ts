@@ -26,11 +26,7 @@ import type {
 } from "./guardrails/types.ts";
 
 export type TraceNode =
-  | TraceTurnNode
-  | TraceUserNode
-  | TraceAssistantNode
-  | TraceToolCallNode
-  | TraceSystemNode;
+  TraceTurnNode | TraceUserNode | TraceAssistantNode | TraceToolCallNode | TraceSystemNode;
 
 /**
  * One conversational turn — anchored on a user message (or initial

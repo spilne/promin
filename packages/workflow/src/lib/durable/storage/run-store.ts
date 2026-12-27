@@ -48,8 +48,7 @@ export interface CreateWorkflowParams extends FencedWrite {
 
 /** Answer of `createWorkflow`. */
 export type CreateWorkflowResult =
-  | { readonly created: true }
-  | { readonly created: false; readonly existing: WorkflowState };
+  { readonly created: true } | { readonly created: false; readonly existing: WorkflowState };
 
 /** Params of `findWorkflowByIdempotencyKey`. */
 export interface FindWorkflowByIdempotencyKeyParams {

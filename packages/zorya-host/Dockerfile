@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-ARG BUN_IMAGE=oven/bun:1.4.4-alpine
+ARG BUN_IMAGE=oven/bun:1.5.0-alpine
 
 FROM ${BUN_IMAGE} AS build
 WORKDIR /src

@@ -20,9 +20,7 @@
         "examples"
       ],
       "options": {
-        "typecheck": {
-          "targetName": "typecheck"
-        },
+        "typecheck": false,
         "build": {
           "targetName": "build"
         }
@@ -46,30 +44,20 @@
       ]
     },
     "typecheck": {
-      "dependsOn": [
-        "^typecheck"
-      ],
+      "executor": "nx:run-commands",
+      "cache": true,
+      "options": {
+        "command": "bun check",
+        "cwd": "{projectRoot}"
+      },
       "inputs": [
         "production",
         "^production",
         "{workspaceRoot}/tsconfig.base.json",
-        "{workspaceRoot}/bun.lock",
-        {
-          "dependentTasksOutputFiles": "**/*.d.ts",
-          "transitive": true
-        }
+        "{workspaceRoot}/package.json",
+        "{workspaceRoot}/bun.lock"
       ],
-      "outputs": [
-        "{projectRoot}/dist/**/*.d.ts",
-        "{projectRoot}/dist/**/*.d.ts.map",
-        "{projectRoot}/dist/*.tsbuildinfo",
-        "{projectRoot}/dist-examples/**/*.d.ts",
-        "{projectRoot}/dist-examples/**/*.d.ts.map",
-        "{projectRoot}/dist-examples/*.tsbuildinfo",
-        "{projectRoot}/dist-spec/**/*.d.ts",
-        "{projectRoot}/dist-spec/**/*.d.ts.map",
-        "{projectRoot}/dist-spec/*.tsbuildinfo"
-      ]
+      "outputs": []
     },
     "test": {
       "executor": "nx:run-commands",
@@ -93,36 +81,11 @@
         "{workspaceRoot}/.oxlintrc.json"
       ]
     },
-    "format": {
-      "executor": "nx:run-commands",
-      "options": {
-        "commands": [
-          "oxfmt -c .oxfmtrc.json {projectRoot}"
-        ],
-        "cwd": "{workspaceRoot}"
-      },
-      "inputs": [
-        "default",
-        "{workspaceRoot}/.oxfmtrc.json"
-      ]
-    },
-    "format-check": {
-      "executor": "nx:run-commands",
-      "options": {
-        "command": "oxfmt -c .oxfmtrc.check.json --check {projectRoot}",
-        "cwd": "{workspaceRoot}"
-      },
-      "inputs": [
-        "default",
-        "{workspaceRoot}/.oxfmtrc.check.json"
-      ]
-    },
     "ci": {
       "executor": "nx:noop",
       "dependsOn": [
         "typecheck",
         "lint",
-        "format-check",
         "test",
         "^ci"
       ]

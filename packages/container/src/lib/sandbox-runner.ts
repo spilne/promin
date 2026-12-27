@@ -7,13 +7,7 @@ import {
 } from "./sandbox-coordinator.ts";
 
 export type SandboxLifecycle =
-  | "requested"
-  | "started"
-  | "completed"
-  | "failed"
-  | "cancelled"
-  | "expired"
-  | "destroyed";
+  "requested" | "started" | "completed" | "failed" | "cancelled" | "expired" | "destroyed";
 
 export interface SandboxAuditEvent {
   at: string;

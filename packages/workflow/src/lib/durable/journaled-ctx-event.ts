@@ -181,8 +181,7 @@ export function makeWaitForEvent(
     })();
 
     return (yield { _tag: "Activity", name: `waitForEvent:${name}`, promise }) as
-      | T
-      | TimedSignalOutcome<T>;
+      T | TimedSignalOutcome<T>;
   }
 
   return waitForEvent as JournaledContext<unknown, unknown>["waitForEvent"];

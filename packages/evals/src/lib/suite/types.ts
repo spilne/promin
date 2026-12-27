@@ -90,12 +90,7 @@ export type ScorerSpec =
 
 /** The prebuilt LLM-judge scorers (`faithfulness`, …), all reference-free. */
 export type PackScorerSpecKind =
-  | "faithfulness"
-  | "hallucination"
-  | "answerRelevancy"
-  | "toxicity"
-  | "bias"
-  | "toolCallAccuracy";
+  "faithfulness" | "hallucination" | "answerRelevancy" | "toxicity" | "bias" | "toolCallAccuracy";
 
 /** The prebuilt LLM-judge scorer kinds a suite may name. */
 export const PACK_SCORER_SPEC_KINDS: ReadonlyArray<PackScorerSpecKind> = [

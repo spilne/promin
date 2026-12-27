@@ -45,7 +45,7 @@ function raw(
   ws: SocketDouble,
   frame: string | Buffer<ArrayBuffer>,
 ): void {
-  server.websocketHandlers().message(asBun(ws), frame);
+  server.websocketHandlers().message?.(asBun(ws), frame);
 }
 
 function asBun(ws: SocketDouble): ServerWebSocket<any> {

@@ -36,8 +36,7 @@ function asyncLocalStorageCtor(): AsyncLocalStorageCtor | null {
     return resolvedCtor;
   }
   const mod = g.process?.getBuiltinModule?.("node:async_hooks") as
-    | { readonly AsyncLocalStorage?: AsyncLocalStorageCtor }
-    | undefined;
+    { readonly AsyncLocalStorage?: AsyncLocalStorageCtor } | undefined;
   resolvedCtor = typeof mod?.AsyncLocalStorage === "function" ? mod.AsyncLocalStorage : null;
   return resolvedCtor;
 }

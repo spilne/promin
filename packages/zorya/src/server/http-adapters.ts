@@ -28,10 +28,13 @@ export function createZoryaNodeHandler(
     }
     const body = method === "GET" || method === "HEAD" ? undefined : Readable.toWeb(request);
     const result = await handle(
-      new Request(url, {
+      new Request(url.href, {
         method,
         headers,
-        ...(body !== undefined && { body: body as unknown as BodyInit, duplex: "half" as never }),
+        ...(body !== undefined && {
+          body: body as unknown as RequestInit["body"],
+          duplex: "half" as never,
+        }),
       }),
     );
     response.statusCode = result.status;

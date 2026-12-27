@@ -13,9 +13,7 @@ import { SystemWallClock, type WallClock } from "../shared/wall-clock.ts";
 // ---------------------------------------------------------------------------
 
 export type WorkflowResult<T> =
-  | WorkflowResult.Completed<T>
-  | WorkflowResult.Failed
-  | WorkflowResult.Skipped;
+  WorkflowResult.Completed<T> | WorkflowResult.Failed | WorkflowResult.Skipped;
 
 export namespace WorkflowResult {
   export interface Completed<T> {

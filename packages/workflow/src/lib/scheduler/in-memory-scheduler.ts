@@ -231,8 +231,8 @@ export class InMemoryScheduler implements Scheduler {
 
         if (config.paused) {
           // Check again after a while; the next step picks up a resume.
-          return wallClockSleep({ clock, ms: PAUSED_RECHECK_MS }).map(
-            (): ScheduleStep => (current() ? [null, tickNumber] : null),
+          return wallClockSleep({ clock, ms: PAUSED_RECHECK_MS }).map((): ScheduleStep =>
+            current() ? [null, tickNumber] : null,
           );
         }
 

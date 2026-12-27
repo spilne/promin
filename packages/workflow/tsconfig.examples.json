@@ -1,7 +1,6 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "baseUrl": ".",
     "rootDir": "examples",
     "outDir": "dist-examples",
     "tsBuildInfoFile": "dist-examples/tsconfig.examples.tsbuildinfo",

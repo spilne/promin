@@ -3,12 +3,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { DashboardLoginIdentity } from "../../server/security/index.ts";
 
 export type FakeTokenMode =
-  | "wrong-key"
-  | "wrong-issuer"
-  | "wrong-audience"
-  | "expired"
-  | "missing-exp"
-  | "valid";
+  "wrong-key" | "wrong-issuer" | "wrong-audience" | "expired" | "missing-exp" | "valid";
 
 interface Authorization {
   readonly identity: DashboardLoginIdentity;
@@ -92,7 +87,7 @@ export async function startFakeOidcIssuer(
         const callback = new URL(redirectUri);
         callback.searchParams.set("code", code);
         callback.searchParams.set("state", state);
-        return Response.redirect(callback, 302);
+        return Response.redirect(callback.href, 302);
       }
       if (url.pathname === "/token" && req.method === "POST") {
         const body = new URLSearchParams(await req.text());

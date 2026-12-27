@@ -66,7 +66,7 @@ export async function readSseBody(params: {
  */
 export async function readSse(params: {
   url: string;
-  headers?: HeadersInit;
+  headers?: RequestInit["headers"];
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   onMessage: (message: SseMessage) => void;
@@ -90,7 +90,7 @@ export async function readSse(params: {
 export function subscribeSse(params: {
   url: string;
   /** Read per connection so a key entered later is picked up. */
-  headers?: () => HeadersInit;
+  headers?: () => RequestInit["headers"];
   onMessage: (message: SseMessage) => void;
   shouldReconnect?: () => boolean;
   initialRetryDelayMs?: number;
@@ -150,7 +150,7 @@ export async function readResumableSse(params: {
   start: { url: string; init: RequestInit };
   resumeUrl: string;
   /** Read per connection so a key entered later is picked up. */
-  headers?: () => HeadersInit;
+  headers?: () => RequestInit["headers"];
   signal: AbortSignal;
   isTerminal: (message: SseMessage) => boolean;
   onMessage: (message: SseMessage) => void;

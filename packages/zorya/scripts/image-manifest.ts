@@ -85,8 +85,7 @@ for (const name of IMAGE_WORKSPACES) {
 function dropOptionalPeersOutsideImage(manifest: Record<string, unknown>): void {
   const peers = manifest["peerDependencies"] as Record<string, string> | undefined;
   const meta = manifest["peerDependenciesMeta"] as
-    | Record<string, { optional?: boolean }>
-    | undefined;
+    Record<string, { optional?: boolean }> | undefined;
   if (!peers) return;
   const inImage = new Set<string>(IMAGE_WORKSPACES.map((name) => `@promin/${name}`));
   for (const name of Object.keys(peers)) {

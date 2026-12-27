@@ -23,9 +23,7 @@ export type PromptInjectionInputOptions = PromptInjectionBaseOptions & { stage?:
 export type PromptInjectionStreamOptions = PromptInjectionBaseOptions & { stage: "stream" };
 export type PromptInjectionOutputOptions = PromptInjectionBaseOptions & { stage: "output" };
 export type PromptInjectionGuardrailOptions =
-  | PromptInjectionInputOptions
-  | PromptInjectionStreamOptions
-  | PromptInjectionOutputOptions;
+  PromptInjectionInputOptions | PromptInjectionStreamOptions | PromptInjectionOutputOptions;
 
 export function promptInjectionGuardrail(
   options?: PromptInjectionInputOptions,

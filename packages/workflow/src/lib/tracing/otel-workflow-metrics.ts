@@ -239,8 +239,7 @@ export function createOpenTelemetryWorkflowMetrics(
   if (starts) {
     const clock = options.clock ?? SystemWallClock;
     let last:
-      | { readonly at: number; readonly read: Promise<WorkflowStartQueueMetrics[]> }
-      | undefined;
+      { readonly at: number; readonly read: Promise<WorkflowStartQueueMetrics[]> } | undefined;
     const read = (): Promise<WorkflowStartQueueMetrics[]> => {
       const now = clock.currentTimeMs();
       if (last && now - last.at < QUEUE_READ_REUSE_MS) return last.read;
