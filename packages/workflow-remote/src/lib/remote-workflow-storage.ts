@@ -147,8 +147,7 @@ export class RemoteWorkflowStorage
       // the same way they would for an in-process storage.
       if (envelope.errorTag) {
         const decoded = (envelope.errorFields ? WIRE_CODEC.decode(envelope.errorFields) : {}) as
-          | Record<string, unknown>
-          | undefined;
+          Record<string, unknown> | undefined;
         const tagged = Object.assign(
           new Error(envelope.error),
           { _tag: envelope.errorTag },

@@ -42,11 +42,8 @@ function pMaybeFail<T>(
   ok: T,
   opts: { minMs: number; maxMs: number; failRate: number; msg: string },
 ): Eff<T, Throws<FulfillmentError>> {
-  return pSleep(delay(opts.minMs, opts.maxMs)).flatMap(
-    (): Eff<T, Throws<FulfillmentError>> =>
-      Math.random() < opts.failRate
-        ? fail(new FulfillmentError({ message: opts.msg }))
-        : succeed(ok),
+  return pSleep(delay(opts.minMs, opts.maxMs)).flatMap((): Eff<T, Throws<FulfillmentError>> =>
+    Math.random() < opts.failRate ? fail(new FulfillmentError({ message: opts.msg })) : succeed(ok),
   );
 }
 

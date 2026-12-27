@@ -94,9 +94,7 @@ export interface McpEndpointWorkflowBinding {
 
 /** One thing an endpoint exposes. */
 export type McpEndpointBinding =
-  | McpEndpointToolBinding
-  | McpEndpointAgentBinding
-  | McpEndpointWorkflowBinding;
+  McpEndpointToolBinding | McpEndpointAgentBinding | McpEndpointWorkflowBinding;
 
 export type McpEndpointBindingKind = McpEndpointBinding["kind"];
 

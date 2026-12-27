@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # Build from the repository root: docker build -f examples/slack-agent/Dockerfile .
-ARG BUN_IMAGE=oven/bun:1.4.4-alpine
+ARG BUN_IMAGE=oven/bun:1.5.0-alpine
 
 # Only what decides which packages are installed, so that a change of code installs nothing.
 FROM ${BUN_IMAGE} AS manifests

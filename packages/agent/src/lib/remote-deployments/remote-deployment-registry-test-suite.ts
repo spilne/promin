@@ -20,8 +20,7 @@ export interface RemoteDeploymentRegistryHarness {
 
 /** Builds a fresh, empty registry harness. */
 export type RemoteDeploymentRegistryFactory = () =>
-  | RemoteDeploymentRegistryHarness
-  | Promise<RemoteDeploymentRegistryHarness>;
+  RemoteDeploymentRegistryHarness | Promise<RemoteDeploymentRegistryHarness>;
 
 export function remoteDeploymentRegistryTestSuite(factory: RemoteDeploymentRegistryFactory) {
   async function make(): Promise<RemoteDeploymentRegistryHarness> {

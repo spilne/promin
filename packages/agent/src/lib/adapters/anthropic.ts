@@ -45,8 +45,7 @@ interface AnthropicContentBlock {
 }
 
 type AnthropicMediaSource =
-  | { type: "base64"; media_type: string; data: string }
-  | { type: "url"; url: string };
+  { type: "base64"; media_type: string; data: string } | { type: "url"; url: string };
 
 interface AnthropicResponse {
   content: AnthropicContentBlock[];
@@ -79,9 +78,7 @@ interface SSEContentBlockStart {
   type: "content_block_start";
   index: number;
   content_block:
-    | { type: "text" }
-    | { type: "thinking" }
-    | { type: "tool_use"; id: string; name: string };
+    { type: "text" } | { type: "thinking" } | { type: "tool_use"; id: string; name: string };
 }
 interface SSEContentBlockDelta {
   type: "content_block_delta";

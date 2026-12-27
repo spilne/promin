@@ -320,11 +320,7 @@ export interface EpisodeListParams {
    * right episodes; without a positive `halfLifeMs` it equals `salienceDesc`.
    */
   readonly order?:
-    | "salienceDesc"
-    | "decayedSalienceDesc"
-    | "createdDesc"
-    | "occurredDesc"
-    | "sourceRangeDesc";
+    "salienceDesc" | "decayedSalienceDesc" | "createdDesc" | "occurredDesc" | "sourceRangeDesc";
   /** Half-life for `decayedSalienceDesc`, in ms. */
   readonly halfLifeMs?: number;
   /** Age reference for `decayedSalienceDesc`, epoch ms. Defaults to the store clock. */

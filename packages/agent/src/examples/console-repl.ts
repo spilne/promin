@@ -27,8 +27,7 @@ export async function dispatchCommand(commands: ReplCommand[], input: string): P
 // ---- :tool direct-call ----
 
 export type DirectCallResult =
-  | { ok: true; title: string; lines: string[] }
-  | { ok: false; error: string };
+  { ok: true; title: string; lines: string[] } | { ok: false; error: string };
 
 /**
  * Handles the `:toolName [json]` REPL syntax.

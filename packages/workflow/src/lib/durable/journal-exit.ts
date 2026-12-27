@@ -50,8 +50,7 @@ export function timedOutSignalExitValue(): unknown {
 
 /** Decoded outcome of a completed signal entry. */
 export type SignalOutcome =
-  | { readonly kind: "delivered"; readonly value: unknown }
-  | { readonly kind: "timeout" };
+  { readonly kind: "delivered"; readonly value: unknown } | { readonly kind: "timeout" };
 
 /**
  * Decode a signal entry's stored success value. Throws when the value is

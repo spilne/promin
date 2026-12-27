@@ -232,7 +232,8 @@ describe("leadership-triggered, orphan-only recovery", () => {
     storage.createWorkflow = (p) => (creates++, create(p));
     const lock = storage.tryLock.bind(storage);
     storage.tryLock = ({ workflowId: id, lockDurationMs: ms }) => (
-      locks++, lock({ workflowId: id, lockDurationMs: ms })
+      locks++,
+      lock({ workflowId: id, lockDurationMs: ms })
     );
 
     const loop = runner.startLoop();

@@ -46,11 +46,7 @@ export const MAX_MCP_TOOL_NAME_CHARS = 128;
 
 /** Why a server tool was left out. */
 export type McpSkipCode =
-  | "invalid_name"
-  | "schema_too_large"
-  | "schema_unusable"
-  | "name_taken"
-  | "too_many_tools";
+  "invalid_name" | "schema_too_large" | "schema_unusable" | "name_taken" | "too_many_tools";
 
 /** A server tool that could not be exposed, and why. */
 export interface SkippedMcpTool {

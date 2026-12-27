@@ -13,7 +13,7 @@ import { packageVersion, renderTemplate, type TemplateVariables } from "./templa
  */
 export const THIRD_PARTY_VERSIONS = {
   zodVersion: "^4.6.6",
-  typesBunVersion: "^1.3.3",
+  typesBunVersion: "^1.5.0",
   typescriptVersion: "~5.9.2",
 } as const;
 

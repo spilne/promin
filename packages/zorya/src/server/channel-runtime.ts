@@ -38,11 +38,7 @@ export interface ChannelIdentityKey {
 }
 
 export type ChannelEventTerminalStatus =
-  | "unlinked"
-  | "refused_sender"
-  | "refused_identity"
-  | "permission_denied"
-  | "invoked";
+  "unlinked" | "refused_sender" | "refused_identity" | "permission_denied" | "invoked";
 
 export type ChannelEventRetryableStatus = "security_failed" | "audit_failed" | "invoke_failed";
 
@@ -85,8 +81,7 @@ export interface ChannelStateStore {
 }
 
 export type ChannelKnowledgeAudience =
-  | { readonly kind: "effective-user" }
-  | { readonly kind: "org-wide-only" };
+  { readonly kind: "effective-user" } | { readonly kind: "org-wide-only" };
 
 export interface ChannelTurnInvocation {
   readonly channelId: string;

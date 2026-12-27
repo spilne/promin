@@ -130,18 +130,14 @@
     "targets": {
       "typecheck": {
         "dependsOn": [
-          "^typecheck",
           "typecheck-ui",
           "typecheck-e2e"
         ]
       },
       "typecheck-e2e": {
         "executor": "nx:run-commands",
-        "dependsOn": [
-          "^typecheck"
-        ],
         "options": {
-          "command": "bunx tsc -p tsconfig.e2e.json --noEmit",
+          "command": "bun check -p tsconfig.e2e.json",
           "cwd": "{projectRoot}"
         },
         "cache": true,
@@ -149,21 +145,14 @@
           "default",
           "^production",
           "{workspaceRoot}/tsconfig.base.json",
-          "{workspaceRoot}/bun.lock",
-          {
-            "dependentTasksOutputFiles": "**/*.d.ts",
-            "transitive": true
-          }
+          "{workspaceRoot}/bun.lock"
         ],
         "outputs": []
       },
       "typecheck-ui": {
         "executor": "nx:run-commands",
-        "dependsOn": [
-          "^typecheck"
-        ],
         "options": {
-          "command": "bunx tsc -p tsconfig.ui.json --noEmit",
+          "command": "bun check -p tsconfig.ui.json",
           "cwd": "{projectRoot}"
         },
         "cache": true,
@@ -171,11 +160,7 @@
           "production",
           "^production",
           "{workspaceRoot}/tsconfig.base.json",
-          "{workspaceRoot}/bun.lock",
-          {
-            "dependentTasksOutputFiles": "**/*.d.ts",
-            "transitive": true
-          }
+          "{workspaceRoot}/bun.lock"
         ],
         "outputs": []
       },
@@ -188,8 +173,6 @@
         }
       },
       "lint": {},
-      "format": {},
-      "format-check": {},
       "ci": {},
       "build-ui": {
         "executor": "nx:run-commands",

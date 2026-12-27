@@ -29,7 +29,7 @@ export const ORG_KNOWLEDGE_BASE: ReadonlyMap<string, KnowledgeDoc> = new Map<str
 - Runtime: Bun
 - Language: TypeScript (strict)
 - Framework: perfect for FP/concurrency, Zod for validation
-- Linting: oxlint, formatting: oxfmt
+- Linting: oxlint, formatting: bun fmt
 - Monorepo: Nx
 
 ## Working hours
@@ -195,7 +195,7 @@ n/a — greenfield.
 5. Is it readable? Could a new hire understand the WHY in 6 months?
 
 ## Don't
-- Bikeshed style. We have oxlint + oxfmt for that.
+- Bikeshed style. We have oxlint + bun fmt for that.
 - Block on personal preference. Cite a written convention or accept the author's choice.
 - LGTM without reading. The "Approve" button is a signature.`,
     },

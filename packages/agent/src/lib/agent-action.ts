@@ -893,28 +893,26 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             `plan-${step}`,
             async () => ({
               ...(config.toolPolicy && { policy: true }),
-              tools: Object.entries(resolveTools(config)).map(
-                ([name, t]): ToolSnapshotEntry => ({
-                  name,
-                  // Elevated tools are approval-gated by definition. Journal
-                  // that boundary even when an author omitted the redundant
-                  // flag, so replay can never observe a live config downgrade.
-                  requireApproval: t.kind === "elevated" || mayNeedApproval(t),
-                  idempotent: t.idempotent === true,
-                  delegated: t.delegation !== undefined,
-                  elevated: t.kind === "elevated",
-                  secrets: t.usesSecrets === true,
-                  ...(t.revalidate !== undefined && { revalidate: true }),
-                  // A tool that needs approval is taken to change things too,
-                  // so one that forgot `affects` still holds the screen.
-                  ...((t.affects !== undefined || mayNeedApproval(t) || t.kind === "elevated") && {
-                    writes: true,
-                  }),
-                  ...(t.clientEffects !== undefined && { effects: true }),
-                  ...(config.toolSearch &&
-                    !config.toolSearch.always.includes(name) && { deferred: true }),
+              tools: Object.entries(resolveTools(config)).map(([name, t]): ToolSnapshotEntry => ({
+                name,
+                // Elevated tools are approval-gated by definition. Journal
+                // that boundary even when an author omitted the redundant
+                // flag, so replay can never observe a live config downgrade.
+                requireApproval: t.kind === "elevated" || mayNeedApproval(t),
+                idempotent: t.idempotent === true,
+                delegated: t.delegation !== undefined,
+                elevated: t.kind === "elevated",
+                secrets: t.usesSecrets === true,
+                ...(t.revalidate !== undefined && { revalidate: true }),
+                // A tool that needs approval is taken to change things too,
+                // so one that forgot `affects` still holds the screen.
+                ...((t.affects !== undefined || mayNeedApproval(t) || t.kind === "elevated") && {
+                  writes: true,
                 }),
-              ),
+                ...(t.clientEffects !== undefined && { effects: true }),
+                ...(config.toolSearch &&
+                  !config.toolSearch.always.includes(name) && { deferred: true }),
+              })),
               compaction:
                 config.compaction &&
                 (ineffectiveAt === undefined ||
@@ -1210,13 +1208,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
             if (decision && !decision.continue) {
               const text = response.content ?? "";
               if (calls.length > 0) {
-                record(
-                  ...skippedResults(calls, "Not run: the turn was stopped."),
-                  {
-                    role: "assistant",
-                    content: text || "(stopped)",
-                  },
-                );
+                record(...skippedResults(calls, "Not run: the turn was stopped."), {
+                  role: "assistant",
+                  content: text || "(stopped)",
+                });
               }
               outcome = { answer: text, finishReason: "stop" };
               break;
@@ -1242,13 +1237,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
               : undefined;
           if (callsOverrun) {
             budgetHit = { ...callsOverrun, step };
-            record(
-              ...skippedResults(calls, BUDGET_SKIPPED),
-              {
-                role: "assistant",
-                content: BUDGET_EXCEEDED_ANSWER,
-              },
-            );
+            record(...skippedResults(calls, BUDGET_SKIPPED), {
+              role: "assistant",
+              content: BUDGET_EXCEEDED_ANSWER,
+            });
             outcome = { answer: BUDGET_EXCEEDED_ANSWER, finishReason: "budget_exceeded" };
             break;
           }
@@ -1300,13 +1292,10 @@ export function agentAction(config: AgentActionConfig<any>): Workflow<AgentInput
           // ---- the model ignored a forced text round: close it out ----
           if (roundMode === "force-answer") {
             const text = response.content?.trim() ? response.content : STALLED_ANSWER;
-            record(
-              ...skippedResults(calls, "Not run: tools are disabled for the final answer."),
-              {
-                role: "assistant",
-                content: text,
-              },
-            );
+            record(...skippedResults(calls, "Not run: tools are disabled for the final answer."), {
+              role: "assistant",
+              content: text,
+            });
             outcome = { answer: text, finishReason: "stalled" };
             break;
           }

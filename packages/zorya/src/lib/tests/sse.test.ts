@@ -14,7 +14,7 @@ function makeWorkflows(storage: InMemoryWorkflowStorage) {
 }
 
 async function readSseLines(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
+  reader: Pick<ReadableStreamDefaultReader<Uint8Array>, "read">,
   decoder: TextDecoder,
   max: number,
   timeoutMs: number,

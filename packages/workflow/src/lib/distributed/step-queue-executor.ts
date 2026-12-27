@@ -380,8 +380,7 @@ export class StepQueueExecutor implements StepExecutor {
     let outcome: AttemptOutcome | undefined;
     // The throttle episode being reported to the tracer, if any.
     let throttle:
-      | { readonly ref: ThrottleRef; readonly groupName: string; readonly since: Date }
-      | undefined;
+      { readonly ref: ThrottleRef; readonly groupName: string; readonly since: Date } | undefined;
     const endThrottle = () => {
       if (throttle === undefined || this.tracer === undefined) return;
       const now = this.clock.now();

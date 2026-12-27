@@ -4,7 +4,7 @@ Project-level instructions for AI agents working on this codebase.
 
 ## Project Overview
 
-**Nx monorepo** with **Bun** runtime, **perfect** (`@spilne/perfect-core`) for effects, streams and concurrency, and **Zod** validation. Linting via **oxlint**, formatting via **oxfmt**.
+**Nx monorepo** with **Bun** runtime, **perfect** (`@spilne/perfect-core`) for effects, streams and concurrency, and **Zod** validation. Linting via **oxlint**, type checking via **`bun check`**, formatting via **`bun fmt`**.
 
 ### Directory Layout
 
@@ -146,7 +146,9 @@ bun nx run @promin/workflow:typecheck
 bun nx run @promin/data:typecheck
 ```
 
-A package's `typecheck` (`tsc --build` on its `tsconfig.json`) covers
+`tsc` only builds the published files: `bun check` writes none.
+
+A package's `typecheck` (`bun check` on its `tsconfig.json`) covers
 `tsconfig.lib.json` (published source), `tsconfig.spec.json` (tests,
 `tests/` helpers, benches, type fixtures, scripts) and, where the package
 has them, `tsconfig.examples.json`; zorya adds its dashboard and e2e
@@ -181,4 +183,5 @@ dashboard; browser code imports `@promin/agent/browser`, never the
 | FP/Concurrency | perfect (`@spilne/perfect-core`) |
 | Monorepo       | Nx                               |
 | Linting        | oxlint                           |
-| Formatting     | oxfmt                            |
+| Type checking  | `bun check`                      |
+| Formatting     | `bun fmt`                        |

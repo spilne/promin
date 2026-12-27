@@ -968,7 +968,8 @@ describe("Coordinator recovery — resume workflows after process restart", () =
       storage,
       stepQueue: Object.assign(Object.create(queue) as InMemoryStepQueue, {
         enqueue: (p: Parameters<InMemoryStepQueue["enqueue"]>[0]) => (
-          adoptedEnqueues++, enqueue(p)
+          adoptedEnqueues++,
+          enqueue(p)
         ),
       }),
       pollIntervalMs: 1_000,

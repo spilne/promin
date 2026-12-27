@@ -7,7 +7,7 @@ only after a `vX.Y.Z` tag is pushed.
 
 ## Setup
 
-Use Bun 1.4.4 and Node 22.23.5, then run `bun install --frozen-lockfile`.
+Use Bun 1.5.0 and Node 22.23.5, then run `bun install --frozen-lockfile`.
 Docker must be available for Postgres/Redis integration tests. Select GitHub
 Actions as the GitHub Pages source.
 

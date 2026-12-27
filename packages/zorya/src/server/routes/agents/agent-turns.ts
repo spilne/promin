@@ -478,8 +478,7 @@ export type TurnFrames =
 
 /** A started (or attached) thread turn stream, or the refusal to answer instead. */
 export type ThreadTurnStreamOutcome =
-  | TurnFrames
-  | { readonly kind: "refused"; readonly response: Response };
+  TurnFrames | { readonly kind: "refused"; readonly response: Response };
 
 /**
  * One streamed thread turn, as `POST /api/agents/:id/threads/:threadId/stream`

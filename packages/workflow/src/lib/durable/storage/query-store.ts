@@ -16,12 +16,7 @@ import type {
  * haven't finished yet.
  */
 export type WorkflowOrderBy =
-  | "createdAt"
-  | "startedAt"
-  | "completedAt"
-  | "duration"
-  | "status"
-  | "name";
+  "createdAt" | "startedAt" | "completedAt" | "duration" | "status" | "name";
 
 /**
  * Row filters shared by `listWorkflows`, `listWorkflowSummaries` and

@@ -710,8 +710,7 @@ export type JournaledStepBody<Input, Prev, Output> = (
 
 /** Tagged outcome returned by `ctx.signal(name, { timeout })`. */
 export type TimedSignalOutcome<T> =
-  | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: "timeout" };
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: "timeout" };
 
 /**
  * Executes a child workflow inline for `ctx.child`. The runner supplies it

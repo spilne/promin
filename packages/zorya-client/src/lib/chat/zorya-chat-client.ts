@@ -40,8 +40,7 @@ import { readSseMessages, type SseMessage } from "./sse.ts";
 
 /** Headers sent with every request, or a function giving them per request (e.g. a fresh token). */
 export type ChatHeaders =
-  | Record<string, string>
-  | (() => Record<string, string> | Promise<Record<string, string>>);
+  Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
 
 /** The `fetch` the client calls; the global `fetch` is one. */
 export type ChatFetch = (input: string, init?: RequestInit) => Promise<Response>;

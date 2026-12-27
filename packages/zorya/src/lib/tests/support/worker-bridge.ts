@@ -75,7 +75,7 @@ export function bridgedWebSocket(params: {
       });
     }
     send(text: string): void {
-      handlers.message(this.serverSide, text);
+      handlers.message?.(this.serverSide, text);
     }
     close(): void {
       this.shut();

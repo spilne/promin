@@ -40,7 +40,7 @@ function webpSize(params: { view: DataView; kind: string }): { width: number; he
 }
 
 function jpegInfo(view: DataView): ImageInfo | null {
-  for (let at = 2; view.getUint8(at) === 0xff; ) {
+  for (let at = 2; view.getUint8(at) === 0xff;) {
     const marker = view.getUint8(at + 1);
     // The frame headers, without the tables that share their range.
     const isFrame = marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker);

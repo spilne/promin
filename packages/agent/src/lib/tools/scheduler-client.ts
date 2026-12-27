@@ -57,8 +57,7 @@ export interface SchedulerSummary {
 
 /** Outcome of `SchedulerClient.create`. */
 export type SchedulerCreateResult =
-  | { readonly created: true; readonly id: string }
-  | { readonly created: false };
+  { readonly created: true; readonly id: string } | { readonly created: false };
 
 export interface SchedulerClient {
   /**

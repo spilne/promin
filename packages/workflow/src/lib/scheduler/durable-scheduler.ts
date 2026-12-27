@@ -356,17 +356,15 @@ export class DurableScheduler implements Scheduler {
       const occurrences = params.occurrences(config);
       if (occurrences.length === 0) return [];
       const now = this.clock.now();
-      const ticks = occurrences.map(
-        (scheduledAt, i): ScheduleTick => ({
-          scheduleId,
-          scheduleName: config.name,
-          scheduledAt,
-          firedAt: now,
-          incarnation: state.incarnation,
-          tickNumber: state.tickCount + i,
-          metadata: config.metadata,
-        }),
-      );
+      const ticks = occurrences.map((scheduledAt, i): ScheduleTick => ({
+        scheduleId,
+        scheduleName: config.name,
+        scheduledAt,
+        firedAt: now,
+        incarnation: state.incarnation,
+        tickNumber: state.tickCount + i,
+        metadata: config.metadata,
+      }));
       const { conflicts } = await this.storage.commitPoll({
         updates: [
           {
@@ -411,9 +409,10 @@ export class DurableScheduler implements Scheduler {
 
       const afterBatch = (batch: PollBatch): Eff<LoopStep> =>
         this.commitEff({ batch, acked: batch.ticks.length }).flatMap(() =>
-          this.sleep(this.pollIntervalMs).map(
-            (): LoopStep => [null, { kind: "poll", failures: 0 }],
-          ),
+          this.sleep(this.pollIntervalMs).map((): LoopStep => [
+            null,
+            { kind: "poll", failures: 0 },
+          ]),
         );
 
       const step = (state: LoopState): Eff<LoopStep> =>
@@ -435,9 +434,10 @@ export class DurableScheduler implements Scheduler {
           return this.pollEff(scheduleId).flatMap((result): Eff<LoopStep> => {
             if (!result.ok) {
               const failures = state.failures + 1;
-              return this.sleep(this.errorBackoffMs(failures)).map(
-                (): LoopStep => [null, { kind: "poll", failures }],
-              );
+              return this.sleep(this.errorBackoffMs(failures)).map((): LoopStep => [
+                null,
+                { kind: "poll", failures },
+              ]);
             }
             const batch = result.batch;
             if (batch.ticks.length === 0) return afterBatch(batch);
@@ -609,8 +609,7 @@ interface PollBatch {
 }
 
 type LoopState =
-  | { kind: "poll"; failures: number }
-  | { kind: "emit"; batch: PollBatch; index: number };
+  { kind: "poll"; failures: number } | { kind: "emit"; batch: PollBatch; index: number };
 
 /** One unfold step: a tick (or nothing) and the next state. The loop never ends by itself. */
 type LoopStep = [ScheduleTick | null, LoopState];

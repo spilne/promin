@@ -140,7 +140,7 @@ export function stepsFrom(params: {
     );
   }
   const reset = new Set<string>([fromStep]);
-  for (let grew = true; grew; ) {
+  for (let grew = true; grew;) {
     grew = false;
     for (const step of steps) {
       if (!reset.has(step.name) && step.dependsOn.some((d) => reset.has(d))) {

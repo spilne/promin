@@ -628,7 +628,7 @@ describe("OIDC security module", () => {
     callback.searchParams.set("state", "attacker-state");
 
     const response = await env.router.handle(
-      new Request(callback, { headers: { cookie: stateCookie } }),
+      new Request(callback.href, { headers: { cookie: stateCookie } }),
     );
     expect(response.status).toBe(400);
     expect(await errorCode(response)).toBe("invalid_state");

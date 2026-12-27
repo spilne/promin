@@ -37,9 +37,7 @@ export interface RoleDefinition {
    * the agent runs on memory cascade alone.
    */
   readonly systemPrompt:
-    | string
-    | { readonly base: string; readonly layers?: ReadonlyArray<string> }
-    | null;
+    string | { readonly base: string; readonly layers?: ReadonlyArray<string> } | null;
   /** Tool names the host must have wired (same contract as the agent recipe). */
   readonly tools: ReadonlyArray<string>;
   /**

@@ -33,7 +33,7 @@
 # every background service has started. /api/health is plain liveness.
 # ---------------------------------------------------------------------------
 
-ARG BUN_IMAGE=oven/bun:1.3.12-alpine
+ARG BUN_IMAGE=oven/bun:1.5.0-alpine
 
 # --- build: full install, UI bundle, runtime manifest -----------------------
 FROM ${BUN_IMAGE} AS build
@@ -45,7 +45,8 @@ COPY package.json bun.lock tsconfig.base.json tsconfig.json nx.json ./
 COPY packages ./packages
 COPY examples ./examples
 
-RUN bun install --frozen-lockfile
+# Nothing here needs a native module, and duckdb has no prebuilt one for Bun.
+RUN bun install --frozen-lockfile --ignore-scripts
 # Outputs packages/zorya/dist/public/.
 RUN bun run build:ui
 # Manifests of the runtime workspaces, without dev dependencies.

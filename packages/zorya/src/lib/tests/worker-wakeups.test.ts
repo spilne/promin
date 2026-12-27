@@ -61,12 +61,13 @@ function deploy() {
   });
   /** Every control socket opened, oldest first. */
   const opened: WebSocket[] = [];
-  class WebSocketImpl extends Bridged {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols);
-      opened.push(this);
-    }
-  }
+  const WebSocketImpl = new Proxy(Bridged, {
+    construct(target, args) {
+      const socket: WebSocket = Reflect.construct(target, args);
+      opened.push(socket);
+      return socket;
+    },
+  });
 
   const worker = (params: {
     workflows: Workflow<unknown, unknown>[];

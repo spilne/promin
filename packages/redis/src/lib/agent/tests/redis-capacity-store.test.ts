@@ -74,23 +74,21 @@ redisDescribe("RedisCapacityStore", (ctx) => {
 function scripted(): { slots: LLMProvider[]; calls: number[]; rateLimitNext(i: number): void } {
   const calls: number[] = [];
   let failing: number | undefined;
-  const slots = [0, 1].map(
-    (i): LLMProvider => ({
-      chat: async () => {
-        if (failing === i) {
-          failing = undefined;
-          throw new LLMHttpError({
-            status: 429,
-            provider: "openai",
-            body: "",
-            retryAfterMs: 60_000,
-          });
-        }
-        calls.push(i);
-        return { content: `slot ${i}`, finishReason: "stop" };
-      },
-    }),
-  );
+  const slots = [0, 1].map((i): LLMProvider => ({
+    chat: async () => {
+      if (failing === i) {
+        failing = undefined;
+        throw new LLMHttpError({
+          status: 429,
+          provider: "openai",
+          body: "",
+          retryAfterMs: 60_000,
+        });
+      }
+      calls.push(i);
+      return { content: `slot ${i}`, finishReason: "stop" };
+    },
+  }));
   return {
     slots,
     calls,

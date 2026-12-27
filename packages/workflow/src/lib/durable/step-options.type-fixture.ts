@@ -80,9 +80,9 @@ export const _parallelOk = base.parallel(
   },
 );
 
-// @ts-expect-error — block-level onFailure: each branch has its own result type
 base.parallel(
   "p",
+  // @ts-expect-error — block-level onFailure: each branch has its own result type
   { a: () => succeed(1), b: () => succeed("s") },
   { onFailure: { fallback: () => ({ a: 0, b: "" }) } },
 );
@@ -93,9 +93,9 @@ base.parallel("p", { a: () => succeed(1) }, { compensate: () => succeed(undefine
 // @ts-expect-error — block-level skipWhen: skip a branch instead
 base.parallel("p", { a: () => succeed(1) }, { skipWhen: () => true });
 
-// @ts-expect-error — a branch fallback must return that branch's output (number)
 base.parallel(
   "p",
+  // @ts-expect-error — a branch fallback must return that branch's output (number)
   { a: () => succeed(1) },
   { branches: { a: { onFailure: { fallback: () => "zero" } } } },
 );

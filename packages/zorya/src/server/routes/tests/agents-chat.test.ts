@@ -456,7 +456,10 @@ describe("chat route — requests", () => {
 /** A `fetch` (the AI SDK transport's option type) that answers from the in-process server. */
 function serverFetch(server: { handle(req: Request): Promise<Response> }): typeof fetch {
   return Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => server.handle(new Request(input, init)),
+    async (input: Request | string | URL, init?: RequestInit) =>
+      server.handle(
+        input instanceof Request ? new Request(input, init) : new Request(String(input), init),
+      ),
     { preconnect: globalThis.fetch.preconnect },
   );
 }

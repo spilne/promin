@@ -146,12 +146,7 @@ export class NamespaceExistsError extends TaggedError("NamespaceExistsError")<{
 
 /** Which input field failed validation. */
 export type NamespaceField =
-  | "id"
-  | "displayName"
-  | "description"
-  | "status"
-  | "capabilities"
-  | "metadata";
+  "id" | "displayName" | "description" | "status" | "capabilities" | "metadata";
 
 export class InvalidNamespaceError extends TaggedError("InvalidNamespaceError")<{
   readonly field: NamespaceField;

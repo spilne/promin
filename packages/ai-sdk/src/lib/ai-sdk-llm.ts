@@ -137,15 +137,13 @@ export function aiSdkLLM(model: LanguageModelV4, options: AiSdkLLMOptions = {}):
       ...(params.temperature !== undefined && { temperature: params.temperature }),
       ...(params.tools &&
         params.tools.length > 0 && {
-          tools: params.tools.map(
-            (t): LanguageModelV4FunctionTool => ({
-              type: "function",
-              name: t.name,
-              description: t.description,
-              // promin tool parameters are JSON Schema objects (`tool-json-schema.ts`).
-              inputSchema: t.parameters as LanguageModelV4FunctionTool["inputSchema"],
-            }),
-          ),
+          tools: params.tools.map((t): LanguageModelV4FunctionTool => ({
+            type: "function",
+            name: t.name,
+            description: t.description,
+            // promin tool parameters are JSON Schema objects (`tool-json-schema.ts`).
+            inputSchema: t.parameters as LanguageModelV4FunctionTool["inputSchema"],
+          })),
           toolChoice: toToolChoice(params.toolChoice ?? "auto"),
         }),
       ...(reasoning !== undefined && { reasoning }),
