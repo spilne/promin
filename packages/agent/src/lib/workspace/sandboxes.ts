@@ -148,6 +148,9 @@ export class Sandboxes implements AgentAbility {
     readonly name: string;
     readonly thread: FileThread;
   }): Promise<SandboxSnapshot> {
+    // The model may have started a call that writes at the same time as the job.
+    const open = this.threads.get(threadKey(params.thread))?.workspaces.get(params.name);
+    await (await open?.catch(() => undefined))?.settled();
     await this.create(params);
     const record = (await this.config.store.get({ id: workspaceId(params) }))!;
     const { image, baseCommit, checkpoint, files } = record;

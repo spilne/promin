@@ -112,14 +112,8 @@ export function createWorkspaceTools(config: WorkspaceToolsConfig): AgentTool[] 
         limit: z.number().int().positive().optional().describe("Number of lines"),
       }),
       execute: async ({ workspace: name, path, offset = 1, limit }, ctx) => {
-        const content = await (await use(name, ctx)).readFile({ path });
-        if (content === null) return `${path} does not exist.`;
-        if (offset === 1 && limit === undefined) return content;
-        const end = limit === undefined ? undefined : offset - 1 + limit;
-        return content
-          .split("\n")
-          .slice(offset - 1, end)
-          .join("\n");
+        const part = { path, offset, ...(limit !== undefined && { limit }) };
+        return (await (await use(name, ctx)).readFile(part)) ?? `${path} does not exist.`;
       },
     }),
     tool({

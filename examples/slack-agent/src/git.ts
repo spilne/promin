@@ -3,6 +3,9 @@ export function githubRepository(url: string): { owner: string; repo: string } |
   return match ? { owner: match[1]!, repo: match[2]! } : undefined;
 }
 
+/** Committer of what the agent pushes. */
+export const AGENT_EMAIL = "coding-agent@users.noreply.github.com";
+
 /** Runs git without any configuration, hook or prompt of the machine or the repository. */
 export async function runGit(params: {
   readonly dir: string;
@@ -10,7 +13,7 @@ export async function runGit(params: {
   readonly stdin?: Uint8Array | undefined;
   readonly token?: string | undefined;
 }): Promise<string> {
-  const identity = { NAME: "Coding agent", EMAIL: "coding-agent@users.noreply.github.com" };
+  const identity = { NAME: "Coding agent", EMAIL: AGENT_EMAIL };
   const child = Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...params.args], {
     cwd: params.dir,
     stdin: params.stdin ?? "ignore",

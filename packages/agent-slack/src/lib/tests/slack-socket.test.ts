@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import { FakeWallClock } from "@promin/workflow";
 import type { SlackInbound } from "../slack-inbound.ts";
-import { SlackSocket, type SlackWebSocket } from "../slack-socket.ts";
+import { SlackSocket, connectWebSocket, type SlackWebSocket } from "../slack-socket.ts";
 import { fakeSlack, settle } from "./fake-slack.ts";
 
 function setup(options: { onInbound?: (inbound: SlackInbound) => Promise<void> } = {}) {
   const clock = FakeWallClock.create(0);
-  const sockets: Array<SlackWebSocket & { sent: string[]; closed: boolean }> = [];
+  const sockets: Array<SlackWebSocket & { sent: string[]; closed: boolean; pings: number }> = [];
   const errors: unknown[] = [];
   let refuse: string | undefined;
   const slack = fakeSlack({
@@ -21,9 +21,12 @@ function setup(options: { onInbound?: (inbound: SlackInbound) => Promise<void> }
     onError: (error) => errors.push(error),
     connect: () => {
       const sent: string[] = [];
-      const fake = {
+      const fake: (typeof sockets)[number] = {
         sent,
         closed: false,
+        pings: 0,
+        ping: () => void fake.pings++,
+        onalive: null,
         send: (data: string) => void sent.push(data),
         close: () => void (fake.closed = true),
         onmessage: null,
@@ -89,6 +92,9 @@ describe("SlackSocket", () => {
     await settle(() => sockets[0]!.sent.length === 1);
     sockets[0]!.onclose!();
     expect(socket.connected).toBe(true);
+    clock.advance(0);
+    expect(sockets).toHaveLength(2);
+    await socket.stop();
     expect(clock.pendingCount()).toBe(0);
   });
 
@@ -100,7 +106,8 @@ describe("SlackSocket", () => {
     await settle(() => sockets.length === 2);
     sockets[1]!.onclose!();
     clock.advance(999);
-    expect(clock.pendingCount()).toBe(1);
+    await Bun.sleep(0);
+    expect(sockets).toHaveLength(2);
     clock.advance(1);
     await settle(() => sockets.length === 3);
     await socket.stop();
@@ -113,5 +120,54 @@ describe("SlackSocket", () => {
     const { socket, refuse } = setup();
     refuse("invalid_auth");
     await expect(socket.start()).rejects.toThrow("invalid_auth");
+  });
+
+  it("replaces a connection that went silent", async () => {
+    const { clock, socket, sockets, say } = setup();
+    await socket.start();
+    say(0, { type: "hello" });
+    for (let i = 0; i < 10; i++) {
+      clock.advance(30_000);
+      sockets[0]!.onalive!();
+    }
+    expect(sockets[0]!.pings).toBeGreaterThan(5);
+    expect(socket.connected).toBe(true);
+    for (let i = 0; i < 4; i++) clock.advance(30_000);
+    expect(socket.connected).toBe(false);
+    expect(sockets[0]!.closed).toBe(true);
+    clock.advance(0);
+    await settle(() => sockets.length === 2);
+    await socket.stop();
+  });
+
+  it("replaces a connection that Slack never confirms", async () => {
+    const { clock, socket, sockets } = setup();
+    await socket.start();
+    for (let i = 0; i < 4; i++) clock.advance(30_000);
+    clock.advance(0);
+    await settle(() => sockets.length === 2);
+    expect(sockets[0]!.closed).toBe(true);
+    await socket.stop();
+  });
+
+  it("hears the answers to its pings on a real connection", async () => {
+    let pings = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: (request, server) => (server.upgrade(request) ? undefined : new Response()),
+      websocket: { message: () => {}, ping: () => void pings++ },
+    });
+    const alive = new Promise<void>((resolve) => {
+      const socket = connectWebSocket(`ws://127.0.0.1:${server.port}`);
+      socket.onalive = () => {
+        socket.close();
+        resolve();
+      };
+      const timer = setInterval(() => socket.ping?.(), 10);
+      socket.onclose = () => clearInterval(timer);
+    });
+    await alive;
+    expect(pings).toBeGreaterThan(0);
+    await server.stop(true);
   });
 });

@@ -357,6 +357,67 @@ describe("Workspace", () => {
     expect(await ws.readFile({ path: "b.txt" })).toBe("new\n");
   });
 
+  it("masks what it reads and lists, but edits the real text", async () => {
+    const redact = (output: string) => output.replaceAll("two", "***");
+    const ws = workspace({ epoch: 1, redact });
+    expect(await ws.readFile({ path: "a.txt" })).toBe("one\n***\n");
+    await ws.writeFile(write({ callId: "c1", path: "two.txt" }));
+    expect(await ws.status()).toContain("new  ***.txt");
+    await ws.editFile({ callId: "c2", path: "a.txt", oldText: "one", newText: "1" });
+    expect(new TextDecoder().decode(await ws.patch())).toContain(" two");
+  });
+
+  it("refuses to edit a file that is not UTF-8, and keeps a byte order mark", async () => {
+    const ws = workspace({ epoch: 1 });
+    await ws.shell({ callId: "c1", command: "printf 'M\\374ller\\nx\\n' > latin.txt" });
+    const edit = { path: "latin.txt", oldText: "x", newText: "y" };
+    expect(await ws.editFile({ callId: "c2", ...edit })).toContain("not UTF-8");
+    await ws.shell({ callId: "c3", command: "printf '\\357\\273\\277x\\n' > bom.txt" });
+    await ws.editFile({ callId: "c4", ...edit, path: "bom.txt" });
+    const shown = await ws.shell({ callId: "c5", command: "od -An -tx1 latin.txt bom.txt" });
+    expect(shown.replace(/\s+/g, " ")).toContain("4d fc 6c 6c 65 72 0a 78 0a ef bb bf 79 0a");
+  });
+
+  it("takes only a part of a large file out of the sandbox", async () => {
+    const ws = workspace({ epoch: 1, maxReadBytes: 1_000 });
+    await ws.shell({ callId: "c1", command: "seq 1 100000 > big.txt" });
+    const sizes: number[] = [];
+    const run = host.run.bind(host);
+    host.run = async (command) => {
+      const result = await run(command);
+      sizes.push(result.stdout.byteLength);
+      return result;
+    };
+    expect(await ws.readFile({ path: "big.txt", offset: 50_000, limit: 2 })).toBe("50000\n50001");
+    const cut = (await ws.readFile({ path: "big.txt" }))!;
+    expect(cut).toStartWith("1\n2\n");
+    expect(cut).toContain("588.9 KB");
+    expect(Math.max(...sizes)).toBeLessThan(1_100);
+    const edit = { callId: "c2", path: "big.txt", oldText: "99999", newText: "x" };
+    const limited = workspace({ epoch: 2, maxEditBytes: 1_000 });
+    expect(await limited.editFile(edit)).toContain("too large to edit");
+  });
+
+  it("says that a repository inside the workspace is not kept", async () => {
+    const ws = workspace({ epoch: 1 });
+    const init = "git init -q $0 && echo x > $0/x.txt";
+    const commit =
+      "cd full && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm x";
+    const made = await ws.shell({
+      callId: "c1",
+      command: `sh -c '${init}' empty; sh -c '${init}' full; (${commit}); echo kept > b.txt`,
+    });
+    expect(made).toContain("exit code: 0");
+    expect(made).toContain("empty, full");
+    expect(made).toContain(".git");
+    expect(await ws.writeFile(write({ callId: "c2", path: "c.txt" }))).toBe("Wrote c.txt.\n");
+    expect(new TextDecoder().decode(await ws.patch())).not.toContain("Subproject");
+    await ws.shell({ callId: "c3", command: "rm -rf full/.git" });
+    await host.lose("w");
+    expect(await ws.readFile({ path: "b.txt" })).toBe("kept\n");
+    expect(await ws.readFile({ path: "full/x.txt" })).toBe("x\n");
+  });
+
   describe("with files of the conversation", () => {
     const thread = { namespaceId: "n", threadId: "t" };
     const large = "x".repeat(3_000);
@@ -399,6 +460,18 @@ describe("Workspace", () => {
       expect(await next.readFile({ path: odd })).toBe(large);
       expect(await next.readFile({ path: "small.txt" })).toBe("small");
       expect(await next.importFile({ callId: "c3", name: "none", path: "x" })).toContain("no file");
+    });
+
+    it("keeps a large file whatever way its path is written", async () => {
+      await save({ name: "in.bin", text: large });
+      const ws = open();
+      const copied = await ws.importFile({ callId: "c1", name: "in.bin", path: "./in.bin" });
+      expect(copied).not.toContain("Too large");
+      const next = await ws.importFile({ callId: "c2", name: "in.bin", path: "x/../dir//b.bin" });
+      expect(next).not.toContain("Too large");
+      await host.lose("w");
+      expect(await ws.readFile({ path: "in.bin" })).toBe(large);
+      expect(await ws.readFile({ path: "dir/b.bin" })).toBe(large);
     });
 
     it("saves a result once, and keeps it from then on", async () => {

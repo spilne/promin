@@ -57,15 +57,22 @@ function withAbilities<Output>(params: {
   const hooks = [...abilities.map((ability) => ability.hooks), settings.hooks].filter(
     (layer) => layer !== undefined,
   );
+  const { tools: own, ...rest } = settings;
+  const tools = collectTools({
+    entries: abilities.flatMap((ability) => ability.tools ?? []),
+    initial: own,
+    agentName: settings.name,
+  });
+  const live = abilities.flatMap(({ liveTools }) => (liveTools ? [liveTools] : []));
+  const getTools = () => ({
+    ...Object.fromEntries(live.flatMap((read) => read().map((entry) => [entry.name, entry]))),
+    ...tools,
+  });
   return {
-    ...settings,
+    ...rest,
     ...(systemPrompt && { systemPrompt }),
     ...(hooks.length > 0 && { hooks: composeTurnHooks(...hooks) }),
-    tools: collectTools({
-      entries: abilities.flatMap((ability) => ability.tools ?? []),
-      initial: settings.tools,
-      agentName: settings.name,
-    }),
+    ...(live.length > 0 ? { toolRegistry: { getTools, close: () => {} } } : { tools }),
   };
 }
 

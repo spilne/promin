@@ -162,7 +162,7 @@ A general agent is a main model with abilities. Each ability brings tools, tells
 | `AgentJobs`            | See and cancel the background work of the thread                                                               |
 | `createLessonsAbility` | Remember what people teach it, after an approval, and search it                                                |
 | `createSkillsAbility`  | Read your instructions when a task needs them                                                                  |
-| `createMcpAbility`     | Use the tools of MCP servers. One that is down does not stop the agent                                         |
+| `createMcpAbility`     | Use the tools of MCP servers. One that is down does not stop the agent, and is added when it answers           |
 
 `AgentAbility` is a small interface: `{ name, instructions, tools, hooks }`. Write your own for what is missing.
 
@@ -214,6 +214,7 @@ const gate = new AgentTurnGate({ leaseStore: new PostgresLeaseStore({ db }) });
 new AgentHost({ agent: studio, namespaceId, channel, inbox, gate, ownerId: "worker-1" }).start();
 new AgentJobWorker({
   store: jobStore,
+  namespaceId,
   handlers: [commands.handler, models.handler],
   report: reportJobsTo(inbox),
 }).start();
@@ -874,12 +875,14 @@ const rendered = await handle.getPrompt({
 
 - **Names**: `<server>__<tool>`, valid for every provider
   (`^[a-zA-Z0-9_-]{1,64}---
-title: Agent API
-description: Durable turns, tools, memory, retrieval, approvals and delegation.
+  title: Agent API
+  description: Durable turns, tools, memory, retrieval, approvals and delegation.
+
 ---
 
 ); a name with other characters or over 64 gets a
-  hash suffix. `tool.mcp` keeps the server and original MCP tool name.
+hash suffix. `tool.mcp` keeps the server and original MCP tool name.
+
 - **Schemas**: the server's `inputSchema` is advertised as-is
   (`AgentTool.jsonSchema`) and input is validated against it with Ajv (the MCP
   SDK's validator) before the call — with a private Ajv instance per server

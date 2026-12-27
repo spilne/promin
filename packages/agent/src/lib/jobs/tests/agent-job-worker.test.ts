@@ -31,6 +31,7 @@ function worker(
 ): AgentJobWorker {
   const made = new AgentJobWorker({
     store,
+    namespaceId: "n",
     handlers: [{ kind: "k", run }],
     report: async (job) => void reported.push(job),
     leaseMs: 8_000,
@@ -126,7 +127,7 @@ describe("AgentJobWorker", () => {
     setup();
     await add();
     for (let i = 0; i < 3; i++) {
-      await store.claim({ kinds: ["k"], leaseMs: 0 });
+      await store.claim({ namespaceId: "n", kinds: ["k"], leaseMs: 0 });
     }
     let starts = 0;
     worker(async () => ({ result: String(++starts) }), { maxAttempts: 3 });
@@ -172,7 +173,7 @@ describe("AgentJobWorker", () => {
     await until(async () => (await status()) === "running");
     // As if this worker had been paused for longer than its lease.
     await store.release({ id: "a", epoch: 1, delayMs: 0 });
-    await store.claim({ kinds: ["k"], leaseMs: 1e9 });
+    await store.claim({ namespaceId: "n", kinds: ["k"], leaseMs: 1e9 });
     release();
     await until(() => lost !== undefined);
     expect(String(lost)).toContain("owned by another worker");
@@ -189,7 +190,7 @@ describe("AgentJobWorker", () => {
       },
     });
     await until(() => calls >= 3);
-    await until(async () => (await store.unreported({ limit: 1 })).length === 0);
+    await until(async () => (await store.unreported({ namespaceId: "n", limit: 1 })).length === 0);
     expect(calls).toBe(3);
   });
 });

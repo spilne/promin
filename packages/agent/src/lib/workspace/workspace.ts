@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { SystemWallClock, type BlobStore, type WallClock } from "@promin/workflow";
 import { FileTooLargeError, formatBytes, type AgentFiles } from "../files/agent-files.ts";
 import type { AgentFile, FileThread } from "../files/types.ts";
@@ -15,6 +16,8 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_OUTPUT_BYTES = 8_000;
 const DEFAULT_MAX_PATCH_BYTES = 20 * 1024 * 1024;
 const DEFAULT_LARGE_FILE_BYTES = 5 * 1024 * 1024;
+const DEFAULT_MAX_READ_BYTES = 200_000;
+const DEFAULT_MAX_EDIT_BYTES = 10 * 1024 * 1024;
 const PIECE_BYTES = 8 * 1024 * 1024;
 const MAX_ATTEMPTS = 3;
 const PATCH_MEDIA_TYPE = "text/x-diff";
@@ -47,6 +50,10 @@ export interface WorkspaceConfig {
   readonly commandTimeoutMs?: number;
   /** Output of one call given to the model; the whole log stays in the sandbox. Default 8,000. */
   readonly maxOutputBytes?: number;
+  /** Text `readFile` gives at once; the rest stays in the sandbox. Default 200,000. */
+  readonly maxReadBytes?: number;
+  /** `editFile` refuses a larger file. Default 10 MiB. */
+  readonly maxEditBytes?: number;
   /** A call that makes the change larger than this is undone. Default 20 MiB. */
   readonly maxPatchBytes?: number;
   /**
@@ -73,7 +80,8 @@ export interface WorkspaceConfig {
  * answered from the record instead of running twice, and a lost sandbox is
  * rebuilt with exactly the changes the model was told about. Files ignored by
  * git are not part of the patch. Large files are not either, but those that
- * came from or went to the conversation's files are put back from there.
+ * came from or went to the conversation's files are put back from there. A git
+ * repository inside the folder is not kept, and the model is told.
  */
 export class Workspace {
   private readonly config: WorkspaceConfig;
@@ -82,7 +90,7 @@ export class Workspace {
   private queue: Promise<unknown> = Promise.resolve();
   private checkpoint: string | null = null;
   private kept: ReadonlyArray<KeptFile> = [];
-  /** Large files the model was told about already. */
+  /** Files and folders the model was told about already, because they are not kept. */
   private warned = new Set<string>();
   private claimed: WorkspaceRecord | undefined;
   private opened = false;
@@ -148,19 +156,55 @@ fi`,
     });
   }
 
-  /** The file's text, or `null` when there is none. */
-  async readFile(params: { readonly path: string }): Promise<string | null> {
-    const result = await this.enqueue(() =>
+  /** Ends when every call made before it has ended and is saved. */
+  async settled(): Promise<void> {
+    await this.enqueue(async () => {});
+  }
+
+  /**
+   * The file's text, or `null` when there is none: all of it, or `limit` lines
+   * from line `offset` (counted from 1). What is over `maxReadBytes` never
+   * leaves the sandbox, and a note says that it is missing.
+   */
+  async readFile(params: {
+    readonly path: string;
+    readonly offset?: number;
+    readonly limit?: number;
+  }): Promise<string | null> {
+    const { path, offset = 1, limit } = params;
+    const { maxReadBytes = DEFAULT_MAX_READ_BYTES, redact } = this.config;
+    const part = offset > 1 || limit !== undefined;
+    const lines = part
+      ? `tail -n "+$2" -- "$1" | ${limit === undefined ? "" : 'head -n "$3" | '}`
+      : 'cat -- "$1" | ';
+    const { size, result } = await this.enqueue(() =>
       this.guard(() =>
         this.withSandbox({
-          run: () => this.run({ script: '[ -f "$1" ] || exit 44; cat "$1"', args: [params.path] }),
-          gaveUp: () => ({ code: 1, stdout: Buffer.from("the sandbox was lost repeatedly") }),
+          run: async () => {
+            const size = await this.run({ script: SIZE, args: [path] });
+            if (size.code !== 0) return { size, result: size };
+            const script = `[ -r "$1" ] || { echo "no permission"; exit 1; }\n${lines}head -c ${maxReadBytes + 1}`;
+            const args = [path, String(offset), String(limit ?? 0)];
+            return { size, result: await this.run({ script, args }) };
+          },
+          gaveUp: () => {
+            const lost = { code: 1, stdout: Buffer.from("the sandbox was lost repeatedly") };
+            return { size: lost, result: lost };
+          },
         }),
       ),
     );
-    if (result.code === 44) return null;
-    if (result.code !== 0) throw new Error(`Cannot read ${params.path}: ${text(result.stdout)}`);
-    return text(result.stdout);
+    if (size.code === 44) return null;
+    if (result.code !== 0) throw new Error(`Cannot read ${path}: ${text(result.stdout)}`);
+    const { stdout } = result;
+    const over = stdout.byteLength > maxReadBytes;
+    // The cut may be in the middle of a character.
+    const shown = new TextDecoder().decode(stdout.subarray(0, maxReadBytes), { stream: over });
+    const note = over
+      ? `\n[... cut after ${formatBytes(maxReadBytes)}. The file has ${formatBytes(Number(text(size.stdout)))}: read it in parts, or search it with a command ...]`
+      : "";
+    const content = (part && !over ? shown.replace(/\n$/, "") : shown) + note;
+    return redact ? redact(content) : content;
   }
 
   writeFile(params: {
@@ -174,39 +218,55 @@ fi`,
       ...(params.signal && { signal: params.signal }),
       stdin: Buffer.from(params.content),
       args: [params.path],
-      script: `{ mkdir -p "$(dirname "$1")" && cat > "$1"; } 2>&1 && echo "Wrote $1."`,
+      script: WRITE,
     });
   }
 
   /** Replace text that occurs exactly once in a file. */
-  async editFile(params: {
+  editFile(params: {
     readonly callId: string;
     readonly path: string;
     readonly oldText: string;
     readonly newText: string;
     readonly signal?: AbortSignal;
   }): Promise<string> {
-    const { callId, path, oldText, newText, signal } = params;
-    // Replayed after it was applied, the old text is gone; the record knows the answer.
-    const recorded = await this.recorded(callId);
-    if (recorded !== null) return recorded;
-    const content = await this.readFile({ path });
-    if (content === null) return `Not changed: ${path} does not exist.`;
-    const parts = oldText === "" ? [] : content.split(oldText);
-    if (parts.length !== 2) {
-      const found = Math.max(0, parts.length - 1);
-      return `Not changed: the old text occurs ${found} times in ${path}, not once.`;
-    }
-    return this.writeFile({
-      callId,
-      path,
-      content: parts.join(newText),
-      ...(signal && { signal }),
+    const { path, oldText, newText } = params;
+    const { maxEditBytes = DEFAULT_MAX_EDIT_BYTES } = this.config;
+    const refused = (reason: string) => ({ output: `Not changed: ${reason}` });
+    return this.change({
+      ...params,
+      work: async () => {
+        const size = await this.run({ script: SIZE, args: [path] });
+        if (size.code !== 0) return refused(`${path} does not exist.`);
+        if (Number(text(size.stdout)) > maxEditBytes) {
+          return refused(`${path} is too large to edit. Change it with a command.`);
+        }
+        const { code, stdout } = await this.run({ script: 'cat -- "$1"', args: [path] });
+        if (code !== 0) return refused(`${path} cannot be read.`);
+        let content: string;
+        try {
+          // Anything lenient would write damaged bytes back, far from the edit.
+          content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout);
+        } catch {
+          return refused(`${path} is not UTF-8 text. Change it with a command.`);
+        }
+        const parts = oldText === "" ? [] : content.split(oldText);
+        if (parts.length !== 2) {
+          const found = Math.max(0, parts.length - 1);
+          return refused(`the old text occurs ${found} times in ${path}, not once.`);
+        }
+        const written = await this.run({
+          script: WRITE,
+          args: [path],
+          stdin: Buffer.from(parts.join(newText)),
+        });
+        return { output: text(written.stdout) };
+      },
     });
   }
 
   /** Copy a file of the conversation to `path`. */
-  async importFile(params: {
+  importFile(params: {
     readonly callId: string;
     readonly name: string;
     readonly path: string;
@@ -214,11 +274,11 @@ fi`,
   }): Promise<string> {
     const { name, path } = params;
     const { store, thread } = this.conversationFiles();
-    const file = await store.get({ thread, name });
-    if (!file) return `There is no file ${name} in this conversation.`;
     return this.change({
       ...params,
       work: async () => {
+        const file = await store.get({ thread, name });
+        if (!file) return { output: `There is no file ${name} in this conversation.` };
         const kept = await this.place({ path, file });
         return {
           output: `Copied ${name} (${formatBytes(file.size)}) to ${path}.`,
@@ -263,13 +323,16 @@ fi`,
   }
 
   /** Throw away every change and go back to the base commit. */
-  async reset(params: { readonly callId: string; readonly signal?: AbortSignal }): Promise<string> {
-    const { baseCommit } = this.claimed ?? (await this.guard(() => this.claim()));
-    return this.changeWith({
+  reset(params: { readonly callId: string; readonly signal?: AbortSignal }): Promise<string> {
+    return this.change({
       ...params,
-      stdin: new Uint8Array(),
-      args: [baseCommit],
-      script: `{ git reset -q --hard "$1" && git clean -fdq; } 2>&1 && echo "All changes are gone. The files are at commit $1."`,
+      work: async () => {
+        const { stdout } = await this.run({
+          args: [this.claimed!.baseCommit],
+          script: `{ git reset -q --hard "$1" && git clean -ffdq; } 2>&1 && echo "All changes are gone. The files are at commit $1."`,
+        });
+        return { output: text(stdout) };
+      },
     });
   }
 
@@ -285,7 +348,8 @@ fi`,
         }),
       ),
     );
-    return `image: ${record.image}\nbase commit: ${record.baseCommit}\n${text(state.stdout)}`;
+    const shown = `image: ${record.image}\nbase commit: ${record.baseCommit}\n${text(state.stdout)}`;
+    return this.config.redact ? this.config.redact(shown) : shown;
   }
 
   /** Everything changed since the base commit, as a binary-safe git patch. */
@@ -362,7 +426,8 @@ fi`,
                   : undefined;
             if (problem === undefined) {
               return {
-                output: output + this.warning(large.lost),
+                output:
+                  output + this.warning(large.lost) + this.repositoryWarning(large.repositories),
                 patch: saved.stdout,
                 files: large.kept,
               };
@@ -451,15 +516,23 @@ fi`,
     readonly paths: ReadonlyArray<string>;
     readonly kept: ReadonlyArray<KeptFile>;
     readonly lost: ReadonlyArray<{ readonly path: string; readonly size: number }>;
+    /** Folders with a git repository of their own. */
+    readonly repositories: ReadonlyArray<string>;
   }> {
     const known = new Map(this.kept.map((entry) => [entry.path, entry]));
-    if (added) known.set(added.path, added);
+    if (added) {
+      const path = this.relative(added.path);
+      known.set(path, { ...added, path });
+    }
     const { stdout } = await this.run({
       script: LARGE_FILES,
       args: [String(this.largeBytes), ...known.keys()],
     });
     const found = { same: new Map<string, number>(), large: new Map<string, number>() };
+    const repositories: string[] = [];
     for (const line of text(stdout).split("\n")) {
+      const repository = /^repository (.+)\/$/.exec(line);
+      if (repository) repositories.push(repository[1]!);
       const match = /^(same|large) (\d+) (?:\.\/)?(.+)$/.exec(line);
       if (match) found[match[1] as "same" | "large"].set(match[3]!, Number(match[2]));
     }
@@ -468,7 +541,25 @@ fi`,
     const lost = [...found.large].flatMap(([path, size]) =>
       stored.has(path) ? [] : [{ path, size }],
     );
-    return { kept, lost, paths: [...stored, ...lost.map(({ path }) => path)] };
+    const paths = [...stored, ...lost.map(({ path }) => path), ...repositories];
+    return { kept, lost, repositories, paths };
+  }
+
+  /** The way git writes a path, whichever way the model wrote it. */
+  private relative(path: string): string {
+    const clean = posix.normalize(path);
+    const root = `${posix.normalize(this.directory)}/`;
+    return clean.startsWith(root) ? clean.slice(root.length) : clean;
+  }
+
+  private repositoryWarning(repositories: ReadonlyArray<string>): string {
+    const news = repositories.filter((path) => !this.warned.has(path));
+    if (news.length === 0) return "";
+    for (const path of news) this.warned.add(path);
+    return (
+      `\nNot kept, because it has a git repository of its own: ${news.join(", ")}. ` +
+      "It is lost when the sandbox ends with your turn. To keep the files, delete the .git folder in it."
+    );
   }
 
   private warning(lost: ReadonlyArray<{ readonly path: string; readonly size: number }>): string {
@@ -585,7 +676,7 @@ fi`,
     const patch = await this.load(record.checkpoint);
     const result = await this.run({
       script: `rm -f ${READY} .git/*.lock
-git reset -q --hard "$1" && git clean -fdq && { [ "$2" -eq 0 ] || git apply --binary --whitespace=nowarn -; }`,
+git reset -q --hard "$1" && git clean -ffdq && { [ "$2" -eq 0 ] || git apply --binary --whitespace=nowarn -; }`,
       args: [record.baseCommit, String(patch.byteLength)],
       stdin: patch,
     });
@@ -642,6 +733,8 @@ class FileChangedError extends Error {
   }
 }
 
+const WRITE = `{ mkdir -p "$(dirname "$1")" && cat > "$1"; } 2>&1 && echo "Wrote $1."`;
+
 const SIZE = `[ -f "$1" ] || exit 44; ls -lnd -- "$1" | awk '{ print $5 }'`;
 
 /**
@@ -652,10 +745,15 @@ const OLD = "200001010000";
 const SETTLE = `git check-ignore -q -- "$1" || [ "$(ls -lnd -- "$1" | awk '{ print $5 }')" -gt "$2" ] || exit 1
 touch -t ${OLD} -- "$1"`;
 
-/** `large SIZE PATH` for new files over `$1` bytes, `same SIZE PATH` for the other arguments that did not change. */
+/**
+ * `large SIZE PATH` for new files over `$1` bytes, `same SIZE PATH` for the other
+ * arguments that did not change, and `repository PATH/` for each repository
+ * inside this one: git lists it as a folder and does not look into it.
+ */
 const LARGE_FILES = `limit=$1; shift; touch -t ${OLD}.30 .git/promin-old
 size() { ls -lnd -- "$1" | awk '{ print $5 }'; }
 for f do [ -f "$f" ] && [ ! "$f" -nt .git/promin-old ] && echo "same $(size "$f") $f"; done
+git ls-files -o -z --exclude-standard | tr '\\0' '\\n' | sed -n '/\\/$/s/^/repository /p'
 git ls-files -o -z --exclude-standard | xargs -0 sh -c '[ $# -gt 0 ] || exit 0
 for f do set -- "$@" "./$f"; shift; done
 find "$@" -prune -type f -size +"$0"c' "$limit" | while IFS= read -r f; do echo "large $(size "$f") $f"; done`;

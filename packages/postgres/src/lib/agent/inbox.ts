@@ -1,5 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
-import type { AgentInbox, InboxItem } from "@promin/agent";
+import type { AgentInbox, ChannelOutcome, InboxItem } from "@promin/agent";
 import type { DrizzleDb } from "@spilne/perfect-postgres";
 import { execRaw } from "../exec-raw.ts";
 
@@ -15,6 +15,7 @@ interface Row {
   payload: unknown;
   attempts: number;
   state: unknown;
+  outcome: ChannelOutcome | null;
 }
 
 const json = (value: unknown) => sql`${JSON.stringify(value ?? null)}::text::jsonb`;
@@ -63,11 +64,14 @@ export class PostgresAgentInbox implements AgentInbox {
     return rows.length > 0;
   }
 
-  async waitingThreads(params: { limit: number }): Promise<string[]> {
+  async waitingThreads(params: { limit: number; offset?: number }): Promise<string[]> {
     const rows = await this.run(
-      sql`SELECT thread_id FROM agent_inbox
-          WHERE namespace_id = ${this.namespaceId} AND done_at IS NULL AND NOT held
-          GROUP BY thread_id ORDER BY min(seq) LIMIT ${params.limit}`,
+      sql`SELECT thread_id FROM (
+            SELECT DISTINCT ON (thread_id) thread_id, seq, available_at FROM agent_inbox
+            WHERE namespace_id = ${this.namespaceId} AND done_at IS NULL AND NOT held
+            ORDER BY thread_id, seq) oldest
+          WHERE available_at <= clock_timestamp()
+          ORDER BY seq LIMIT ${params.limit} OFFSET ${params.offset ?? 0}`,
     );
     return rows.map((row) => row.thread_id);
   }
@@ -80,6 +84,7 @@ export class PostgresAgentInbox implements AgentInbox {
             WHERE namespace_id = ${this.namespaceId} AND thread_id = ${params.threadId}
               AND done_at IS NULL AND NOT held
             ORDER BY seq LIMIT 1)
+            AND available_at <= clock_timestamp()
           RETURNING *`,
     );
     return rows[0] ? decode(rows[0]) : null;
@@ -89,8 +94,26 @@ export class PostgresAgentInbox implements AgentInbox {
     await this.update({ id: params.id, change: sql`state = ${json(params.state)}` });
   }
 
+  async saveOutcome(params: { id: string; outcome: ChannelOutcome }): Promise<void> {
+    const { id, outcome } = params;
+    const kept = outcome.type === "failed" ? { ...outcome, error: String(outcome.error) } : outcome;
+    // Postgres cannot hold NUL, which an answer or the input of a tool may contain.
+    const text = JSON.stringify(kept, (_, value: unknown) =>
+      typeof value === "string" ? value.replaceAll("\0", "\uFFFD") : value,
+    );
+    await this.update({ id, change: sql`outcome = ${text}::text::jsonb` });
+  }
+
+  async retry(params: { id: string; delayMs: number; uncounted?: boolean }): Promise<void> {
+    const { id, delayMs, uncounted } = params;
+    const change = sql`available_at = clock_timestamp() + ${delayMs} * interval '1 millisecond',
+                       attempts = greatest(0, attempts - ${uncounted ? 1 : 0}::int)`;
+    await this.update({ id, change });
+  }
+
   async hold(params: { id: string }): Promise<void> {
-    await this.update({ id: params.id, change: sql`held = true` });
+    const change = sql`held = true, attempts = greatest(0, attempts - 1)`;
+    await this.update({ id: params.id, change });
   }
 
   async releaseHeld(params: { threadId: string }): Promise<void> {
@@ -128,6 +151,6 @@ export class PostgresAgentInbox implements AgentInbox {
 }
 
 function decode(row: Row): InboxItem {
-  const { id, thread_id: threadId, kind, payload, attempts, state } = row;
-  return { id, threadId, kind, payload, attempts, state };
+  const { id, thread_id: threadId, kind, payload, attempts, state, outcome } = row;
+  return { id, threadId, kind, payload, attempts, state, outcome };
 }

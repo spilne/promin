@@ -56,10 +56,11 @@ export class InMemoryAgentJobStore implements AgentJobStore {
     return this.costOf(params.thread);
   }
 
-  async claim(params: { kinds: ReadonlyArray<string>; leaseMs: number }) {
+  async claim(params: { namespaceId: string; kinds: ReadonlyArray<string>; leaseMs: number }) {
     const now = this.clock.currentTimeMs();
     for (const row of this.rows.values()) {
-      const { kind, epoch, attempts } = row.job;
+      const { kind, epoch, attempts, thread } = row.job;
+      if (thread.namespaceId !== params.namespaceId) continue;
       if (ended(row.job) || !params.kinds.includes(kind) || row.claimableAt > now) continue;
       row.job = { ...row.job, status: "running", epoch: epoch + 1, attempts: attempts + 1 };
       row.claimableAt = now + params.leaseMs;
@@ -120,10 +121,18 @@ export class InMemoryAgentJobStore implements AgentJobStore {
     return true;
   }
 
-  async unreported(params: { limit: number; endedForMs?: number }): Promise<AgentJob[]> {
+  async unreported(params: {
+    namespaceId: string;
+    limit: number;
+    endedForMs?: number;
+  }): Promise<AgentJob[]> {
     const before = this.clock.currentTimeMs() - (params.endedForMs ?? 0);
     const open = [...this.rows.values()].filter(
-      (row) => ended(row.job) && !row.reported && row.endedAt <= before,
+      (row) =>
+        row.job.thread.namespaceId === params.namespaceId &&
+        ended(row.job) &&
+        !row.reported &&
+        row.endedAt <= before,
     );
     return open.slice(0, params.limit).map((row) => row.job);
   }

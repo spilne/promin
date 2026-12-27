@@ -1,11 +1,16 @@
 import { SystemWallClock, WorkflowLockError, type WallClock } from "@promin/workflow";
 import type { Agent, AgentEvent, AgentRunOutput } from "../agent/types.ts";
+import {
+  ApprovalNotReadyError,
+  ThreadAwaitingApprovalError,
+} from "../approvals/pending-approval-store.ts";
 import { describeJob } from "../jobs/jobs-ability.ts";
 import type { AgentJob } from "../jobs/types.ts";
 import {
   TurnInProgressError,
   type AgentTurnGate,
   type HeldTurnLease,
+  type TurnFence,
 } from "../lease/agent-turn-gate.ts";
 import type {
   AgentChannel,
@@ -20,6 +25,8 @@ import type {
 
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_MAX_ATTEMPTS = 10;
+const DEFAULT_RETRY_MS = 1_000;
+const MAX_RETRY_MS = 5 * 60_000;
 
 export type AgentHostEvent =
   | { readonly type: "turn-started"; readonly item: InboxItem }
@@ -28,7 +35,7 @@ export type AgentHostEvent =
   | { readonly type: "error"; readonly error: unknown; readonly item?: InboxItem };
 
 export interface AgentHostConfig {
-  readonly agent: Agent;
+  readonly agent: Pick<Agent, "thread">;
   readonly namespaceId: string;
   readonly channel: AgentChannel;
   readonly inbox: AgentInbox;
@@ -38,8 +45,13 @@ export interface AgentHostConfig {
   readonly ownerId: string;
   /** Threads this host works on at the same time. Default 4. */
   readonly concurrency?: number;
-  /** Attempts at an item before it is given up. Default 10. */
+  /**
+   * Attempts at an item before it is given up. Default 10. To wait for a run
+   * that another host still has is no attempt.
+   */
   readonly maxAttempts?: number;
+  /** Wait before the second attempt; each later one waits twice as long, up to 5 minutes. Default 1 second. */
+  readonly retryMs?: number;
   /** May this person decide on this call? Default: everybody in the thread may. */
   readonly mayDecide?: (params: {
     readonly by: string;
@@ -59,7 +71,7 @@ export interface AgentHostConfig {
 export class AgentHost {
   private readonly config: AgentHostConfig;
   private readonly clock: WallClock;
-  private readonly running = new Map<string, { held: HeldTurnLease; work: Promise<void> }>();
+  private readonly running = new Map<string, RunningThread>();
   private stopped = true;
   private wake: () => void = () => {};
   private loop: Promise<void> = Promise.resolve();
@@ -84,44 +96,64 @@ export class AgentHost {
   }
 
   /**
-   * Let go of every thread at once, for a process that ends now. Exit right
-   * after it: another host takes the turns over.
+   * Stop every turn and let go of its thread at once, for a process that
+   * ends now. Nobody is told: another host takes the turns over.
    */
   async handOver(): Promise<void> {
     this.stopped = true;
     this.wake();
+    // Before the lease is free: a turn that ran on could undo the work of the next host.
+    for (const { leave } of this.running.values())
+      leave.abort(new Error("The turn is handed over."));
     await Promise.all([...this.running.values()].map(({ held }) => held.release()));
   }
 
   private async poll(): Promise<void> {
-    const { inbox, gate, namespaceId, ownerId, concurrency = 4 } = this.config;
     while (!this.stopped) {
       try {
-        // More than fit, because others may hold the first ones.
-        for (const threadId of await inbox.waitingThreads({ limit: concurrency * 10 })) {
-          if (this.stopped || this.running.size >= concurrency) break;
-          if (this.running.has(threadId)) continue;
-          const held = await gate
-            .hold({ key: { namespaceId, threadId }, ownerId, policy: "strict" })
-            .catch((error: unknown) => {
-              if (error instanceof TurnInProgressError) return undefined;
-              throw error;
-            });
-          if (!held) continue;
-          const work = this.workOn({ threadId, held })
-            .catch((error: unknown) => this.config.onEvent?.({ type: "error", error }))
-            .finally(async () => {
-              await held.release();
-              this.running.delete(threadId);
-              this.wake();
-            });
-          this.running.set(threadId, { held, work });
-        }
+        await this.takeThreads();
       } catch (error) {
         this.config.onEvent?.({ type: "error", error });
       }
       if (!this.stopped) await this.pause();
     }
+  }
+
+  private async takeThreads(): Promise<void> {
+    const { inbox, concurrency = 4 } = this.config;
+    const full = () => this.stopped || this.running.size >= concurrency;
+    const limit = concurrency * 10;
+    // Other hosts may hold the first ones, however many those are.
+    for (let offset = 0; !full(); offset += limit) {
+      const threads = await inbox.waitingThreads({ limit, offset });
+      for (const threadId of threads) {
+        if (full()) return;
+        if (!this.running.has(threadId)) await this.take(threadId);
+      }
+      if (threads.length < limit) return;
+    }
+  }
+
+  private async take(threadId: string): Promise<void> {
+    const { gate, namespaceId, ownerId, onEvent } = this.config;
+    const held = await gate
+      .hold({ key: { namespaceId, threadId }, ownerId, policy: "strict" })
+      .catch((error: unknown) => {
+        if (error instanceof TurnInProgressError) return undefined;
+        throw error;
+      });
+    if (!held) return;
+    if (this.stopped) return held.release();
+    const leave = new AbortController();
+    const signal = AbortSignal.any([held.fence.signal, leave.signal]);
+    const work = this.workOn({ threadId, fence: { ...held.fence, signal } })
+      .catch((error: unknown) => onEvent?.({ type: "error", error }))
+      .finally(async () => {
+        await held.release();
+        this.running.delete(threadId);
+        this.wake();
+      });
+    this.running.set(threadId, { held, leave, work });
   }
 
   private pause(): Promise<void> {
@@ -134,15 +166,16 @@ export class AgentHost {
     });
   }
 
-  private async workOn(params: { threadId: string; held: HeldTurnLease }): Promise<void> {
-    const { threadId, held } = params;
+  private async workOn(params: { threadId: string; fence: TurnFence }): Promise<void> {
+    const { threadId, fence } = params;
     const { inbox, onEvent } = this.config;
-    while (!this.stopped && !held.fence.signal.aborted) {
+    while (!this.stopped && !fence.signal.aborted) {
       const item = await inbox.next({ threadId });
       if (!item) return;
       onEvent?.({ type: "turn-started", item });
-      const outcome = await this.turn({ item, held });
-      if (outcome === "lost" || outcome === "later") {
+      const outcome = await this.turn({ item, fence });
+      if (outcome === "later" || outcome === "locked") await this.retry({ item, outcome });
+      if (outcome === "lost" || outcome === "later" || outcome === "locked") {
         onEvent?.({ type: "turn-lost", item });
         return;
       }
@@ -158,14 +191,25 @@ export class AgentHost {
     }
   }
 
-  /** `lost`: another host has the thread. `later`: try again. */
+  private async retry(params: { item: InboxItem; outcome: "later" | "locked" }): Promise<void> {
+    const { inbox, retryMs = DEFAULT_RETRY_MS } = this.config;
+    const { id, attempts } = params.item;
+    if (params.outcome === "locked") {
+      await inbox.retry({ id, delayMs: retryMs, uncounted: true });
+    } else {
+      const delayMs = Math.min(MAX_RETRY_MS, retryMs * 2 ** (attempts - 1));
+      await inbox.retry({ id, delayMs });
+    }
+  }
+
+  /** `lost`: another host has the thread. `later`: try again. `locked`: another run is not over yet. */
   private async turn(params: {
     item: InboxItem;
-    held: HeldTurnLease;
-  }): Promise<ChannelOutcome["type"] | "lost" | "later"> {
-    const { item, held } = params;
+    fence: TurnFence;
+  }): Promise<ChannelOutcome["type"] | "lost" | "later" | "locked"> {
+    const { item, fence } = params;
     const { inbox, channel, maxAttempts = DEFAULT_MAX_ATTEMPTS, onEvent } = this.config;
-    const { signal: lost } = held.fence;
+    const { signal: lost } = fence;
     const stop = new AbortController();
     const stopPoll = this.clock.setInterval(() => {
       inbox.stopRequested({ id: item.id }).then(
@@ -180,6 +224,10 @@ export class AgentHost {
         inbox,
         saveState: (state) => inbox.saveState({ id: item.id, state }),
       });
+      if (item.outcome) {
+        await turn.end(item.outcome);
+        return item.outcome.type;
+      }
       let outcome: ChannelOutcome;
       try {
         if (item.attempts > maxAttempts) {
@@ -187,24 +235,26 @@ export class AgentHost {
         }
         outcome = (await inbox.stopRequested({ id: item.id }))
           ? { type: "stopped" }
-          : await this.run({ item, turn, held, stop: stop.signal });
+          : await this.run({ item, turn, fence, stop: stop.signal });
       } catch (error) {
         if (lost.aborted) return "lost";
         if (stop.signal.aborted) outcome = { type: "stopped" };
         else {
-          onEvent?.({ type: "error", error, item });
           // The run lock of a dead host can outlive its lease for a moment.
-          if (isLocked(error) && item.attempts < maxAttempts) return "later";
+          if (isLocked(error)) return "locked";
+          onEvent?.({ type: "error", error, item });
           outcome = { type: "failed", error };
         }
       }
       if (lost.aborted) return "lost";
+      // A held notice gets its turn later. Any other turn is over, whatever becomes of the answer.
+      if (outcome.type !== "held") await inbox.saveOutcome({ id: item.id, outcome });
       await turn.end(outcome);
       return outcome.type;
     } catch (error) {
       if (lost.aborted) return "lost";
       onEvent?.({ type: "error", error, item });
-      // The channel does not answer. A finished turn is not run again: its key is known.
+      // The channel does not answer. A finished turn is not run again: its outcome is saved.
       return item.attempts < maxAttempts ? "later" : "failed";
     } finally {
       stopPoll.clear();
@@ -215,11 +265,11 @@ export class AgentHost {
   private async run(params: {
     item: InboxItem;
     turn: ChannelTurn;
-    held: HeldTurnLease;
+    fence: TurnFence;
     stop: AbortSignal;
   }): Promise<ChannelOutcome> {
-    const { item, turn, held, stop } = params;
-    const { agent, namespaceId } = this.config;
+    const { item, turn, fence, stop } = params;
+    const { agent, namespaceId, onEvent } = this.config;
     const notice = item.kind === "notice" ? (item.payload as HostNotice) : undefined;
     const input: ChannelInput | null = notice
       ? { type: "message", task: notice.text, from: notice.startedBy ?? "" }
@@ -231,21 +281,20 @@ export class AgentHost {
       // A decision continues a turn that has its own.
       ...(from !== "" && { securityContext: { actor: { kind: "user" as const, id: from } } }),
     });
-    const open = (await thread.pendingApprovals?.()) ?? [];
-    const options = { fence: held.fence, signal: stop };
+    const options = { fence, signal: stop };
     let run: AgentRunOutput;
     if (input.type === "decision") {
       const { toolCallId, approved, by } = input;
+      const open = (await thread.pendingApprovals?.()) ?? [];
       const approval = open.find((candidate) => candidate.toolCallId === toolCallId);
       // On a later attempt it may be decided already, with the turn still to finish.
       if (!approval && item.attempts === 1) return { type: "ignored" };
       if (approval && !(await this.mayDecide({ by, threadId: item.threadId, approval }))) {
         return { type: "refused", by };
       }
-      await turn.decided?.();
+      await turn.decided?.().catch((error: unknown) => onEvent?.({ type: "error", error, item }));
       run = thread.resumeStream!(toolCallId, { approved, by }, options);
     } else {
-      if (notice && open.length > 0 && item.attempts === 1) return { type: "held" };
       // The same key on every attempt continues the turn instead of starting another.
       run = thread.stream({ task: input.task }, { ...options, turnKey: item.id });
     }
@@ -266,9 +315,13 @@ export class AgentHost {
     if (stop.aborted) return { type: "stopped" };
     if (approvals.length > 0) return { type: "waiting", approvals };
     if ("error" in result) {
+      if (isLocked(result.error)) throw result.error;
+      // An earlier turn waits for a decision. This one did not start.
+      if (result.error instanceof ThreadAwaitingApprovalError) {
+        return { type: notice ? "held" : "blocked" };
+      }
       const waiting = (await thread.pendingApprovals?.()) ?? [];
       if (waiting.length === 0) throw result.error;
-      if (open.length > 0 && input.type === "message") return { type: "blocked" };
       return { type: "waiting", approvals: waiting };
     }
     return { type: "answered", text: result.value, finishReason: await run.finishReason };
@@ -281,6 +334,13 @@ export class AgentHost {
   }): boolean | Promise<boolean> {
     return this.config.mayDecide?.(params) ?? true;
   }
+}
+
+interface RunningThread {
+  readonly held: HeldTurnLease;
+  /** Ends the turn as if the lease was lost. */
+  readonly leave: AbortController;
+  readonly work: Promise<void>;
 }
 
 /** For `AgentJobWorker.report`: the end of a job becomes a message in its thread, once. */
@@ -301,7 +361,7 @@ export function reportJobsTo(inbox: AgentInbox): (job: AgentJob) => Promise<void
 
 function isLocked(error: unknown): boolean {
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    if (cause instanceof WorkflowLockError) return true;
+    if (cause instanceof WorkflowLockError || cause instanceof ApprovalNotReadyError) return true;
   }
   return false;
 }

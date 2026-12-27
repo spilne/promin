@@ -62,6 +62,8 @@ export interface AgentJobStore {
   cost(params: { readonly thread: FileThread }): Promise<number>;
   /** Take the oldest job that is queued, or whose worker let its lease run out. */
   claim(params: {
+    /** Agents that share a store leave each other's jobs alone. */
+    readonly namespaceId: string;
     readonly kinds: ReadonlyArray<string>;
     readonly leaseMs: number;
   }): Promise<AgentJob | null>;
@@ -99,7 +101,11 @@ export interface AgentJobStore {
    * Jobs that ended and whose thread was not told yet. `endedForMs` leaves out
    * those that ended a shorter time ago.
    */
-  unreported(params: { readonly limit: number; readonly endedForMs?: number }): Promise<AgentJob[]>;
+  unreported(params: {
+    readonly namespaceId: string;
+    readonly limit: number;
+    readonly endedForMs?: number;
+  }): Promise<AgentJob[]>;
   markReported(params: { readonly id: string }): Promise<void>;
 }
 

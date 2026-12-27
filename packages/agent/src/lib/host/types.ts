@@ -13,6 +13,8 @@ export interface InboxItem {
   readonly attempts: number;
   /** What the channel noted about it, for a later attempt. */
   readonly state: unknown;
+  /** How its turn ended, once it did. A later attempt only has to tell people. */
+  readonly outcome: ChannelOutcome | null;
 }
 
 export interface HostNotice {
@@ -38,12 +40,26 @@ export interface AgentInbox {
   /** Ask to stop what was sent to the thread before this moment. */
   requestStop(params: { readonly id: string; readonly threadId: string }): Promise<void>;
   stopRequested(params: { readonly id: string }): Promise<boolean>;
-  /** Threads with open items, the longest waiting first. */
-  waitingThreads(params: { readonly limit: number }): Promise<string[]>;
-  /** The oldest open item. It stays open until `done`. */
+  /**
+   * Threads whose oldest open item can be worked on, the longest waiting
+   * first. `offset` skips that many.
+   */
+  waitingThreads(params: { readonly limit: number; readonly offset?: number }): Promise<string[]>;
+  /** The oldest open item. It stays open until `done`. `null` while it waits for its `retry`. */
   next(params: { readonly threadId: string }): Promise<InboxItem | null>;
   saveState(params: { readonly id: string; readonly state: unknown }): Promise<void>;
-  /** Set an item aside until `releaseHeld`. */
+  /** JSON of it is kept, so an error in it becomes text. */
+  saveOutcome(params: { readonly id: string; readonly outcome: ChannelOutcome }): Promise<void>;
+  /**
+   * Give the item again after `delayMs`, measured on the clock of the inbox.
+   * What came after it waits too. `uncounted`: this was no attempt.
+   */
+  retry(params: {
+    readonly id: string;
+    readonly delayMs: number;
+    readonly uncounted?: boolean;
+  }): Promise<void>;
+  /** Set an item aside until `releaseHeld`. It does not count as an attempt. */
   hold(params: { readonly id: string }): Promise<void>;
   releaseHeld(params: { readonly threadId: string }): Promise<void>;
   done(params: { readonly id: string }): Promise<void>;
@@ -92,7 +108,7 @@ export type ChannelOutcome =
 export interface ChannelTurn {
   /** What the event asks for; `null` for a notice, or an event without a request. */
   readonly input: ChannelInput | null;
-  /** The decision counts now. */
+  /** The decision counts now. A failure is reported, and the turn goes on. */
   readonly decided?: () => Promise<void>;
   /** Every event of the run, to show progress. Must not throw. */
   readonly onEvent?: (event: AgentEvent) => void;

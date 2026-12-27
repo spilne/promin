@@ -16,6 +16,8 @@ const MAX_RETRY_DELAY_MS = 60_000;
 
 export interface AgentJobWorkerConfig {
   readonly store: AgentJobStore;
+  /** Runs the jobs of this namespace only: another agent's worker has other handlers. */
+  readonly namespaceId: string;
   readonly handlers: ReadonlyArray<AgentJobHandler>;
   /**
    * Tell the thread that a job ended, usually by putting a message in its
@@ -68,13 +70,13 @@ export class AgentJobWorker {
   }
 
   private async poll(): Promise<void> {
-    const { store, concurrency = 4, leaseMs = DEFAULT_LEASE_MS } = this.config;
+    const { store, namespaceId, concurrency = 4, leaseMs = DEFAULT_LEASE_MS } = this.config;
     const { pollMs = DEFAULT_POLL_MS, report } = this.config;
     const kinds = [...this.handlers.keys()];
     while (!this.stopped) {
       try {
         while (!this.stopped && this.running.size < concurrency) {
-          const job = await store.claim({ kinds, leaseMs });
+          const job = await store.claim({ namespaceId, kinds, leaseMs });
           if (!job) break;
           const controller = new AbortController();
           const work = this.work({ job, controller })
@@ -85,7 +87,8 @@ export class AgentJobWorker {
             });
           this.running.set(work, controller);
         }
-        for (const job of await store.unreported({ limit: 20, endedForMs: REPORT_AFTER_MS })) {
+        const ended = { namespaceId, limit: 20, endedForMs: REPORT_AFTER_MS };
+        for (const job of await store.unreported(ended)) {
           await report(job);
           await store.markReported({ id: job.id });
         }

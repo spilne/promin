@@ -21,7 +21,7 @@ export const HttpModelSchema = z.object({
     usd: z.number().nonnegative(),
     perUnit: z.record(z.string(), z.number().nonnegative()).default({}),
   }),
-  /** JSON Schema of the input. */
+  /** JSON Schema of the input. A field that is not in its `properties` is refused. */
   input: z.record(z.string(), z.unknown()),
   request: z.object({
     url: z.url({ protocol: /^https?$/ }),
@@ -32,7 +32,7 @@ export const HttpModelSchema = z.object({
     headers: z.record(z.string(), z.string()).default({}),
     /** Header for a key that makes repeating the request harmless, if the API has one. */
     idempotencyHeader: z.string().optional(),
-    /** Fields added to the input. */
+    /** Fixed fields sent with every request. The input cannot have the same ones. */
     body: z.record(z.string(), z.unknown()).default({}),
     /** Put the input under this field instead of at the top. */
     inputField: z.string().optional(),
@@ -72,7 +72,16 @@ export function createHttpModel(params: {
   const { secret, outboundPolicy, maxInputFileBytes = DEFAULT_MAX_INPUT_FILE_BYTES } = params;
   const config = HttpModelSchema.parse(params.config);
   const { name, does, goodFor, limits, cost, request, poll, output } = config;
-  const input = z.fromJSONSchema(config.input) as z.ZodType<Record<string, unknown>>;
+  const { properties } = config.input;
+  const input = z.fromJSONSchema({
+    // The model must not set what the operator did not offer: it may cost more.
+    ...(properties !== undefined && { additionalProperties: false }),
+    ...config.input,
+  }) as z.ZodType<Record<string, unknown>>;
+  const twice = Object.keys(properties ?? {}).filter((field) => Object.hasOwn(request.body, field));
+  if (twice.length > 0 && request.inputField === undefined) {
+    throw new Error(`${name}: ${twice.join(", ")} is in the input and in request.body.`);
+  }
   if (poll && new URL(poll.url.replace(/\{[^}]*\}/g, "x")).origin !== new URL(request.url).origin) {
     throw new Error(`${name}: poll.url must be on the same host as request.url.`);
   }
@@ -96,13 +105,13 @@ export function createHttpModel(params: {
   };
   const read = async (reply: unknown, context: ModelRunContext): Promise<ModelOutput> => {
     const text = output.text ? pick(reply, output.text) : undefined;
-    const costUsd = output.costUsd ? Number(pick(reply, output.costUsd)) : undefined;
+    const costUsd = output.costUsd ? usd(pick(reply, output.costUsd)) : undefined;
     const found = output.files ? pick(reply, output.files) : [];
     const values = (Array.isArray(found) ? found : [found]).filter((v) => typeof v === "string");
     if (output.files && values.length === 0) {
       throw new JobFailedError({
         message: `The reply holds no file: ${JSON.stringify(reply).slice(0, 500)}`,
-        ...(costUsd !== undefined && Number.isFinite(costUsd) && { costUsd }),
+        ...(costUsd !== undefined && { costUsd }),
       });
     }
     const { signal } = context;
@@ -115,7 +124,7 @@ export function createHttpModel(params: {
     return {
       files,
       ...(text !== undefined && { text: typeof text === "string" ? text : JSON.stringify(text) }),
-      ...(costUsd !== undefined && Number.isFinite(costUsd) && { costUsd }),
+      ...(costUsd !== undefined && { costUsd }),
     };
   };
 
@@ -158,7 +167,7 @@ export function createHttpModel(params: {
           ...(idempotencyHeader && { [idempotencyHeader]: context.idempotencyKey }),
         },
         body: JSON.stringify(
-          inputField ? { ...body, [inputField]: filled } : { ...body, ...filled },
+          inputField ? { ...body, [inputField]: filled } : { ...filled, ...body },
         ),
       };
       const { signal } = context;
@@ -188,7 +197,7 @@ export function createHttpModel(params: {
           const reason = poll.error ? pick(reply, poll.error) : undefined;
           throw new JobFailedError({
             message: `${name} failed: ${typeof reason === "string" ? reason : status}`,
-            costUsd: output.costUsd ? Number(pick(reply, output.costUsd)) || 0 : 0,
+            costUsd: (output.costUsd && usd(pick(reply, output.costUsd))) || 0,
           });
         }
         return poll.done.includes(status) ? read(reply, context) : null;
@@ -220,6 +229,15 @@ function pick(value: unknown, path: string): unknown {
           : undefined,
       value,
     );
+}
+
+/** `undefined` for anything that is no amount, so that a missing one does not count as free. */
+function usd(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || value.trim() === "")) {
+    return undefined;
+  }
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
 }
 
 function numbered(params: { name: string; index: number }): string {

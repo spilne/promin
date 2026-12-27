@@ -67,6 +67,7 @@ export async function runWorker(): Promise<void> {
   });
   const jobWorker = new AgentJobWorker({
     store: built.jobStore,
+    namespaceId: config.name,
     handlers: built.jobHandlers.map(({ kind, run }) => ({
       kind,
       run: (context) => {

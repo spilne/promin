@@ -50,7 +50,7 @@ function setup(params: { models?: CatalogModel[]; budget?: number } = {}) {
     run!.execute({ model, title: "Clip", input }, ctx());
   /** What a worker does, with the state in the store. */
   const work = async (options: { signal?: AbortSignal; failSave?: number } = {}) => {
-    const job = (await store.claim({ kinds: ["model"], leaseMs: 0 }))!;
+    const job = (await store.claim({ namespaceId: "n", kinds: ["model"], leaseMs: 0 }))!;
     let saves = 0;
     const context: AgentJobContext = {
       job,
@@ -117,18 +117,74 @@ describe("model catalog", () => {
   });
 
   it("continues with the ticket after a crash, without sending again", async () => {
-    let checks = 0;
+    const stop = new AbortController();
     const model = video({
       check: async () => {
-        if (++checks === 1) throw new Error("connection reset");
-        return { text: "ready" };
+        if (stop.signal.aborted) return { text: "ready" };
+        stop.abort(new Error("the worker stops"));
+        return null;
       },
     });
     const { start, work } = setup({ models: [model] });
     await start({ prompt: "cat", seconds: 1 });
-    await expect(work()).rejects.toThrow("connection reset");
+    await expect(work({ signal: stop.signal })).rejects.toThrow("the worker stops");
     expect(await work()).toEqual({ result: "ready", costUsd: 0.5 });
     expect(sent).toEqual(["cat"]);
+  });
+
+  /** Lets the time of the catalog pass until the work ends. */
+  const finish = async <T>(work: Promise<T>): Promise<T> => {
+    let open = true;
+    const done = work.finally(() => (open = false));
+    done.catch(() => {});
+    for (let i = 0; i < 20_000 && open; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      clock.advance(60_000);
+    }
+    return done;
+  };
+
+  it("asks again when the provider does not answer for a while", async () => {
+    let checks = 0;
+    const model = video({
+      check: async () => {
+        checks++;
+        if (checks % 4 !== 0) throw new Error("HTTP 502");
+        return checks < 20 ? null : { text: "ready" };
+      },
+    });
+    const { start, work } = setup({ models: [model] });
+    await start({ prompt: "cat", seconds: 1 });
+    expect(await finish(work())).toMatchObject({ result: "ready" });
+  });
+
+  it("leaves it to another attempt when the provider stays away", async () => {
+    const model = video({ check: () => Promise.reject(new Error("HTTP 502")) });
+    const { start, work } = setup({ models: [model] });
+    await start({ prompt: "cat", seconds: 1 });
+    await expect(finish(work())).rejects.toThrow("HTTP 502");
+  });
+
+  it("gives up a run that never ends, also over several workers", async () => {
+    const cancelled: unknown[] = [];
+    const model = video({
+      check: async () => null,
+      cancel: async (ticket) => void cancelled.push(ticket),
+    });
+    const { start, work } = setup({ models: [model] });
+    await start({ prompt: "cat", seconds: 2 });
+    const stop = new AbortController();
+    const first = work({ signal: stop.signal });
+    first.catch(() => {});
+    for (let i = 0; i < 100 && clock.pendingCount() === 0; i++) await Bun.sleep(0);
+    stop.abort(new Error("the worker stops"));
+    await expect(first).rejects.toThrow("the worker stops");
+    clock.advance(3 * 60 * 60_000);
+    const failure = await work().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(JobFailedError);
+    expect(String(failure)).toContain("not finished after 120 minutes");
+    expect(failure).toMatchObject({ costUsd: 1 });
+    expect(cancelled).toHaveLength(1);
   });
 
   it("does not send again when nobody knows whether it was sent", async () => {

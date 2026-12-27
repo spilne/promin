@@ -161,4 +161,30 @@ describe("createHttpModel", () => {
     const poll = { url: "https://evil.example/{id}", status: "s", done: ["d"], failed: ["f"] };
     expect(() => model(base, { poll })).toThrow("same host");
   });
+
+  it("takes only the input it describes, and keeps what the operator fixed", async () => {
+    const { seen, base } = serve(() => Response.json({ said: "ok" }));
+    const request = { url: `${base}/images`, body: { n: 1, quality: "low" } };
+    const image = model(base, { request, poll: undefined, output: { text: "said" } });
+    expect(image.input.safeParse({ seconds: 2 }).success).toBe(true);
+    expect(image.input.safeParse({ seconds: 2, n: 50 }).success).toBe(false);
+    await image.start({ seconds: 2, n: 50 }, context);
+    expect(seen[0]!.body).toMatchObject({ n: 1, quality: "low", seconds: 2 });
+    const both = { ...request, body: { seconds: 1 } };
+    expect(() => model(base, { request: both })).toThrow("seconds");
+  });
+
+  it("does not take a missing cost for a free run", async () => {
+    let cost: unknown = null;
+    const { base } = serve(() => Response.json({ said: "ok", cost }));
+    const change = { poll: undefined, output: { text: "said", costUsd: "cost" } };
+    const costOf = async () =>
+      ((await model(base, change).start({ seconds: 1 }, context)) as { output: ModelOutput }).output
+        .costUsd;
+    for (cost of [null, "", " ", true, [], "free", -1]) expect(await costOf()).toBeUndefined();
+    cost = "0.25";
+    expect(await costOf()).toBe(0.25);
+    cost = 0;
+    expect(await costOf()).toBe(0);
+  });
 });

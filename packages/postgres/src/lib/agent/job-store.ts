@@ -98,7 +98,11 @@ export class PostgresAgentJobStore implements AgentJobStore {
     return costOf({ db: this.db, thread: params.thread });
   }
 
-  async claim(params: { kinds: ReadonlyArray<string>; leaseMs: number }): Promise<AgentJob | null> {
+  async claim(params: {
+    namespaceId: string;
+    kinds: ReadonlyArray<string>;
+    leaseMs: number;
+  }): Promise<AgentJob | null> {
     if (params.kinds.length === 0) return null;
     const kinds = sql.join(
       params.kinds.map((kind) => sql`${kind}`),
@@ -111,7 +115,7 @@ export class PostgresAgentJobStore implements AgentJobStore {
           WHERE id = (
             SELECT id FROM agent_job
             WHERE status IN ('queued', 'running') AND claimable_at <= clock_timestamp()
-              AND kind IN (${kinds})
+              AND namespace_id = ${params.namespaceId} AND kind IN (${kinds})
             ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED)
           RETURNING *`,
     );
@@ -172,9 +176,14 @@ export class PostgresAgentJobStore implements AgentJobStore {
     return rows.length > 0;
   }
 
-  async unreported(params: { limit: number; endedForMs?: number }): Promise<AgentJob[]> {
+  async unreported(params: {
+    namespaceId: string;
+    limit: number;
+    endedForMs?: number;
+  }): Promise<AgentJob[]> {
     return this.jobs(
       sql`SELECT * FROM agent_job WHERE NOT reported AND status NOT IN ('queued', 'running')
+            AND namespace_id = ${params.namespaceId}
             AND finished_at <= ${after(-(params.endedForMs ?? 0))}
           ORDER BY seq LIMIT ${params.limit}`,
     );

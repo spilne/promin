@@ -160,7 +160,8 @@ describe("command jobs", () => {
       signal,
       saveState: async () => {},
     });
-    const claim = async () => (await jobStore.claim({ kinds: ["command"], leaseMs: 0 }))!;
+    const claim = async () =>
+      (await jobStore.claim({ namespaceId: "n", kinds: ["command"], leaseMs: 0 }))!;
     return { ...made, jobStore, start, context, claim };
   }
 
@@ -175,6 +176,7 @@ describe("command jobs", () => {
     const reported: AgentJob[] = [];
     const worker = new AgentJobWorker({
       store: jobStore,
+      namespaceId: "n",
       handlers: [handler],
       pollMs: 20,
       report: async (job) => void reported.push(job),
@@ -191,6 +193,27 @@ describe("command jobs", () => {
     // Neither its sandbox nor its changes to the copy are left.
     expect([...host.sandboxes.keys()]).toEqual(["n/t:data"]);
     expect(await shell({ workspace: "data", command: "cat a.txt" })).toContain("changed");
+  });
+
+  it("start with what the calls before them wrote", async () => {
+    const { start, claim } = setup();
+    await shell({ workspace: "data", command: "true" });
+    host.before = () => Bun.sleep(20);
+    const file = { workspace: "data", path: "a.txt", content: "new" };
+    await Promise.all([run({ tools: sandboxes.tools, name: "write_file", input: file }), start()]);
+    host.before = () => {};
+    const { snapshot } = (await claim()).input as { snapshot: { checkpoint: string | null } };
+    expect(snapshot.checkpoint).not.toBeNull();
+  });
+
+  it("keep outputs with the same name apart", async () => {
+    const { handler, start, context, claim } = setup();
+    const command = "mkdir en de; echo en > en/a.srt; echo de > de/a.srt; echo b > b.txt";
+    await start(ctx(), { command, outputs: ["en/a.srt", "./de/a.srt", "b.txt", "./b.txt"] });
+    const { result } = await handler.run(context(await claim()));
+    expect(result).toContain("Saved en/a.srt as en-a.srt");
+    const names = (await files.list({ thread })).map(({ name }) => name);
+    expect(names.toSorted()).toEqual(["b.txt", "de-a.srt", "en-a.srt"]);
   });
 
   it("start over from the copy when their worker died", async () => {

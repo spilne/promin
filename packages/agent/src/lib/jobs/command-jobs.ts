@@ -1,6 +1,8 @@
+import { posix } from "node:path";
 import { z } from "zod";
 import type { AgentAbility } from "../ability/ability.ts";
 import { startedBy, threadOf } from "../ability/tool-thread.ts";
+import { safeFileName } from "../files/agent-files.ts";
 import { tool } from "../tool.ts";
 import type { Sandboxes, SandboxSnapshot } from "../workspace/sandboxes.ts";
 import type { AgentJobs } from "./jobs-ability.ts";
@@ -49,7 +51,7 @@ export function createCommandJobs(config: CommandJobsConfig): {
             "Run a shell command as a background job, in a new sandbox that starts with a copy of " +
             "the workspace (without files git ignores and large files you did not save). Its other " +
             "changes are dropped: name the files to keep in outputs. They become files of the " +
-            "conversation.",
+            "conversation and replace those with the same name.",
           idempotent: true,
           parameters: z.object({
             workspace: z.enum(config.workspaces as [string, ...string[]]),
@@ -86,9 +88,9 @@ export function createCommandJobs(config: CommandJobsConfig): {
           const output = await workspace.shell({ callId: "run", command, signal });
           const failed = !output.startsWith("exit code: 0\n") && output !== "exit code: 0";
           const saved: string[] = [];
-          for (const [i, path] of outputs.entries()) {
+          for (const [i, { path, name }] of namedOutputs(outputs).entries()) {
             const callId = `save-${i}`;
-            saved.push(await workspace.exportFile({ callId, path, name: path, signal }));
+            saved.push(await workspace.exportFile({ callId, path, name, signal }));
           }
           const result = [output, ...saved].join("\n");
           if (failed) throw new JobFailedError({ message: result });
@@ -99,4 +101,19 @@ export function createCommandJobs(config: CommandJobsConfig): {
       },
     },
   };
+}
+
+/** A file is saved under the last part of its path, or the whole path where that is not unique. */
+function namedOutputs(outputs: ReadonlyArray<string>): Array<{ path: string; name: string }> {
+  const paths = [...new Set(outputs.map((path) => posix.normalize(path)))];
+  const count = (name: string) => paths.filter((path) => safeFileName(path) === name).length;
+  const used = new Set<string>();
+  return paths.map((path) => {
+    const short = safeFileName(path);
+    const wanted = count(short) === 1 ? short : safeFileName(path.replaceAll("/", "-"));
+    let name = wanted;
+    for (let n = 2; used.has(name); n++) name = `${n}-${wanted}`;
+    used.add(name);
+    return { path, name };
+  });
 }

@@ -1,6 +1,6 @@
 export * from "./lib/slack-inbound.ts";
 export * from "./lib/slack-messages.ts";
-export * from "./lib/slack-socket.ts";
+export { SlackSocket, type SlackSocketConfig, type SlackWebSocket } from "./lib/slack-socket.ts";
 export * from "./lib/slack-turn-progress.ts";
 export {
   SlackApiError,

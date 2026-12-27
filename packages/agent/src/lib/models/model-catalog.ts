@@ -11,6 +11,10 @@ import { tool } from "../tool.ts";
 
 const KIND = "model";
 const DEFAULT_POLL_MS = 5_000;
+const DEFAULT_MAX_RUN_MS = 2 * 60 * 60_000;
+const MAX_CHECK_DELAY_MS = 60_000;
+/** Failed checks in a row, with growing waits, before the worker gives the job back. */
+const MAX_FAILED_CHECKS = 10;
 
 export interface ModelOutput {
   readonly text?: string;
@@ -80,13 +84,15 @@ export interface ModelCatalogConfig {
   /** Ask a person before a run that may cost more. Default: never ask. */
   readonly askAboveUsd?: number;
   readonly pollMs?: number;
+  /** Longest a provider may work on a ticket. Then the run failed. Default 2 hours. */
+  readonly maxRunMs?: number;
   readonly clock?: WallClock;
 }
 
 type RunState =
   | null
   | { readonly phase: "sending" }
-  | { readonly phase: "sent"; readonly ticket: unknown };
+  | { readonly phase: "sent"; readonly ticket: unknown; readonly sentAt: number };
 
 interface RunInput {
   readonly model: string;
@@ -103,6 +109,7 @@ export function createModelCatalog(config: ModelCatalogConfig): {
   readonly handler: AgentJobHandler;
 } {
   const { jobs, files, askAboveUsd, pollMs = DEFAULT_POLL_MS } = config;
+  const { maxRunMs = DEFAULT_MAX_RUN_MS } = config;
   const clock = config.clock ?? SystemWallClock;
   const models = new Map(config.models.map((model) => [model.name, model]));
   if (models.size !== config.models.length) throw new Error("Two models have one name.");
@@ -216,8 +223,9 @@ export function createModelCatalog(config: ModelCatalogConfig): {
     }
     let output: ModelOutput | null = null;
     let ticket: unknown;
+    let sentAt = clock.currentTimeMs();
     if (state?.phase === "sent") {
-      ticket = state.ticket;
+      ({ ticket, sentAt } = state);
     } else {
       signal.throwIfAborted();
       await saveState({ phase: "sending" } satisfies RunState);
@@ -229,15 +237,37 @@ export function createModelCatalog(config: ModelCatalogConfig): {
       if ("output" in started) output = started.output;
       else {
         ticket = started.ticket;
-        await saveState({ phase: "sent", ticket } satisfies RunState);
+        await saveState({ phase: "sent", ticket, sentAt } satisfies RunState);
       }
     }
+    let failedChecks = 0;
     while (output === null) {
       if (!model.check)
         throw new JobFailedError({ message: `${name} gives tickets but no check.` });
       try {
-        output = await model.check(ticket, runContext);
-        if (output === null) await pause({ clock, ms: pollMs, signal });
+        output = await model.check(ticket, runContext).then(
+          (checked) => {
+            failedChecks = 0;
+            return checked;
+          },
+          (error: unknown) => {
+            // The provider works on, whether or not it can be reached now.
+            if (error instanceof JobFailedError || signal.aborted) throw error;
+            if (++failedChecks >= MAX_FAILED_CHECKS) throw error;
+            return null;
+          },
+        );
+        if (output !== null) break;
+        if (clock.currentTimeMs() - sentAt >= maxRunMs) {
+          await model.cancel?.(ticket).catch(() => {});
+          const minutes = Math.round(maxRunMs / 60_000);
+          throw new JobFailedError({
+            message: `${name} was not finished after ${minutes} minutes. It may have been paid for.`,
+            costUsd: job.costUsd,
+          });
+        }
+        const longest = Math.max(pollMs, MAX_CHECK_DELAY_MS);
+        await pause({ clock, ms: Math.min(longest, pollMs * 2 ** failedChecks), signal });
       } catch (error) {
         const kept = await jobs.store.get({ id: job.id });
         if (signal.aborted && kept?.cancelRequested) await model.cancel?.(ticket).catch(() => {});

@@ -130,12 +130,7 @@ export function parseSlackPayload(payload: unknown): SlackInbound | undefined {
   if (!message.success) return undefined;
   const { type, channel, channel_type, user, text, ts, thread_ts, subtype, bot_id, files } =
     message.data;
-  const shared = files.flatMap((raw): SlackSharedFile[] => {
-    const file = FileSchema.safeParse(raw);
-    if (!file.success) return [];
-    const { url_private_download: url, ...rest } = file.data;
-    return [{ ...rest, url }];
-  });
+  const shared = readSharedFiles(files);
   if (bot_id !== undefined || (subtype !== undefined && subtype !== "file_share")) return undefined;
   const direct = type === "message" && channel_type === "im";
   if (type === "message" && !direct) return undefined;
@@ -151,6 +146,17 @@ export function parseSlackPayload(payload: unknown): SlackInbound | undefined {
     direct,
     ...(shared.length > 0 && { files: shared }),
   };
+}
+
+/** The files of a message that can be downloaded. */
+export function readSharedFiles(files: unknown): SlackSharedFile[] {
+  if (!Array.isArray(files)) return [];
+  return files.flatMap((raw): SlackSharedFile[] => {
+    const file = FileSchema.safeParse(raw);
+    if (!file.success) return [];
+    const { url_private_download: url, ...rest } = file.data;
+    return [{ ...rest, url }];
+  });
 }
 
 export type SlackRequestResult =

@@ -15,18 +15,21 @@ import {
 import type { WallClock } from "@promin/workflow";
 import { z } from "zod";
 import type { SlackClient, SlackThread } from "./slack-client.ts";
-import type { SlackInbound } from "./slack-inbound.ts";
+import type { SlackInbound, SlackSharedFile } from "./slack-inbound.ts";
 import {
   SLACK_APPROVE_ACTION,
   formatSlackThread,
   postSlackMarkdown,
   readSlackThread,
   slackApprovalBlocks,
+  type SlackThreadMessage,
 } from "./slack-messages.ts";
 import { SlackTurnProgress, type SlackTurnOutcome } from "./slack-turn-progress.ts";
 
 const DEFAULT_MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 const MAX_INPUT_SHOWN = 2_000;
+/** Of files in earlier messages, the newest. The model knows the names of the others. */
+const MAX_EARLIER_FILES = 10;
 
 export interface SlackAgentChannelConfig {
   readonly client: SlackClient;
@@ -104,8 +107,13 @@ export class SlackAgentChannel implements AgentChannel {
       if (inbound?.kind === "message") {
         if (state.context === undefined) {
           const earlier = await this.earlier({ inbox, item, inbound });
-          const shared = await this.receiveFiles({ item, inbound });
-          await save({ context: [earlier, shared].filter(Boolean).join("\n\n") });
+          const files = [
+            ...earlier.flatMap(({ files = [] }) => files).slice(-MAX_EARLIER_FILES),
+            ...(inbound.files ?? []),
+          ];
+          const shared = await this.receiveFiles({ item, shared: files });
+          const context = [formatSlackThread(earlier), shared].filter(Boolean).join("\n\n");
+          await save({ context });
         }
         const task = [state.context, `<@${inbound.userId}>: ${inbound.text}`];
         input = {
@@ -161,31 +169,33 @@ export class SlackAgentChannel implements AgentChannel {
     if (markdown) await postSlackMarkdown({ client, thread, markdown });
   }
 
-  /** What people wrote since the agent last answered here. */
+  /** What people wrote and shared since the last message that reached the model. */
   private async earlier(params: {
     inbox: AgentInbox;
     item: InboxItem;
     inbound: Extract<SlackInbound, { kind: "message" }>;
-  }): Promise<string> {
+  }): Promise<SlackThreadMessage[]> {
     const { inbox, item, inbound } = params;
-    if (inbound.thread.threadTs === inbound.ts) return "";
+    if (inbound.thread.threadTs === inbound.ts) return [];
     const handled = await inbox.handled({ threadId: item.threadId, limit: 50 });
     const last = handled
+      // Any other turn, such as a blocked one, left nothing in the conversation.
+      .filter(({ outcome }) => outcome?.type === "answered" || outcome?.type === "waiting")
       .map(({ payload }) => payload as SlackInbound)
       .find((event) => event.kind === "message");
     const after = last?.kind === "message" ? Number(last.ts) : 0;
     const { client } = this.config;
     const messages = await readSlackThread({ client, thread: inbound.thread, before: inbound.ts });
-    return formatSlackThread(messages.filter((m) => !m.fromBot && Number(m.ts) > after));
+    return messages.filter((m) => !m.fromBot && Number(m.ts) > after);
   }
 
   /** Copy shared files into the conversation, and tell the model their names. */
   private async receiveFiles(params: {
     item: InboxItem;
-    inbound: Extract<SlackInbound, { kind: "message" }>;
+    shared: ReadonlyArray<SlackSharedFile>;
   }): Promise<string> {
     const { client, files, namespaceId, onError } = this.config;
-    const shared = params.inbound.files ?? [];
+    const { shared } = params;
     if (shared.length === 0) return "";
     if (!files) return "[The user shared files. You cannot open files here.]";
     const thread = { namespaceId, threadId: params.item.threadId };
@@ -200,9 +210,7 @@ export class SlackAgentChannel implements AgentChannel {
         lines.push(`- ${name}: could not be read (${messageOf(error)})`);
       }
     }
-    return ["[Files shared with this message, now files of the conversation:]", ...lines].join(
-      "\n",
-    );
+    return ["[Files people shared, now files of the conversation:]", ...lines].join("\n");
   }
 
   private postFileTool(files: AgentFiles) {

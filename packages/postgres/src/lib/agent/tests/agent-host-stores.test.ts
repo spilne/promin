@@ -26,7 +26,12 @@ agentFileStoreTestSuite(async () => {
 
 agentInboxTestSuite(async () => {
   await pg.sql`TRUNCATE agent_inbox`;
-  return new PostgresAgentInbox({ db: pg.db, namespaceId: "n" });
+  return {
+    inbox: new PostgresAgentInbox({ db: pg.db, namespaceId: "n" }),
+    advance: async (ms) => {
+      await pg.sql`UPDATE agent_inbox SET available_at = available_at - ${ms} * interval '1 millisecond'`;
+    },
+  };
 });
 
 lessonStoreTestSuite(async () => {
@@ -55,7 +60,9 @@ it("gives each job to one of many workers", async () => {
     ids.map((id) => store.create({ job: { id, thread, kind: "k", title: id, input: null } })),
   );
   const claims = await Promise.all(
-    Array.from({ length: 40 }, () => store.claim({ kinds: ["k"], leaseMs: 60_000 })),
+    Array.from({ length: 40 }, () =>
+      store.claim({ namespaceId: "n", kinds: ["k"], leaseMs: 60_000 }),
+    ),
   );
   const taken = claims.flatMap((job) => (job ? [job.id] : []));
   expect(taken.toSorted()).toEqual(ids.toSorted());

@@ -4,6 +4,7 @@ import {
   InMemoryAgentFileStore,
   InMemoryAgentInbox,
   type AgentChannel,
+  type AgentInbox,
   type ChannelOutcome,
 } from "@promin/agent";
 import { InMemoryBlobStore } from "@promin/workflow";
@@ -39,6 +40,13 @@ function setup(reply?: (call: SlackCall) => Response | undefined) {
 const posts = (of: ReturnType<typeof setup>["of"]) =>
   of("chat.postMessage").map(({ body }) => JSON.stringify(body["blocks"]));
 
+const ANSWERED: ChannelOutcome = { type: "answered", text: "Hello", finishReason: "stop" };
+async function handled(params: { inbox: AgentInbox; id: string; outcome: ChannelOutcome }) {
+  const { inbox, id, outcome } = params;
+  await inbox.saveOutcome({ id, outcome });
+  await inbox.done({ id });
+}
+
 describe("SlackAgentChannel", () => {
   it("gives what was said since the agent's last answer, asked for as a form", async () => {
     const messages = [
@@ -51,7 +59,7 @@ describe("SlackAgentChannel", () => {
       method === "conversations.replies" ? Response.json({ ok: true, messages }) : undefined,
     );
     await receive({ ts: "102.1", text: "<@BOT> hi" });
-    await inbox.done({ id: "Ev102.1" });
+    await handled({ inbox, id: "Ev102.1", outcome: ANSWERED });
     await receive({ ts: "105.1", text: "<@BOT> look" });
     const turn = await open();
     expect(turn.input).toMatchObject({ type: "message", from: "U1" });
@@ -65,6 +73,45 @@ describe("SlackAgentChannel", () => {
     // The next attempt sees the same, without asking again.
     expect((await open()).input).toEqual(turn.input);
     expect(of("conversations.replies")).toHaveLength(1);
+  });
+
+  it("gives again what a turn that did not run was told", async () => {
+    const messages = [
+      { ts: "103.1", user: "U2", text: "use the blue one" },
+      { ts: "104.1", user: "U1", text: "<@BOT> and make it big" },
+    ];
+    const { receive, open, inbox } = setup(({ method }) =>
+      method === "conversations.replies" ? Response.json({ ok: true, messages }) : undefined,
+    );
+    await receive({ ts: "102.1", text: "<@BOT> hi" });
+    await handled({ inbox, id: "Ev102.1", outcome: ANSWERED });
+    await receive({ ts: "104.1", text: "<@BOT> and make it big" });
+    await handled({ inbox, id: "Ev104.1", outcome: { type: "blocked" } });
+    await receive({ ts: "105.1", text: "<@BOT> do what we said" });
+    const { input, close } = await open();
+    const { task } = input as { task: string };
+    expect(task).toContain("use the blue one");
+    expect(task).toContain("make it big");
+    close!();
+  });
+
+  it("brings the files of earlier messages", async () => {
+    const url = "https://files.slack.com/files/report.csv";
+    const shared = { id: "F1", name: "report.csv", mimetype: "text/csv", size: 3 };
+    const messages = [
+      { ts: "100.1", user: "U1", text: "", files: [{ ...shared, url_private_download: url }] },
+    ];
+    const { receive, open, files } = setup(({ method }) => {
+      if (method === "conversations.replies") return Response.json({ ok: true, messages });
+      return method === "report.csv" ? new Response("1,2") : undefined;
+    });
+    await receive({ ts: "101.1", text: "<@BOT> sum this up" });
+    const { input, close } = await open();
+    const { task } = input as { task: string };
+    expect(task).toContain("U1: [shared report.csv]");
+    expect(task).toContain("- report.csv (text/csv, 3 bytes)");
+    expect((await files.list({ thread })).map(({ name }) => name)).toEqual(["report.csv"]);
+    close!();
   });
 
   it("copies shared files into the conversation, once", async () => {

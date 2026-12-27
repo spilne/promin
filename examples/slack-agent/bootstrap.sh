@@ -68,6 +68,10 @@ if grep -q '^kind: CronJob' "$work/all.yaml"; then
   put_secret slack-agent-mirror slack-agent-sandboxes \
     --from-file="$secrets/DATABASE_URL" --from-file="$secrets/GITHUB_TOKEN"
 fi
-kube apply -f "$work/all.yaml"
+# It stays the same when no value changed.
+version=$(kube get secret slack-agent-secrets slack-agent-keys -n slack-agent \
+  -o jsonpath='{range .items[*]}{.metadata.resourceVersion}-{end}')
+sed "s/secrets-version: unset\$/secrets-version: v$version/" "$work/all.yaml" > "$work/install.yaml"
+kube apply -f "$work/install.yaml"
 kube -n slack-agent rollout status deployment/gateway deployment/worker --timeout=5m
 echo "Running. Mention the agent in a Slack channel it is a member of."

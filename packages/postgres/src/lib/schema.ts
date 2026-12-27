@@ -1381,6 +1381,8 @@ export const agentInbox = pgTable(
     state: jsonb("state"),
     attempts: integer("attempts").notNull().default(0),
     held: boolean("held").notNull().default(false),
+    availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+    outcome: jsonb("outcome"),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     doneAt: timestamp("done_at", { withTimezone: true }),
   },

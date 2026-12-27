@@ -155,7 +155,7 @@ A general agent is a main model with abilities. Each ability brings tools, tells
 | `AgentJobs`            | See and cancel the background work of the thread                                                               |
 | `createLessonsAbility` | Remember what people teach it, after an approval, and search it                                                |
 | `createSkillsAbility`  | Read your instructions when a task needs them                                                                  |
-| `createMcpAbility`     | Use the tools of MCP servers. One that is down does not stop the agent                                         |
+| `createMcpAbility`     | Use the tools of MCP servers. One that is down does not stop the agent, and is added when it answers           |
 
 `AgentAbility` is a small interface: `{ name, instructions, tools, hooks }`. Write your own for what is missing.
 
@@ -207,6 +207,7 @@ const gate = new AgentTurnGate({ leaseStore: new PostgresLeaseStore({ db }) });
 new AgentHost({ agent: studio, namespaceId, channel, inbox, gate, ownerId: "worker-1" }).start();
 new AgentJobWorker({
   store: jobStore,
+  namespaceId,
   handlers: [commands.handler, models.handler],
   report: reportJobsTo(inbox),
 }).start();

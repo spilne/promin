@@ -21,7 +21,7 @@ export function agentJobStoreTestSuite(
     input: { path: `${id}.mp4`, n: 1 },
     ...extra,
   });
-  const claim = { kinds: ["render"], leaseMs: 60_000 };
+  const claim = { namespaceId: "n", kinds: ["render"], leaseMs: 60_000 };
   const end = { status: "done", result: "ok", costUsd: 0 } as const;
 
   describe("AgentJobStore conformance", () => {
@@ -54,7 +54,7 @@ export function agentJobStoreTestSuite(
     it("gives the job of a lost worker to another, and refuses the first one's writes", async () => {
       const { store, advance } = await factory();
       await store.create({ job: make("a") });
-      const lease = { kinds: ["render"], leaseMs: 1_000 };
+      const lease = { namespaceId: "n", kinds: ["render"], leaseMs: 1_000 };
       await store.claim(lease);
       expect(await store.saveState({ id: "a", epoch: 1, state: { provider: "p1" } })).toBe(true);
       expect(await store.renew({ id: "a", epoch: 1, leaseMs: 1_000 })).toEqual({
@@ -92,14 +92,31 @@ export function agentJobStoreTestSuite(
       await store.create({ job: make("a") });
       await store.create({ job: make("b") });
       await store.claim(claim);
-      expect(await store.unreported({ limit: 10 })).toEqual([]);
+      expect(await store.unreported({ namespaceId: "n", limit: 10 })).toEqual([]);
       await store.finish({ id: "a", epoch: 1, ...end });
-      expect((await store.unreported({ limit: 10 })).map((job) => job.id)).toEqual(["a"]);
-      expect(await store.unreported({ limit: 10, endedForMs: 60_000 })).toEqual([]);
+      expect(
+        (await store.unreported({ namespaceId: "n", limit: 10 })).map((job) => job.id),
+      ).toEqual(["a"]);
+      expect(await store.unreported({ namespaceId: "n", limit: 10, endedForMs: 60_000 })).toEqual(
+        [],
+      );
       await advance(60_000);
-      expect(await store.unreported({ limit: 10, endedForMs: 60_000 })).toHaveLength(1);
+      expect(
+        await store.unreported({ namespaceId: "n", limit: 10, endedForMs: 60_000 }),
+      ).toHaveLength(1);
       await store.markReported({ id: "a" });
-      expect(await store.unreported({ limit: 10 })).toEqual([]);
+      expect(await store.unreported({ namespaceId: "n", limit: 10 })).toEqual([]);
+    });
+
+    it("keeps the jobs of other agents apart", async () => {
+      const { store } = await factory();
+      const elsewhere = { namespaceId: "n2", threadId: "t" };
+      await store.create({ job: make("a", { thread: elsewhere }) });
+      expect(await store.claim(claim)).toBeNull();
+      expect(await store.claim({ ...claim, namespaceId: "n2" })).toMatchObject({ id: "a" });
+      await store.finish({ id: "a", epoch: 1, ...end });
+      expect(await store.unreported({ namespaceId: "n", limit: 10 })).toEqual([]);
+      expect(await store.unreported({ namespaceId: "n2", limit: 10 })).toHaveLength(1);
     });
 
     it("cancels without telling the thread", async () => {
@@ -116,7 +133,7 @@ export function agentJobStoreTestSuite(
       const stopped = { ...end, status: "cancelled", costUsd: 1 } as const;
       expect(await store.finish({ id: "a", epoch: 1, ...stopped })).toBe(true);
       expect(await store.cancel({ id: "a" })).toBe(false);
-      expect(await store.unreported({ limit: 10 })).toEqual([]);
+      expect(await store.unreported({ namespaceId: "n", limit: 10 })).toEqual([]);
       expect(await store.cost({ thread })).toBe(1);
     });
 

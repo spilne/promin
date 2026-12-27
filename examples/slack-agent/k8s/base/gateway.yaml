@@ -6,7 +6,8 @@ spec:
   replicas: 2
   selector: { matchLabels: { app: gateway } }
   template:
-    metadata: { labels: { app: gateway } }
+    # bootstrap.sh sets the version, so that a changed secret starts new pods.
+    metadata: { labels: { app: gateway }, annotations: { secrets-version: unset } }
     spec:
       automountServiceAccountToken: false
       securityContext:

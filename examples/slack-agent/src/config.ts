@@ -102,6 +102,7 @@ export const AgentConfigSchema = z
         /** A run of a model that may cost more needs an approval. */
         askAboveUsd: z.number().nonnegative().default(1),
         commandMinutes: z.number().positive().default(5),
+        /** For a command in the background, and for a run of a model. */
         jobMinutes: z.number().positive().default(120),
       })
       .strict()
@@ -161,7 +162,11 @@ export async function readSkills(settings: Settings): Promise<{ name: string; te
   );
 }
 
-/** Secrets are files the cluster mounts. They are read on use, so a rotated one is picked up. */
+/**
+ * Secrets are files the cluster mounts, read on use. The keys of the main
+ * model and of MCP servers are used at the start only: `bootstrap.sh` restarts
+ * the pods when a secret changed.
+ */
 export function openSecrets(settings: Settings) {
   const storage = new MountedSecretsStorage({ directory: settings.SECRETS_DIR });
   const read = async (key: string): Promise<string> => {

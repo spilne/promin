@@ -122,6 +122,7 @@ export async function buildAgent(parts: AgentParts): Promise<BuiltAgent> {
       jobs,
       files,
       askAboveUsd: limits.askAboveUsd,
+      maxRunMs: limits.jobMinutes * 60_000,
     });
     abilities.push(catalog.ability);
     jobHandlers.push(catalog.handler);

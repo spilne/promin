@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Repository } from "./config.ts";
-import { githubRepository, runGit } from "./git.ts";
+import { AGENT_EMAIL, githubRepository, runGit } from "./git.ts";
 
 /** Changes here run with the repository's own secrets, or decide who reviews. */
 const PROTECTED = /^(\.github|\.gitlab-ci\.yml|\.circleci)(\/|$)|(^|\/)CODEOWNERS$/;
@@ -44,8 +44,25 @@ export class Publisher {
     const token = github ? await this.config.githubToken() : undefined;
     const dir = await mkdtemp(join(tmpdir(), "publish-"));
     const git = (args: string[], stdin?: Uint8Array) => runGit({ dir, args, stdin, token });
+    const ref = `refs/heads/${branch}`;
     try {
       await git(["init", "-q"]);
+      // The sandbox does not know what people pushed, so its patch would undo that.
+      let head = (await git(["ls-remote", repository.url, ref])).split("\t")[0]!.trim();
+      if (head !== "") {
+        await git(["fetch", "-q", "--depth", "1", repository.url, ref]);
+        const [commit, committer] = (await git(["log", "-1", "--format=%H %ce", "FETCH_HEAD"]))
+          .trim()
+          .split(" ");
+        head = commit!;
+        if (committer !== AGENT_EMAIL) {
+          return (
+            `Not published: somebody else pushed commits to the branch ${branch} of ${name}, and ` +
+            "publishing would delete them. Your changes are safe in the workspace. Tell the user: " +
+            "they can merge the pull request, or delete the branch, and then ask you again."
+          );
+        }
+      }
       await git(["fetch", "-q", "--depth", "1", repository.url, baseCommit]);
       await git(["checkout", "-q", "--detach", "FETCH_HEAD"]);
       await git(["apply", "--index", "--binary", "--whitespace=nowarn", "-"], patch);
@@ -55,7 +72,7 @@ export class Publisher {
         return `Not published: only people may change ${refused.join(", ")}. Undo that and try again.`;
       }
       await git(["commit", "-q", "-m", title, "-m", body]);
-      await git(["push", "-q", "--force", repository.url, `HEAD:refs/heads/${branch}`]);
+      await git(["push", "-q", `--force-with-lease=${ref}:${head}`, repository.url, `HEAD:${ref}`]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

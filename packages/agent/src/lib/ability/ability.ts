@@ -15,5 +15,10 @@ export interface AgentAbility {
   /** Added to the system prompt. Say when to use the tools, not what they do. */
   readonly instructions?: string;
   readonly tools?: ReadonlyArray<AgentTool<any, any>>;
+  /**
+   * Tools that come and go while the agent runs, read at every step. One with
+   * the name of another tool is left out.
+   */
+  readonly liveTools?: () => ReadonlyArray<AgentTool<any, any>>;
   readonly hooks?: AgentTurnHooks;
 }

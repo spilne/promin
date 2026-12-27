@@ -162,6 +162,13 @@
       "when": 1797638400000,
       "tag": "0022_agent_host",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797724800000,
+      "tag": "0023_agent_inbox_retry",
+      "breakpoints": true
     }
   ]
 }
