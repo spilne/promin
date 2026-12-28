@@ -451,8 +451,7 @@ postgresDescribe(
 
     it("ignores a hostile search_path for runtime reads and writes", async () => {
       await reset();
-      await execRaw(
-        pg.db,
+      await pg.db.execute(
         sql`DROP SCHEMA IF EXISTS zsec_attacker CASCADE;
             CREATE SCHEMA zsec_attacker;
             CREATE TABLE zsec_attacker.zsec_subject

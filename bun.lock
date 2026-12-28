@@ -35,7 +35,7 @@
         "@spilne/perfect-postgres": "catalog:",
         "drizzle-orm": "0.45.4",
         "ioredis": "^5.6.1",
-        "postgres": "^3.4.5",
+        "postgres": "^4.3.0",
         "zod": "catalog:",
       },
       "devDependencies": {
@@ -99,7 +99,7 @@
         "@promin/workflow": "workspace:*",
         "@promin/zorya": "workspace:*",
         "drizzle-orm": "0.45.4",
-        "postgres": "^3.4.5",
+        "postgres": "^4.3.0",
         "zod": "catalog:",
       },
       "devDependencies": {
@@ -201,7 +201,7 @@
         "@spilne/perfect-core": "catalog:",
         "@spilne/perfect-postgres": "catalog:",
         "drizzle-orm": "0.45.4",
-        "postgres": "^3.4.5",
+        "postgres": "^4.3.0",
         "rrule": "^2.8.1",
       },
       "devDependencies": {
@@ -326,16 +326,16 @@
         "drizzle-orm": "0.45.4",
         "happy-dom": "^20.9.0",
         "jose": "^6.2.2",
-        "postgres": "^3.4.5",
+        "postgres": "^4.3.0",
         "preact": "^10.25.0",
         "tailwindcss": "^3.4.15",
       },
       "peerDependencies": {
         "@promin/sqlite": "workspace:*",
-        "@spilne/perfect-postgres": "^0.10.0",
+        "@spilne/perfect-postgres": "^0.13.0",
         "drizzle-orm": "0.45.4",
         "jose": "^6.2.2",
-        "postgres": "^3.4.5",
+        "postgres": "^4.3.0",
       },
       "optionalPeers": [
         "@promin/sqlite",
@@ -375,7 +375,7 @@
         "@promin/zorya": "workspace:*",
         "@spilne/perfect-postgres": "catalog:",
         "drizzle-orm": "0.45.4",
-        "postgres": "^3.4.5",
+        "postgres": "^4.3.0",
       },
       "devDependencies": {
         "@types/bun": "catalog:",
@@ -384,9 +384,9 @@
     },
   },
   "catalog": {
-    "@spilne/perfect-core": "^0.10.0",
-    "@spilne/perfect-postgres": "^0.10.0",
-    "@spilne/perfect-redis": "^0.10.0",
+    "@spilne/perfect-core": "^0.13.0",
+    "@spilne/perfect-postgres": "^0.13.0",
+    "@spilne/perfect-redis": "^0.13.0",
     "@types/bun": "^1.5.0",
     "zod": "^4.6.6",
   },
@@ -969,11 +969,11 @@
 
     "@sinclair/typebox": ["@sinclair/typebox@0.34.48", "", {}, "sha512-kKJTNuK3AQOrgjjotVxMrCn1sUJwM76wMszfq1kdU4uYVJjvEWuFQ6HgvLt4Xz3fSmZlTOxJ/Ie13KnIcWQXFA=="],
 
-    "@spilne/perfect-core": ["@spilne/perfect-core@0.10.0", "", {}, "sha512-aytj6waVJR41t6Tiurt8O/NYOgt51uuTllBsuQRlFZHlaLfgc6lavtppq25IDmCLUNSNfRD991z0jSK/DmciVg=="],
+    "@spilne/perfect-core": ["@spilne/perfect-core@0.13.0", "", {}, "sha512-fJtp/lOV47ovK1i21asPzbkWt2XmEzMDnkRo+z7sWMK5kLJ1mkHy6xbwP/TJb4sOVcSM+5UTxlVptSZakaeU/Q=="],
 
-    "@spilne/perfect-postgres": ["@spilne/perfect-postgres@0.10.0", "", { "dependencies": { "@spilne/perfect-core": "^0.10.0", "drizzle-orm": "0.45.4", "postgres": "^3.4.5" } }, "sha512-TxuR1fMsIEtSeoIe/dHc252/AGHPbJHgv8uLf/5MJUkirkc2CzeHu0WTnUVGzV9SI+h/ut7VfzV730TttsomkQ=="],
+    "@spilne/perfect-postgres": ["@spilne/perfect-postgres@0.13.0", "", { "dependencies": { "@spilne/perfect-core": "^0.13.0", "drizzle-orm": "0.45.4", "postgres": "^4.3.0" } }, "sha512-6BJ3YK6ofcWmO/mPEdSXHAdSX8BHXF/S4ZxdspEOtsSJCkCURkHXwrt0+iCo8OMFE4RJ6nzCdzeQsUSQ43jSIg=="],
 
-    "@spilne/perfect-redis": ["@spilne/perfect-redis@0.10.0", "", { "dependencies": { "@spilne/perfect-core": "^0.10.0" } }, "sha512-F/zegjTJNyMVXWLc7EGqoCo6sx5YqvJJ5aUJxKY8FKL9CDr3Mw8akb0qYimeWF0xcSJ5JueMpaLvvUQiKO4q4A=="],
+    "@spilne/perfect-redis": ["@spilne/perfect-redis@0.13.0", "", { "dependencies": { "@spilne/perfect-core": "^0.13.0" } }, "sha512-bWQywEbAYmWhCK7pg5qAmpwkdhq3v0P7ZTGt6EpTL1pPwqj2s5U+VRyyYW3utD/bLSBPy+O+xb6AyoQWdCeq6w=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
@@ -1815,7 +1815,7 @@
 
     "postcss-value-parser": ["postcss-value-parser@4.2.0", "", {}, "sha512-1NNCs6uurfkVbeXG4S8JFT9t19m45ICnif8zWLd5oPSZ50QnwMfK+H3jv408d4jw/7Bttv5axS5IiHoLaVNHeQ=="],
 
-    "postgres": ["postgres@3.4.8", "", {}, "sha512-d+JFcLM17njZaOLkv6SCev7uoLaBtfK86vMUXhW1Z4glPWh4jozno9APvW/XKFJ3CCxVoC7OL38BqRydtu5nGg=="],
+    "postgres": ["postgres@4.4.0", "", {}, "sha512-OR7jbRWqjJO0XIKDPkNF7la2bG0ANYGYsrdOsU/CuaPmU+ACp8KsUrlrRlXA6BghcImnLswCI3NZABcdguKs6w=="],
 
     "preact": ["preact@10.29.1", "", {}, "sha512-gQCLc/vWroE8lIpleXtdJhTFDogTdZG9AjMUpVkDf2iTCNwYNWA+u16dL41TqUDJO4gm2IgrcMv3uTpjd4Pwmg=="],
 

@@ -98,16 +98,16 @@
     "drizzle-orm": "0.45.4",
     "happy-dom": "^20.9.0",
     "jose": "^6.2.2",
-    "postgres": "^3.4.5",
+    "postgres": "^4.3.0",
     "preact": "^10.25.0",
     "tailwindcss": "^3.4.15"
   },
   "peerDependencies": {
     "@promin/sqlite": "workspace:*",
-    "@spilne/perfect-postgres": "^0.10.0",
+    "@spilne/perfect-postgres": "^0.13.0",
     "drizzle-orm": "0.45.4",
     "jose": "^6.2.2",
-    "postgres": "^3.4.5"
+    "postgres": "^4.3.0"
   },
   "peerDependenciesMeta": {
     "@spilne/perfect-postgres": {

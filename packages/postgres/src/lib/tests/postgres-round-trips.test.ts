@@ -25,13 +25,7 @@ postgresDescribe("PostgresWorkflowStorage round trips", { migrate }, (pg) => {
   const at = new Date("2026-01-01T00:00:00.000Z");
 
   beforeAll(async () => {
-    const o = pg.sql.options;
-    client = postgres({
-      host: o.host[0],
-      port: o.port[0],
-      user: o.user,
-      pass: o.pass ?? undefined,
-      database: o.database,
+    client = postgres(pg.url, {
       onnotice: () => {},
       debug: () => void statements++,
     });

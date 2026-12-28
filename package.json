@@ -76,9 +76,9 @@
       "examples"
     ],
     "catalog": {
-      "@spilne/perfect-core": "^0.10.0",
-      "@spilne/perfect-postgres": "^0.10.0",
-      "@spilne/perfect-redis": "^0.10.0",
+      "@spilne/perfect-core": "^0.13.0",
+      "@spilne/perfect-postgres": "^0.13.0",
+      "@spilne/perfect-redis": "^0.13.0",
       "@types/bun": "^1.5.0",
       "zod": "^4.6.6"
     }
