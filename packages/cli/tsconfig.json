@@ -4,24 +4,6 @@
   "include": [],
   "references": [
     {
-      "path": "../agent"
-    },
-    {
-      "path": "../evals"
-    },
-    {
-      "path": "../postgres"
-    },
-    {
-      "path": "../sqlite"
-    },
-    {
-      "path": "../workflow"
-    },
-    {
-      "path": "../zorya"
-    },
-    {
       "path": "./tsconfig.lib.json"
     },
     {

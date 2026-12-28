@@ -8,33 +8,6 @@
   "include": [],
   "references": [
     {
-      "path": "../workflow-remote"
-    },
-    {
-      "path": "../sqlite"
-    },
-    {
-      "path": "../evals"
-    },
-    {
-      "path": "../data-agent-tools"
-    },
-    {
-      "path": "../data"
-    },
-    {
-      "path": "../zorya-client"
-    },
-    {
-      "path": "../workflow"
-    },
-    {
-      "path": "../postgres"
-    },
-    {
-      "path": "../agent"
-    },
-    {
       "path": "./tsconfig.lib.json"
     },
     {
