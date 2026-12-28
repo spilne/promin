@@ -133,8 +133,7 @@ postgresDescribe("PostgreSQL security migrations", { timeout: 120_000 }, (pg) =>
       });
       const hostileDb = drizzle(hostileClient) as unknown as DrizzleDb;
       await execRaw(hostileDb, sql`CREATE SCHEMA attacker`);
-      await execRaw(
-        hostileDb,
+      await hostileDb.execute(
         sql.raw(`
           CREATE FUNCTION attacker.set_config(text, text, boolean) RETURNS text
           LANGUAGE plpgsql AS $shadow$

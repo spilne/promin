@@ -64,7 +64,7 @@ export async function migrateSecurityStore(
       const lastAppliedAt = lastMigration ? Number(lastMigration.created_at) : undefined;
       for (const migration of migrations) {
         if (lastAppliedAt === undefined || lastAppliedAt < migration.folderMillis) {
-          for (const statement of migration.sql) await execRaw(tx, sql.raw(statement));
+          for (const statement of migration.sql) await tx.execute(sql.raw(statement));
           await execRaw(
             tx,
             sql`INSERT INTO ${sql.identifier(migrationsSchema)}.${sql.identifier(migrationsTable)}
