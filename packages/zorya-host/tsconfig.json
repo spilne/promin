@@ -4,18 +4,6 @@
   "include": [],
   "references": [
     {
-      "path": "../zorya"
-    },
-    {
-      "path": "../workflow"
-    },
-    {
-      "path": "../postgres"
-    },
-    {
-      "path": "../container"
-    },
-    {
       "path": "./tsconfig.lib.json"
     },
     {

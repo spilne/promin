@@ -61,11 +61,11 @@
   },
   "private": true,
   "devDependencies": {
-    "@nx/js": "21.4.1",
+    "@nx/js": "24.2.1",
     "@types/bun": "^1.5.0",
     "github-slugger": "^2.0.0",
     "mitata": "^1.0.34",
-    "nx": "21.4.1",
+    "nx": "24.2.1",
     "oxlint": "^1.41.0",
     "typescript": "~5.9.2",
     "vitepress": "^1.6.4"

@@ -4,12 +4,6 @@
   "include": [],
   "references": [
     {
-      "path": "../agent"
-    },
-    {
-      "path": "../workflow"
-    },
-    {
       "path": "./tsconfig.lib.json"
     },
     {

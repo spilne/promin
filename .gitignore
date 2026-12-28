@@ -84,3 +84,9 @@ package-lock.json
 # VitePress generated output
 /documentation/.vitepress/cache/
 /documentation/.vitepress/dist/
+
+.claude/worktrees
+.claude/settings.local.json
+.nx/polygraph
+.nx/self-healing
+.nx/migrate-runs
