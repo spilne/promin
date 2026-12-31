@@ -45,7 +45,14 @@ import {
   type SignalScanner,
   type SleepScanner,
 } from "@promin/workflow/distributed";
-import { SystemWallClock, isCancelledRun, recoverWorkflows } from "@promin/workflow";
+import {
+  WorkflowSuspendedError,
+  WorkflowLockError,
+  WorkflowCancelledError,
+  SystemWallClock,
+  isCancelledRun,
+  recoverWorkflows,
+} from "@promin/workflow";
 import { RunCancelledError, UnknownWorkflowVersionError } from "./errors.ts";
 import { assertSharedStores, leaderElectionFor, type ZoryaCluster } from "./cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, redeliverChildEndedSignals } from "./run-maintenance.ts";
@@ -171,7 +178,13 @@ export class LocalWorkflows extends ZoryaWorkflows {
       ...(runnerOptions?.tracer && { tracer: runnerOptions.tracer }),
     });
     const stepExecutor = new RoutingStepExecutor({ storage, remoteSteps, remote, ...timing });
-    const runner = createWorkflowRunner({ ...runnerOptions, storage, stepExecutor, ...timing });
+    const runner = createWorkflowRunner({
+      ...runnerOptions,
+      lock: { detachOnLockLoss: true, ...runnerOptions?.lock },
+      storage,
+      stepExecutor,
+      ...timing,
+    });
     const host = new LocalWorkflows({ ...local, runner }, new AbortController());
     return host;
   }
@@ -212,20 +225,29 @@ export class LocalWorkflows extends ZoryaWorkflows {
       (await this.ownerOf(run.workflowName)) === this ? this.resolveRun(run) : undefined;
 
     this.shutdown = shutdown;
-    const target = shutdown
-      ? {
-          wake: async (row: WorkflowWakeup) => {
-            const workflow = await resolveWorkflow(row);
-            if (workflow)
-              await this.resumeRun({ workflow, workflowId: row.workflowId, input: row.input });
-          },
-        }
-      : { runner: this.runner, resolveWorkflow };
+    const target = (source: "sleep-scanner" | "signal-scanner") => {
+      if (!shutdown) return { runner: this.runner, resolveWorkflow };
+      const missing = new Set<string>();
+      return {
+        wake: async (row: WorkflowWakeup) => {
+          if ((await this.ownerOf(row.workflowName)) !== this) return;
+          const workflow = await this.resolveRun(row);
+          if (!workflow) {
+            const key = JSON.stringify([row.workflowName, row.version]);
+            if (missing.has(key)) return;
+            missing.add(key);
+            const version = row.version === undefined ? "" : ' version "' + row.version + '"';
+            throw new Error('no definition for workflow "' + row.workflowName + '"' + version);
+          }
+          await this.resumeRun({ workflow, workflowId: row.workflowId, input: row.input }, source);
+        },
+      };
+    };
     const sleepMs = config.sleepScanIntervalMs ?? DEFAULT_SCAN_MS;
     if (sleepMs > 0) {
       this.sleepScanner = createSleepScanner({
         storage: this.storage,
-        ...target,
+        ...target("sleep-scanner"),
         clock: this.clock,
         scanIntervalMs: sleepMs,
         leaderElection: leaderElectionFor({
@@ -244,7 +266,7 @@ export class LocalWorkflows extends ZoryaWorkflows {
     if (signalMs > 0) {
       this.signalScanner = createSignalScanner({
         storage: this.storage,
-        ...target,
+        ...target("signal-scanner"),
         clock: this.clock,
         scanIntervalMs: signalMs,
         leaderElection: leaderElectionFor({
@@ -482,11 +504,14 @@ export class LocalWorkflows extends ZoryaWorkflows {
     return { resumed: await this.sweepOrphans() };
   }
 
-  private resumeRun(run: {
-    workflow: Workflow<unknown, unknown>;
-    workflowId: string;
-    input: unknown;
-  }): Promise<void> {
+  private resumeRun(
+    run: {
+      workflow: Workflow<unknown, unknown>;
+      workflowId: string;
+      input: unknown;
+    },
+    source: LocalWorkflowsErrorSource = "recovery",
+  ): Promise<void> {
     const id = run.workflowId;
     if (this.shutdown?.signal.aborted || this.recovering.has(id)) return Promise.resolve();
     const slot = Promise.withResolvers<void>();
@@ -496,7 +521,17 @@ export class LocalWorkflows extends ZoryaWorkflows {
       .run(release, () =>
         this.runner.runSafe({ ...run, ...(this.shutdown && { signal: this.shutdown.signal }) }),
       )
-      .then(() => undefined)
+      .then(({ error }) => {
+        if (
+          error == null ||
+          this.shutdown?.signal.aborted ||
+          error instanceof WorkflowSuspendedError ||
+          error instanceof WorkflowCancelledError ||
+          error instanceof WorkflowLockError
+        )
+          return;
+        this.report({ source, workflowId: id, error });
+      })
       .finally(() => {
         release();
         this.recovering.delete(id);

@@ -170,7 +170,12 @@ describe("step Eff — timeout and retry", () => {
 
   it("step retry backoff runs on the runner's WallClock", async () => {
     const clock = FakeWallClock.create(0);
-    const runner = createWorkflowRunner({ storage: new InMemoryWorkflowStorage(), clock });
+    const runner = createWorkflowRunner({
+      storage: new InMemoryWorkflowStorage({ clock }),
+      clock,
+      // Both synchronous clock jumps must fit inside the lease before async heartbeats settle.
+      lock: { durationMs: 240_000, heartbeatIntervalMs: 30_000 },
+    });
     let attempts = 0;
     const wf = workflow<number>({ name: "clocked-retry" })
       .step(

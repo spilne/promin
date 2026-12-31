@@ -5,8 +5,13 @@
 // ---------------------------------------------------------------------------
 
 import { describe, it, expect } from "bun:test";
-import { succeed } from "@spilne/perfect-core";
-import { workflow, InMemoryWorkflowStorage, RecoveryStrategy } from "../../../index.ts";
+import { fail, succeed, TaggedError } from "@spilne/perfect-core";
+import {
+  InProcessStepExecutor,
+  workflow,
+  InMemoryWorkflowStorage,
+  RecoveryStrategy,
+} from "../../../index.ts";
 import { createWorkflowRunner } from "../workflow-runner.ts";
 import { FakeWallClock } from "../../shared/wall-clock.ts";
 
@@ -77,6 +82,49 @@ describe("run({ signal }) abandons the run", () => {
     expect(await runner.run({ workflow: wf, workflowId: "a-1", input: "x" })).toBe(2);
     expect(ran).toEqual(["first", "second"]);
   });
+
+  for (const mode of ["inline", "in-process"]) {
+    for (const kind of ["fallback", "map"]) {
+      it.each([0, 2])(
+        mode + " resumes an abandoned " + kind + " with %i retries",
+        async (maxRetries) => {
+          const storage = new InMemoryWorkflowStorage();
+          const controller = new AbortController();
+          class Stopped extends TaggedError("Stopped")<{}>() {}
+          let calls = 0;
+          const work = () => {
+            if (++calls > 1) return succeed(42);
+            controller.abort();
+            return fail(new Stopped({}));
+          };
+          const retry = { maxRetries, baseDelayMs: 50 };
+          const base = workflow<number>({ name: "abandon" });
+          const wf =
+            kind === "map"
+              ? base
+                  .step("items", () => [1])
+                  .mapOver("work", { array: "items" }, work, { element: { retry } })
+                  .step("first", ({ prev }) => prev[0]!)
+                  .build()
+              : base.step("work", work, { retry, onFailure: { fallback: () => 5 } }).build();
+          const runner = createWorkflowRunner({
+            storage,
+            ...(mode === "in-process" && {
+              stepExecutor: new InProcessStepExecutor({ storage, workflow: wf }),
+            }),
+          });
+          const run = { workflow: wf, workflowId: "resume", input: 0 };
+          await runner.runSafe({ ...run, signal: controller.signal });
+          expect(calls).toBe(1);
+          const state = await storage.loadWorkflow("resume");
+          expect(state?.status).toBe(kind === "map" ? "running" : "pending");
+          expect(state?.steps.work?.status).not.toBe("failed");
+          expect(await runner.run(run)).toBe(42);
+          expect(calls).toBe(2);
+        },
+      );
+    }
+  }
 
   it("an already-aborted signal never runs a step", async () => {
     const storage = new InMemoryWorkflowStorage();

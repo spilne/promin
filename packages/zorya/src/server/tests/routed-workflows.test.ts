@@ -281,3 +281,94 @@ it("abandons a local step that wraps the shutdown error, including on rerun", as
     await workflows.stop();
   }
 });
+
+it("stops a routed host even when a local handler ignores cancellation", async () => {
+  const storage = new InMemoryWorkflowStorage();
+  const started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<number>();
+  const demo = workflow<number>({ name: "demo" })
+    .step("wait", () => {
+      started.resolve();
+      return release.promise;
+    })
+    .build();
+  const { workflows } = ZoryaServer.builder()
+    .routedWorkflows({
+      storage,
+      definitions: { demo },
+      remoteSteps: ["remote"],
+      orphanRecovery: false,
+    })
+    .remoteWorkers({ stepQueue: new InMemoryStepQueue() })
+    .buildConfig();
+  await workflows.start();
+  const { workflowId } = await workflows.trigger("demo", 1);
+  await started.promise;
+  const stopping = workflows.stop();
+  try {
+    expect(await Promise.race([stopping.then(() => true), Bun.sleep(500).then(() => false)])).toBe(
+      true,
+    );
+    const replacement = workflow<number>({ name: "demo" })
+      .step("wait", () => 7)
+      .build();
+    expect(
+      await createWorkflowRunner({ storage }).run({ workflow: replacement, workflowId, input: 1 }),
+    ).toBe(7);
+  } finally {
+    release.resolve(1);
+    await stopping;
+  }
+  expect(await createWorkflowRunner({ storage }).handle(workflowId).result()).toBe(7);
+});
+
+it.each(["missing", "failure"])("reports a routed scanner %s once", async (kind) => {
+  const storage = new InMemoryWorkflowStorage();
+  const errors: unknown[] = [];
+  const demo = workflow<number>({ name: "demo", version: "1" })
+    .sleep("nap", 40)
+    .step("resume", () => {
+      throw Error("broken resume");
+    })
+    .build();
+  await createWorkflowRunner({ storage }).runSafe({
+    workflow: demo,
+    workflowId: "sleeping",
+    input: 1,
+  });
+  const foreign = workflow<number>({ name: "other-layer", version: "1" })
+    .sleep("nap", 10)
+    .step("resume", () => 1)
+    .build();
+  await createWorkflowRunner({ storage }).runSafe({
+    workflow: foreign,
+    workflowId: "foreign",
+    input: 1,
+  });
+  const next = workflow<number>({ name: "demo", version: "2" })
+    .step("next", () => 2)
+    .build();
+  const { workflows } = ZoryaServer.builder()
+    .routedWorkflows({
+      storage,
+      definitions: { demo: kind === "missing" ? next : demo },
+      remoteSteps: ["remote"],
+      sleepScanIntervalMs: 10,
+      orphanRecovery: false,
+      onError: (event) => errors.push(event),
+    })
+    .remoteWorkers({ stepQueue: new InMemoryStepQueue() })
+    .buildConfig();
+  await workflows.start();
+  try {
+    for (let i = 0; i < 100 && !errors.length; i++) await Bun.sleep(10);
+    await Bun.sleep(60);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ source: "sleep-scanner", workflowId: "sleeping" });
+    expect(String((errors[0] as { error: unknown }).error)).toContain(
+      kind === "missing" ? "no definition" : "broken resume",
+    );
+  } finally {
+    await workflows.stop();
+  }
+});

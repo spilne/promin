@@ -153,6 +153,10 @@ export async function runStepBody(params: {
     raw.map((result) => stepDef.codec.encode(result)),
     { catchDefects: true },
   );
+  // A fallback belongs to the failed attempt. A genuine success can still be checkpointed.
+  if (error !== null || failedAttempts.at(-1)?.attempt === attempt) {
+    params.retrySignal?.throwIfAborted();
+  }
   // `invoke` always runs at least once; the floor only guards the type.
   const lastAttempt = Math.max(attempt, params.firstAttempt);
 

@@ -327,6 +327,7 @@ export class InProcessStepExecutor implements StepExecutor {
           storage: this.storage,
           attemptRef: { current: attempt },
           metadataRef,
+          ...(req.runtime?.signal && { runSignal: req.runtime.signal }),
           signal,
         }),
     });

@@ -135,6 +135,9 @@ Run a Promin worker with the matching worker ID, capabilities and registered ste
 Connect its `RemoteStepQueue` to `/rpc/worker` with a bearer worker key.
 All other graph steps stay in the host process. Queue tasks can survive a stopped
 host, so make handlers idempotent. Configure orphan recovery for restart.
+Routed runners release the lock on shutdown even if a local handler ignores
+cancellation. That handler can still perform external side effects. Set
+`runnerOptions.lock.detachOnLockLoss` to `false` to wait for those handlers instead.
 The step queue is one trust domain. Namespace-limited credentials cannot access
 it. Use a dedicated queue and server for isolated tenants. Unscoped legacy
 worker keys have full worker access. To expose only the queue to an existing

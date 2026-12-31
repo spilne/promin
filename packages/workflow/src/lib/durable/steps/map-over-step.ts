@@ -77,7 +77,7 @@ export function createMapOverStep(params: {
         let elementRetries = -1;
         let current = createAttemptSignal(exec.signal);
         let attemptEff: StepEff<unknown, TaggedError> = suspend(() => {
-          exec.signal?.throwIfAborted();
+          exec.runSignal?.throwIfAborted();
           elementRetries++;
           current.abort(new Error("element retried"));
           current = createAttemptSignal(exec.signal);
@@ -105,7 +105,7 @@ export function createMapOverStep(params: {
           attemptEff = withStepRetry({
             eff: attemptEff,
             policy: elementOptions.retry,
-            clock: exec.signal ? interruptBackoff(clock, exec.signal) : clock,
+            clock: exec.runSignal ? interruptBackoff(clock, exec.runSignal) : clock,
           });
         }
         return attemptEff

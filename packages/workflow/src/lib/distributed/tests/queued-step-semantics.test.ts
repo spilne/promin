@@ -409,6 +409,38 @@ describe("queued step policies — the definition's retry, timeoutMs and onFailu
       (await storage.loadWorkflow("local"))?.status ?? "missing",
     );
   });
+  it("keeps map retries independent of a sibling failure", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const remote = new StepQueueExecutor({ storage, stepQueue: new InMemoryStepQueue() });
+    const runner = createWorkflowRunner({
+      storage,
+      stepExecutor: new RoutingStepExecutor({ storage, remoteSteps: ["other"], remote }),
+    });
+    const started = Promise.withResolvers<void>();
+    let calls = 0;
+    const wf = workflow<number>({ name: "siblings" })
+      .step("items", () => [1])
+      .mapOver(
+        "clips",
+        { array: "items" },
+        () => {
+          if (++calls > 1) return succeed(9);
+          started.resolve();
+          return fail(new Transient({ message: "retry" }));
+        },
+        { element: { retry: { maxRetries: 1, baseDelayMs: 25 } } },
+      )
+      .step("bad", { dependsOn: ["items"] }, async () => {
+        await started.promise;
+        throw Error("sibling failure");
+      })
+      .build();
+    await runner.runSafe({ workflow: wf, workflowId: "siblings", input: 0 });
+    const state = await storage.loadWorkflow("siblings");
+    expect(state?.steps.bad?.status).toBe("failed");
+    expect(state?.steps.clips?.result).toEqual([9]);
+    expect(calls).toBe(2);
+  });
   it("interrupts map element retry delays when the routed workflow stops", async () => {
     const storage = new InMemoryWorkflowStorage();
     const remote = new StepQueueExecutor({ storage, stepQueue: new InMemoryStepQueue() });
