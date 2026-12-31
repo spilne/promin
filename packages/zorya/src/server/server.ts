@@ -569,6 +569,7 @@ export class ZoryaServer {
         stores: {
           versionRegistry: this.versionRegistry,
           workerRegistry: this.workerRegistry,
+          stepQueue: config.remoteWorkers?.stepQueue,
           schedulerStorage: config.scheduler?.storage,
           namespaceRegistry: namespaces,
           // Everything agents read or write may be reached through any
@@ -805,6 +806,7 @@ export class ZoryaServer {
         router,
         storage,
         workerRegistry: this.workerRegistry,
+        stepQueue: config.remoteWorkers.stepQueue,
         advertisements,
         workflowStarts: queued?.workflowStarts,
         ...(queued && {

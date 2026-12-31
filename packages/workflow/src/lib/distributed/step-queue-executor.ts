@@ -188,7 +188,8 @@ class QueuedResult {
  *
  * The request's `signal` is not observed: a claimed task cannot be
  * recalled, so the executor always waits for its outcome rather than let a
- * later attempt run beside it.
+ * later attempt run beside it. Losing the run lock (runtime.signal) is
+ * different: stop polling and leave the queue slot for the next driver.
  */
 export class StepQueueExecutor implements StepExecutor {
   private readonly stepQueue: StepQueue;
@@ -272,10 +273,13 @@ export class StepQueueExecutor implements StepExecutor {
       ...(definition?.onFailure !== undefined && { onFailure: definition.onFailure }),
     };
 
+    const lock = req.runtime?.signal;
+    let relinquished = false;
     const raw = applyStepPolicies({
       stepDef: policy,
       workflowId: req.workflowId,
       clock,
+      ...(lock && { retrySignal: lock }),
       ...(req.progress !== undefined && {
         onRetryScheduled: ({ at }: { at: Date }) =>
           req.progress!({ phase: "backoff", attempt, at: clock.now(), nextAttemptAt: at }),
@@ -284,7 +288,12 @@ export class StepQueueExecutor implements StepExecutor {
         promiseOrEff(async (): Promise<Eff<unknown, Throws<TaggedErrorShape>>> => {
           attempt++;
           const startedAt = clock.now();
-          const outcome = await this.runAttempt({ req, attempt, deps, dependsOn });
+          const outcome = await this.runAttempt({ req, attempt, deps, dependsOn }).catch(
+            (error) => {
+              if (lock?.aborted && error === lock.reason) relinquished = true;
+              throw error;
+            },
+          );
           last = outcome;
           // An adopted task carries its own attempt number; count on from it.
           if (outcome.kind !== "gave-up") attempt = outcome.attempt;
@@ -309,6 +318,7 @@ export class StepQueueExecutor implements StepExecutor {
       ),
       { catchDefects: true },
     );
+    if (relinquished) lock?.throwIfAborted();
     const settled = last as AttemptOutcome | undefined;
     const report = {
       attempt: Math.max(attempt, req.attempt),
@@ -345,8 +355,9 @@ export class StepQueueExecutor implements StepExecutor {
     const timeoutMs = req.definition?.timeoutMs ?? undefined;
     const run = req.runtime?.run ?? 1;
     const generation = req.generation ?? 0;
-    const enqueue = () =>
-      this.stepQueue.enqueue({
+    const enqueue = () => {
+      req.runtime?.signal?.throwIfAborted();
+      return this.stepQueue.enqueue({
         workflowId: req.workflowId,
         stepName: req.stepName,
         input: req.input,
@@ -369,6 +380,7 @@ export class StepQueueExecutor implements StepExecutor {
         ...(req.concurrencyLimit !== undefined && { concurrencyLimit: req.concurrencyLimit }),
         ...req.group,
       });
+    };
     // Idempotent: a task the step already has (pending, running, or settled
     // and not yet consumed) comes back instead of a new one.
     let taskId = await enqueue();
@@ -571,12 +583,20 @@ export class StepQueueExecutor implements StepExecutor {
         wait.wake();
       },
     });
+    const lock = req.runtime?.signal;
+    const relinquish = () => {
+      void wait.stop();
+    };
     try {
+      lock?.throwIfAborted();
+      lock?.addEventListener("abort", relinquish, { once: true });
       await wait.start();
+      if (!outcome) lock?.throwIfAborted();
+      return outcome!;
     } finally {
+      lock?.removeEventListener("abort", relinquish);
       unsubscribe?.();
     }
-    return outcome!;
   }
 }
 

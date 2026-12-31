@@ -14,7 +14,7 @@ import type { Codec } from "@spilne/perfect-core/connect";
 import { codecArray } from "@spilne/perfect-core/connect";
 import { promiseOrDie } from "../../shared/eff.ts";
 import type { TaggedError } from "../../shared/tagged-error.ts";
-import { SystemWallClock } from "../../shared/wall-clock.ts";
+import { interruptBackoff, SystemWallClock } from "../../shared/wall-clock.ts";
 import { StepError } from "../durable-pipeline-error.ts";
 import { withOptionalStepCache } from "../step-cache.ts";
 import {
@@ -77,6 +77,7 @@ export function createMapOverStep(params: {
         let elementRetries = -1;
         let current = createAttemptSignal(exec.signal);
         let attemptEff: StepEff<unknown, TaggedError> = suspend(() => {
+          exec.signal?.throwIfAborted();
           elementRetries++;
           current.abort(new Error("element retried"));
           current = createAttemptSignal(exec.signal);
@@ -101,7 +102,11 @@ export function createMapOverStep(params: {
           });
         }
         if (elementOptions?.retry) {
-          attemptEff = withStepRetry({ eff: attemptEff, policy: elementOptions.retry, clock });
+          attemptEff = withStepRetry({
+            eff: attemptEff,
+            policy: elementOptions.retry,
+            clock: exec.signal ? interruptBackoff(clock, exec.signal) : clock,
+          });
         }
         return attemptEff
           .catch((error: TaggedError): StepEff<unknown, TaggedError> => {

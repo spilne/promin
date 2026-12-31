@@ -39,6 +39,7 @@ import {
   StepTimeoutError,
   RunSecurityContextConflictError,
   WorkflowLockError,
+  WorkflowLockLostError,
   WorkflowTripwireError,
   TripwireStorageMissingError,
   WorkflowVersionMismatchError,
@@ -254,6 +255,8 @@ export type WorkflowRunnerStartParams<
     } & StartOnlyParams);
 
 interface StartOnlyParams {
+  /** Observe the driver lifetime, including lock release, independently of its durable result. */
+  readonly onDriverStarted?: (settled: Promise<void>) => void;
   /**
    * The caller created this run, still `pending`, for this very call:
    * drive it instead of rejecting it as already in flight.
@@ -740,6 +743,12 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
         ownsPendingRun: params.ownsPendingRun,
       },
     });
+    const settled = running.then(
+      () => undefined,
+      () => undefined,
+    );
+    params.onDriverStarted?.(settled);
+
     const first = await Promise.race([
       lockTaken.then(() => ({ error: undefined })),
       running.then(
@@ -747,8 +756,7 @@ export class DefaultWorkflowRunner implements WorkflowRunner {
         (error: unknown) => ({ error }),
       ),
     ]);
-    void running.catch(() => undefined);
-
+    if (first.error instanceof WorkflowLockLostError) throw first.error;
     if (first.error instanceof RunSecurityContextConflictError) throw first.error;
     if (first.error instanceof WorkflowLockError && onInFlight === "reject") throw first.error;
     return this.handle<Output>(workflowId, { workflow: startedWorkflow });

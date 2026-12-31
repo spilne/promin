@@ -86,6 +86,7 @@ export async function runStepBody(params: {
   readonly workflowId: string;
   readonly clock: WallClock;
   readonly firstAttempt: number;
+  readonly retrySignal?: AbortSignal;
   /** The run-level abort signal each attempt's own signal is linked to. */
   readonly signal?: AbortSignal;
   /** Called as each attempt begins (tracing). */
@@ -120,7 +121,9 @@ export async function runStepBody(params: {
     stepDef,
     workflowId: params.workflowId,
     clock,
+    ...(params.retrySignal && { retrySignal: params.retrySignal }),
     invoke: () => {
+      params.retrySignal?.throwIfAborted();
       attempt++;
       attemptStartedAt = clock.now();
       current = createAttemptSignal(params.signal);

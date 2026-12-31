@@ -115,6 +115,10 @@ export class RoutingStepExecutor implements StepExecutor {
           `pass \`local\`, or let the runner bind it to a workflow (forWorkflow)`,
       });
     }
-    return local.executeStep(req);
+    return local.executeStep(req).then((result) => {
+      if (!result.ok || result.failedAttempts?.some((f) => f.attempt === result.attempt))
+        req.runtime?.signal?.throwIfAborted();
+      return result;
+    });
   }
 }

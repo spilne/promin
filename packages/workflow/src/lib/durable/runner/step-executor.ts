@@ -307,6 +307,7 @@ export class InProcessStepExecutor implements StepExecutor {
       workflowId: req.workflowId,
       clock,
       firstAttempt: req.attempt,
+      ...(req.runtime?.signal && { retrySignal: req.runtime.signal }),
       ...(req.progress !== undefined && {
         onAttemptStart: ({ attempt, startedAt }) =>
           req.progress!({ phase: "running", attempt, at: startedAt }),

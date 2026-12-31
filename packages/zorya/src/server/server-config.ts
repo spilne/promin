@@ -5,7 +5,7 @@
 
 import type { OutboundPolicy, RemoteDeploymentRegistry, SecretsStorage } from "@promin/agent";
 import type { BlobStore, NamespaceRegistry, WallClock } from "@promin/workflow";
-import type { WorkerRegistry } from "@promin/workflow/distributed";
+import type { StepQueue, WorkerRegistry } from "@promin/workflow/distributed";
 import type { AuthConfig } from "./auth.ts";
 import type { ZoryaBootstrapConfig } from "./bootstrap.ts";
 import type { MetricsProvider } from "./routes/metrics.ts";
@@ -60,7 +60,7 @@ export interface RemoteWorkersConfig {
     readonly key: string;
     readonly workerId: string;
     readonly namespaces?: ReadonlyArray<string>;
-    readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts">;
+    readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts" | "steps">;
   }>;
   /**
    * The worker registry `/rpc/worker` writes and the Workers page reads.
@@ -68,6 +68,8 @@ export interface RemoteWorkersConfig {
    * in-memory one.
    */
   workerRegistry?: WorkerRegistry;
+  /** Expose the worker side of this trusted, single-domain queue at /rpc/worker. */
+  stepQueue?: StepQueue;
   /**
    * "Work available" messages over `/ws/worker`: when the queued layer
    * makes a start claimable, connected workers with room for it
@@ -195,7 +197,7 @@ export interface ZoryaServerConfig extends AuthConfig {
    */
   workflowBuilder?: ZoryaWorkflowBuilder;
   /**
-   * Mount the remote-worker HTTP surface. Pulls stepQueue / workerRegistry /
+   * Mount the remote-worker HTTP surface. Pulls workerRegistry /
    * advertisements / workflowStarts from the workflows service.
    */
   remoteWorkers?: RemoteWorkersConfig;

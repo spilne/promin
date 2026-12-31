@@ -153,6 +153,10 @@ export async function runExecutorWave(params: WaveParams): Promise<WaveOutcome> 
         try {
           res = await ctx.stepExecutor!.executeStep(req);
         } catch (thrown) {
+          if (lockSignal?.aborted && thrown === lockSignal.reason) {
+            await progress?.drain();
+            throw thrown;
+          }
           res = resultOfThrown(thrown);
         }
         // No progress record lands after the step's own write.

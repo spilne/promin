@@ -151,3 +151,29 @@ export class FakeWallClock implements WallClock {
     return this.pending.size;
   }
 }
+
+/** Wake retry timers on cancellation so the driver can check ownership before another attempt. */
+export function interruptBackoff(clock: WallClock, signal: AbortSignal): WallClock {
+  return {
+    now: () => clock.now(),
+    currentTimeMs: () => clock.currentTimeMs(),
+    setInterval: (fn, ms) => clock.setInterval(fn, ms),
+    setTimeout(fn, ms) {
+      let active = true;
+      const clear = () => {
+        active = false;
+        timer.clear();
+        signal.removeEventListener("abort", wake);
+      };
+      const wake = () => {
+        if (!active) return;
+        clear();
+        fn();
+      };
+      const timer = clock.setTimeout(wake, ms);
+      if (signal.aborted) queueMicrotask(wake);
+      else signal.addEventListener("abort", wake, { once: true });
+      return { clear };
+    },
+  };
+}

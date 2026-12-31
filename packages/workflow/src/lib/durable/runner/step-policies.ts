@@ -6,7 +6,7 @@
 
 import { fail, suspend, type Eff, type Throws } from "@spilne/perfect-core";
 import type { TaggedError } from "../../shared/tagged-error.ts";
-import type { WallClock } from "../../shared/wall-clock.ts";
+import { interruptBackoff, type WallClock } from "../../shared/wall-clock.ts";
 import type { StepDefinition } from "../durable-pipeline.ts";
 import {
   isControlFlowExit,
@@ -33,6 +33,7 @@ export function applyStepPolicies(params: {
   stepDef: StepDefinition;
   workflowId: string;
   clock: WallClock;
+  retrySignal?: AbortSignal;
   invoke: () => Eff<unknown, Throws<TaggedError>>;
   /**
    * Called once per attempt that fails with a typed error (a timeout
@@ -77,7 +78,7 @@ export function applyStepPolicies(params: {
     raw = withStepRetry({
       eff: raw,
       policy: stepDef.retry,
-      clock,
+      clock: params.retrySignal ? interruptBackoff(clock, params.retrySignal) : clock,
       ...(onRetryScheduled !== undefined && {
         onRetry: ({ delayMs, at }) => onRetryScheduled({ delayMs, at }),
       }),

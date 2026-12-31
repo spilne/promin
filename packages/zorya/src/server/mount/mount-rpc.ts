@@ -8,6 +8,7 @@
 
 import type { WorkflowStorage } from "@promin/workflow";
 import type {
+  StepQueue,
   WorkerRegistry,
   WorkflowAdvertisementRegistry,
   WorkflowStartQueue,
@@ -45,6 +46,7 @@ export function mountRpc(params: {
   readonly router: Router;
   readonly storage: WorkflowStorage;
   readonly workerRegistry: WorkerRegistry;
+  readonly stepQueue?: StepQueue | undefined;
   readonly advertisements: WorkflowAdvertisementRegistry | undefined;
   /** The queued layer's start queue, when the chain has one. */
   readonly workflowStarts: WorkflowStartQueue | undefined;
@@ -54,7 +56,7 @@ export function mountRpc(params: {
   readonly auditWorkerCall?: (params: {
     readonly workerId: string;
     readonly namespace: string | undefined;
-    readonly surface: "storage" | "registry" | "starts";
+    readonly surface: "storage" | "registry" | "starts" | "steps";
     readonly method: string;
     readonly allowed: boolean;
   }) => Promise<void>;
@@ -140,21 +142,41 @@ export function mountRpc(params: {
 
   // Every worker registers and heartbeats here, whatever it runs; the
   // Workers page reads the same registry.
+  const stepMethods = new Set<WorkerMethod>(["claim", "release", "complete", "fail", "heartbeat"]);
   const workerHandler = createWorkerApiHandler({
+    ...(params.stepQueue && { stepQueue: params.stepQueue }),
     workerRegistry: params.workerRegistry,
     // Fleet maintenance is an operator action, never a worker-key action.
     allow: ({ method, req }) => {
       if (method === "detectDeadWorkers" || method === "gcWorkers") return false;
       const scope = params.workerScope?.(req);
+      if (stepMethods.has(method)) {
+        if (!scope) return true;
+        // A step queue has no namespace filter. Never widen a restricted worker's access.
+        return (
+          scope.capabilities?.includes("steps") === true &&
+          (!scope.namespaces || scope.namespaces.includes("*"))
+        );
+      }
       return !scope?.capabilities || scope.capabilities.includes("registry");
     },
     authorize: async ({ method, params: rpcParams, req }) => {
       const scope = params.workerScope?.(req);
-      if (!scope) return true;
       const record = (rpcParams ?? {}) as Record<string, unknown>;
+      const step = stepMethods.has(method);
       const identity = workerIdentityFor(method, record);
-      const allowed = identity === undefined || identity === scope.workerId;
-      await audit(params, scope, "registry", method, undefined, allowed);
+      let allowed = !scope || identity === undefined || identity === scope.workerId;
+      if (step && method !== "claim") {
+        const { taskId, claimToken } = record;
+        if (typeof taskId !== "string" || typeof claimToken !== "string" || !claimToken)
+          allowed = false;
+        else if (scope) {
+          const task = await params.stepQueue?.get(taskId);
+          if (task?.claimToken === claimToken && task.claimedBy !== scope.workerId) allowed = false;
+        }
+      }
+      if (scope)
+        await audit(params, scope, step ? "steps" : "registry", method, undefined, allowed);
       return allowed;
     },
   });
@@ -378,7 +400,7 @@ type RpcMountParams = Parameters<typeof mountRpc>[0];
 async function audit(
   params: RpcMountParams,
   scope: WorkerCredentialScope,
-  surface: "storage" | "registry" | "starts",
+  surface: "storage" | "registry" | "starts" | "steps",
   method: string,
   namespace: string | undefined,
   allowed: boolean,

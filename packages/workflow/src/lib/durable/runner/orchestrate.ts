@@ -13,7 +13,7 @@ import type { TaggedError } from "../../shared/tagged-error.ts";
 import { LosslessJsonCodec } from "@spilne/perfect-core/connect";
 import { runHookResult } from "../../shared/eff.ts";
 import { nextRetryDelayMs, type WorkflowRetryPolicy } from "../../shared/retry-policy.ts";
-import { SystemWallClock, type WallClock } from "../../shared/wall-clock.ts";
+import { interruptBackoff, SystemWallClock, type WallClock } from "../../shared/wall-clock.ts";
 import { storageAlignedClock } from "../storage-clock.ts";
 import {
   TripwireStorageMissingError,
@@ -1046,7 +1046,8 @@ async function runCycleBody(cycle: CycleParams & { phase: CyclePhase }): Promise
           });
     if (delay === undefined) break;
 
-    await new Promise<void>((r) => clock.setTimeout(() => r(), delay));
+    const backoff = lock.signal ? interruptBackoff(clock, lock.signal) : clock;
+    await new Promise<void>((r) => backoff.setTimeout(() => r(), delay));
     await assertRunActive({ storage: ctx.storage, workflowId, signal: lock.signal });
     // Reload state to pick up checkpointed steps
     state = await ctx.storage.loadWorkflow(workflowId);
