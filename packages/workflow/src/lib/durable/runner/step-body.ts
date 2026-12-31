@@ -86,6 +86,7 @@ export async function runStepBody(params: {
   readonly workflowId: string;
   readonly clock: WallClock;
   readonly firstAttempt: number;
+  readonly retrySignal?: AbortSignal;
   /** The run-level abort signal each attempt's own signal is linked to. */
   readonly signal?: AbortSignal;
   /** Called as each attempt begins (tracing). */
@@ -120,7 +121,9 @@ export async function runStepBody(params: {
     stepDef,
     workflowId: params.workflowId,
     clock,
+    ...(params.retrySignal && { retrySignal: params.retrySignal }),
     invoke: () => {
+      params.retrySignal?.throwIfAborted();
       attempt++;
       attemptStartedAt = clock.now();
       current = createAttemptSignal(params.signal);
@@ -150,6 +153,10 @@ export async function runStepBody(params: {
     raw.map((result) => stepDef.codec.encode(result)),
     { catchDefects: true },
   );
+  // A fallback belongs to the failed attempt. A genuine success can still be checkpointed.
+  if (error !== null || failedAttempts.at(-1)?.attempt === attempt) {
+    params.retrySignal?.throwIfAborted();
+  }
   // `invoke` always runs at least once; the floor only guards the type.
   const lastAttempt = Math.max(attempt, params.firstAttempt);
 

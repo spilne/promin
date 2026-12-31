@@ -17,6 +17,19 @@
 // recovery run on one leader instance at a time.
 // ---------------------------------------------------------------------------
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import {
+  type WorkflowWakeup,
+  createWorkflowRunner,
+  RoutingStepExecutor,
+  type StepExecutionRequest,
+  type WorkflowRunnerConfig,
+} from "@promin/workflow";
+import {
+  StepQueueExecutor,
+  type StepQueueExecutorConfig,
+  type StepQueue,
+} from "@promin/workflow/distributed";
 import type {
   RecoveryStrategy,
   WallClock,
@@ -32,7 +45,14 @@ import {
   type SignalScanner,
   type SleepScanner,
 } from "@promin/workflow/distributed";
-import { SystemWallClock, isCancelledRun, recoverWorkflows } from "@promin/workflow";
+import {
+  WorkflowSuspendedError,
+  WorkflowLockError,
+  WorkflowCancelledError,
+  SystemWallClock,
+  isCancelledRun,
+  recoverWorkflows,
+} from "@promin/workflow";
 import { RunCancelledError, UnknownWorkflowVersionError } from "./errors.ts";
 import { assertSharedStores, leaderElectionFor, type ZoryaCluster } from "./cluster.ts";
 import { LeaderLoop, forEachOrphanedRun, redeliverChildEndedSignals } from "./run-maintenance.ts";
@@ -56,6 +76,12 @@ export interface LocalWorkflowsErrorEvent {
   readonly error: unknown;
   readonly workflowId?: string;
 }
+
+export type RoutedWorkflowsConfig = Omit<LocalWorkflowsConfig, "runner"> & {
+  remoteSteps: readonly string[];
+  runnerOptions?: Omit<WorkflowRunnerConfig, "storage" | "stepExecutor" | "clock">;
+  queueOptions?: Omit<StepQueueExecutorConfig, "storage" | "stepQueue" | "clock" | "tracer">;
+};
 
 export interface LocalWorkflowsConfig {
   storage: WorkflowStorage;
@@ -121,9 +147,54 @@ export class LocalWorkflows extends ZoryaWorkflows {
   private readonly onError: (event: LocalWorkflowsErrorEvent) => void;
   /** Runs resumed by orphan recovery and still in flight. */
   private readonly recovering = new Map<string, Promise<void>>();
+  private readonly admissions = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  private readonly drivers = new Set<Promise<unknown>>();
+  private track(driver: Promise<unknown>) {
+    if (!this.shutdown) return;
+    this.drivers.add(driver);
+    const remove = () => this.drivers.delete(driver);
+    void driver.then(remove, remove);
+  }
+  private shutdown?: AbortController;
+  private readonly admission = new AsyncLocalStorage<() => void>();
   private lastChildWakeCheck = Number.NEGATIVE_INFINITY;
 
-  constructor(config: LocalWorkflowsConfig) {
+  /** Create a hybrid runner. A recovered workflow releases its admission slot on remote dispatch. */
+  static routed(config: RoutedWorkflowsConfig, stepQueue: StepQueue): LocalWorkflows {
+    const { remoteSteps, runnerOptions, queueOptions, ...local } = config;
+    const { storage, clock } = local;
+    const timing = clock ? { clock } : {};
+    class RoutedQueue extends StepQueueExecutor {
+      override executeStep(req: StepExecutionRequest) {
+        host.admission.getStore()?.();
+        return super.executeStep(req);
+      }
+    }
+    const remote = new RoutedQueue({
+      ...queueOptions,
+      storage,
+      stepQueue,
+      ...timing,
+      ...(runnerOptions?.tracer && { tracer: runnerOptions.tracer }),
+    });
+    const stepExecutor = new RoutingStepExecutor({ storage, remoteSteps, remote, ...timing });
+    const runner = createWorkflowRunner({
+      ...runnerOptions,
+      lock: { detachOnLockLoss: true, ...runnerOptions?.lock },
+      storage,
+      stepExecutor,
+      ...timing,
+    });
+    const host = new LocalWorkflows({ ...local, runner }, new AbortController());
+    return host;
+  }
+
+  private releaseAdmission(id: string) {
+    this.admissions.get(id)?.resolve();
+    this.admissions.delete(id);
+  }
+
+  constructor(config: LocalWorkflowsConfig, shutdown?: AbortController) {
     super({
       // Own copy: `define` / `undefine` change it in place, so every reader
       // holding `definitions` (routes, the run service) sees the change.
@@ -153,14 +224,32 @@ export class LocalWorkflows extends ZoryaWorkflows {
     const resolveWorkflow = async (run: { workflowName: string; version?: string }) =>
       (await this.ownerOf(run.workflowName)) === this ? this.resolveRun(run) : undefined;
 
+    this.shutdown = shutdown;
+    const target = (source: "sleep-scanner" | "signal-scanner") => {
+      if (!shutdown) return { runner: this.runner, resolveWorkflow };
+      const missing = new Set<string>();
+      return {
+        wake: async (row: WorkflowWakeup) => {
+          if ((await this.ownerOf(row.workflowName)) !== this) return;
+          const workflow = await this.resolveRun(row);
+          if (!workflow) {
+            const key = JSON.stringify([row.workflowName, row.version]);
+            if (missing.has(key)) return;
+            missing.add(key);
+            const version = row.version === undefined ? "" : ' version "' + row.version + '"';
+            throw new Error('no definition for workflow "' + row.workflowName + '"' + version);
+          }
+          await this.resumeRun({ workflow, workflowId: row.workflowId, input: row.input }, source);
+        },
+      };
+    };
     const sleepMs = config.sleepScanIntervalMs ?? DEFAULT_SCAN_MS;
     if (sleepMs > 0) {
       this.sleepScanner = createSleepScanner({
         storage: this.storage,
-        runner: this.runner,
+        ...target("sleep-scanner"),
         clock: this.clock,
         scanIntervalMs: sleepMs,
-        resolveWorkflow,
         leaderElection: leaderElectionFor({
           cluster: config.cluster,
           key: scannerLeaderKey({ scanner: "sleep", namespace: "zorya-local" }),
@@ -177,10 +266,9 @@ export class LocalWorkflows extends ZoryaWorkflows {
     if (signalMs > 0) {
       this.signalScanner = createSignalScanner({
         storage: this.storage,
-        runner: this.runner,
+        ...target("signal-scanner"),
         clock: this.clock,
         scanIntervalMs: signalMs,
-        resolveWorkflow,
         leaderElection: leaderElectionFor({
           cluster: config.cluster,
           key: scannerLeaderKey({ scanner: "signal", namespace: "zorya-local" }),
@@ -326,7 +414,14 @@ export class LocalWorkflows extends ZoryaWorkflows {
     const existing = existingRunResult({ workflowName: name, workflowId, created });
     if (existing) return existing;
 
-    void this.runner.runSafe({ workflow: def, workflowId, input });
+    this.track(
+      this.runner.runSafe({
+        workflow: def,
+        workflowId,
+        input,
+        ...(this.shutdown && { signal: this.shutdown.signal }),
+      }),
+    );
     return { workflowId };
   }
 
@@ -348,7 +443,14 @@ export class LocalWorkflows extends ZoryaWorkflows {
     // under the run's lock — one run-number bump, fenced against any other
     // driver. Resolves once the run holds the lock; it goes on in the
     // background.
-    await this.runner.start({ workflow: def, workflowId, input: state.input, force: true });
+    await this.runner.start({
+      ...(this.shutdown && { onDriverStarted: (settled: Promise<void>) => this.track(settled) }),
+      workflow: def,
+      workflowId,
+      input: state.input,
+      force: true,
+      ...(this.shutdown && { signal: this.shutdown.signal }),
+    });
   }
 
   /**
@@ -376,12 +478,15 @@ export class LocalWorkflows extends ZoryaWorkflows {
       workflowName: def.name,
     });
     await resetStepsUnderLock({ storage: this.storage, workflowId: params.workflowId, stepNames });
-    void this.runner.runSafe({
-      workflow: def,
-      workflowId: params.workflowId,
-      input: state.input,
-      force: true,
-    });
+    this.track(
+      this.runner.runSafe({
+        workflow: def,
+        workflowId: params.workflowId,
+        input: state.input,
+        force: true,
+        ...(this.shutdown && { signal: this.shutdown.signal }),
+      }),
+    );
   }
 
   /**
@@ -397,6 +502,42 @@ export class LocalWorkflows extends ZoryaWorkflows {
       return { resumed: 0, skipped: "not_leader" };
     }
     return { resumed: await this.sweepOrphans() };
+  }
+
+  private resumeRun(
+    run: {
+      workflow: Workflow<unknown, unknown>;
+      workflowId: string;
+      input: unknown;
+    },
+    source: LocalWorkflowsErrorSource = "recovery",
+  ): Promise<void> {
+    const id = run.workflowId;
+    if (this.shutdown?.signal.aborted || this.recovering.has(id)) return Promise.resolve();
+    const slot = Promise.withResolvers<void>();
+    this.admissions.set(id, slot);
+    const release = () => this.releaseAdmission(id);
+    const done = this.admission
+      .run(release, () =>
+        this.runner.runSafe({ ...run, ...(this.shutdown && { signal: this.shutdown.signal }) }),
+      )
+      .then(({ error }) => {
+        if (
+          error == null ||
+          this.shutdown?.signal.aborted ||
+          error instanceof WorkflowSuspendedError ||
+          error instanceof WorkflowCancelledError ||
+          error instanceof WorkflowLockError
+        )
+          return;
+        this.report({ source, workflowId: id, error });
+      })
+      .finally(() => {
+        release();
+        this.recovering.delete(id);
+      });
+    this.recovering.set(id, done);
+    return slot.promise;
   }
 
   /** One orphan sweep, under a leadership already held; the runs resumed. */
@@ -415,14 +556,11 @@ export class LocalWorkflows extends ZoryaWorkflows {
         if ((await this.ownerOf(run.workflowName)) !== this) return;
         const def = await this.resolveRun(run);
         if (!def) return;
-        while (this.recovering.size >= this.recoveryConcurrency) {
-          await Promise.race(this.recovering.values());
+        while (this.admissions.size >= this.recoveryConcurrency) {
+          await Promise.race(Array.from(this.admissions.values(), (a) => a.promise));
         }
-        const done = this.runner
-          .runSafe({ workflow: def, workflowId: run.workflowId, input: run.input })
-          .then(() => undefined)
-          .finally(() => this.recovering.delete(run.workflowId));
-        this.recovering.set(run.workflowId, done);
+        if (stopped() || this.shutdown?.signal.aborted) return;
+        void this.resumeRun({ workflow: def, workflowId: run.workflowId, input: run.input });
         resumed++;
       },
     });
@@ -436,6 +574,7 @@ export class LocalWorkflows extends ZoryaWorkflows {
   }
 
   protected override async onStart(): Promise<void> {
+    if (this.shutdown?.signal.aborted) this.shutdown = new AbortController();
     if (this.recovery) {
       // Runs with a live lock are neither terminated nor resumed.
       await recoverWorkflows({
@@ -443,7 +582,7 @@ export class LocalWorkflows extends ZoryaWorkflows {
         storage: this.storage,
         registry: this.recoveryRegistry(),
         clock: this.clock,
-        resume: (run) => this.runner.runSafe(run),
+        resume: (run) => (this.shutdown ? this.resumeRun(run) : this.runner.runSafe(run)),
       });
     }
     if (this.sleepScanner) void this.sleepScanner.start();
@@ -452,12 +591,13 @@ export class LocalWorkflows extends ZoryaWorkflows {
   }
 
   protected override async onStop(): Promise<void> {
+    this.shutdown?.abort();
     await Promise.all([
       this.sleepScanner?.stop(),
       this.signalScanner?.stop(),
       this.orphanLoop?.stop(),
     ]);
-    await Promise.all(this.recovering.values());
+    await Promise.all([...this.recovering.values(), ...this.drivers]);
   }
 
   /** The definition a new run of `name` starts with: the promoted version, else the local one. */

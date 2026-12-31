@@ -31,7 +31,7 @@ export type StorageCaller = Extract<PrincipalKind, "worker">;
 export interface WorkerCredentialScope {
   readonly workerId: string;
   readonly namespaces?: ReadonlyArray<string>;
-  readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts">;
+  readonly capabilities?: ReadonlyArray<"storage" | "registry" | "starts" | "steps">;
 }
 
 export class AuthPlanes {

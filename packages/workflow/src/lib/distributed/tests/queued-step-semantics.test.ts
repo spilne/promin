@@ -377,6 +377,139 @@ describe("queued step policies — the definition's retry, timeoutMs and onFailu
     ]);
   });
 
+  it.each([0, 2])("never commits an aborted local fallback with %i retries", async (retries) => {
+    const storage = new InMemoryWorkflowStorage();
+    const stepQueue = new InMemoryStepQueue();
+    const remote = new StepQueueExecutor({ storage, stepQueue });
+    const runner = createWorkflowRunner({
+      storage,
+      stepExecutor: new RoutingStepExecutor({ storage, remoteSteps: ["other"], remote }),
+    });
+    const controller = new AbortController();
+    let calls = 0;
+    const wf = workflow<number>({ name: "local" })
+      .step(
+        "s",
+        () => {
+          calls++;
+          controller.abort();
+          return calls === 1 ? fail(new Transient({ message: "stopped" })) : succeed(1);
+        },
+        { retry: { maxRetries: retries, baseDelayMs: 60000 }, onFailure: { fallback: () => 5 } },
+      )
+      .build();
+    await runner.runSafe({
+      workflow: wf,
+      workflowId: "local",
+      input: 0,
+      signal: controller.signal,
+    });
+    expect(calls).toBe(1);
+    expect(["running", "pending"]).toContain(
+      (await storage.loadWorkflow("local"))?.status ?? "missing",
+    );
+  });
+  it("keeps map retries independent of a sibling failure", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const remote = new StepQueueExecutor({ storage, stepQueue: new InMemoryStepQueue() });
+    const runner = createWorkflowRunner({
+      storage,
+      stepExecutor: new RoutingStepExecutor({ storage, remoteSteps: ["other"], remote }),
+    });
+    const started = Promise.withResolvers<void>();
+    let calls = 0;
+    const wf = workflow<number>({ name: "siblings" })
+      .step("items", () => [1])
+      .mapOver(
+        "clips",
+        { array: "items" },
+        () => {
+          if (++calls > 1) return succeed(9);
+          started.resolve();
+          return fail(new Transient({ message: "retry" }));
+        },
+        { element: { retry: { maxRetries: 1, baseDelayMs: 25 } } },
+      )
+      .step("bad", { dependsOn: ["items"] }, async () => {
+        await started.promise;
+        throw Error("sibling failure");
+      })
+      .build();
+    await runner.runSafe({ workflow: wf, workflowId: "siblings", input: 0 });
+    const state = await storage.loadWorkflow("siblings");
+    expect(state?.steps.bad?.status).toBe("failed");
+    expect(state?.steps.clips?.result).toEqual([9]);
+    expect(calls).toBe(2);
+  });
+  it("interrupts map element retry delays when the routed workflow stops", async () => {
+    const storage = new InMemoryWorkflowStorage();
+    const remote = new StepQueueExecutor({ storage, stepQueue: new InMemoryStepQueue() });
+    const runner = createWorkflowRunner({
+      storage,
+      stepExecutor: new RoutingStepExecutor({ storage, remoteSteps: ["other"], remote }),
+    });
+    const controller = new AbortController();
+    let calls = 0;
+    const wf = workflow<number>({ name: "map" })
+      .step("items", () => [1])
+      .mapOver(
+        "clips",
+        { array: "items" },
+        () => {
+          calls++;
+          controller.abort();
+          return fail(new Transient({ message: "stopped" }));
+        },
+        { element: { retry: { maxRetries: 2, baseDelayMs: 60000 } } },
+      )
+      .build();
+    await runner.runSafe({ workflow: wf, workflowId: "map", input: 0, signal: controller.signal });
+    expect(calls).toBe(1);
+    expect(["running", "pending"]).toContain(
+      (await storage.loadWorkflow("map"))?.status ?? "missing",
+    );
+  });
+  it("relinquishes a queued retry immediately when the driver stops", async () => {
+    const clock = FakeWallClock.create(0);
+    const storage = new InMemoryWorkflowStorage({ clock });
+    const stepQueue = new InMemoryStepQueue({ clock });
+    const runner = createWorkflowRunner({
+      storage,
+      clock,
+      stepExecutor: new StepQueueExecutor({ storage, stepQueue, clock, pollIntervalMs: 10 }),
+    });
+    const wf = workflow<number>({ name: "retry" })
+      .step("s", () => succeed(0), { retry: { maxRetries: 2, baseDelayMs: 60000 } })
+      .build();
+    const registry = new MapStepRegistry();
+    let calls = 0;
+    registry.register({
+      stepName: "s",
+      handler: () => {
+        calls++;
+        return fail(new Transient({ message: "again" }));
+      },
+    });
+    const worker = createWorker({ stepQueue, registry, pollIntervalMs: 10, clock });
+    void worker.start();
+    const controller = new AbortController();
+    const done = runner.runSafe({
+      workflow: wf,
+      workflowId: "retry",
+      input: 0,
+      signal: controller.signal,
+    });
+    await driveUntil({ clock, done: () => calls === 1, stepMs: 10 });
+    clock.advance(100);
+    await flush();
+    controller.abort();
+    await done;
+    clock.advance(61000);
+    await flush();
+    expect(calls).toBe(1);
+    expect((await storage.loadWorkflow("retry"))?.status).not.toBe("failed");
+    await worker.stop();
+  });
   it("retry: backoff runs on the coordinator's clock like the inline backoff", async () => {
     const clock = FakeWallClock.create(0);
     const storage = new InMemoryWorkflowStorage({ clock });

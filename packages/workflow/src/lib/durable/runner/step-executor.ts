@@ -307,6 +307,7 @@ export class InProcessStepExecutor implements StepExecutor {
       workflowId: req.workflowId,
       clock,
       firstAttempt: req.attempt,
+      ...(req.runtime?.signal && { retrySignal: req.runtime.signal }),
       ...(req.progress !== undefined && {
         onAttemptStart: ({ attempt, startedAt }) =>
           req.progress!({ phase: "running", attempt, at: startedAt }),
@@ -326,6 +327,7 @@ export class InProcessStepExecutor implements StepExecutor {
           storage: this.storage,
           attemptRef: { current: attempt },
           metadataRef,
+          ...(req.runtime?.signal && { runSignal: req.runtime.signal }),
           signal,
         }),
     });

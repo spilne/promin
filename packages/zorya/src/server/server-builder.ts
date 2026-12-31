@@ -25,7 +25,12 @@ import type { ZoryaMcpServers } from "./services/mcp/index.ts";
 import type { ZoryaScheduler } from "./services/scheduler/index.ts";
 import type { ZoryaSkills } from "./services/skills/index.ts";
 import type { ZoryaWorkflowBuilder } from "./services/workflow-builder/index.ts";
-import type { RunRetentionConfig, ZoryaWorkflows } from "./services/workflows/index.ts";
+import {
+  LocalWorkflows,
+  type RoutedWorkflowsConfig,
+  type RunRetentionConfig,
+  type ZoryaWorkflows,
+} from "./services/workflows/index.ts";
 import type { ZoryaSecurity } from "./security/index.ts";
 import type {
   ZoryaObservability,
@@ -62,17 +67,33 @@ import {
  */
 export class ZoryaServerBuilder {
   private config: Partial<ZoryaServerConfig> = {};
+  private routed: RoutedWorkflowsConfig | undefined;
 
   /** Create an independent builder branch with the configuration set so far. */
   fork(): ZoryaServerBuilder {
     const branch = new ZoryaServerBuilder();
     branch.config = { ...this.config };
+    branch.routed = this.routed;
     return branch;
   }
 
   /** Required. Workflow execution and state: runs, definitions, triggers, metrics. */
   workflows(workflows: ZoryaWorkflows): this {
+    this.routed = undefined;
     return this.set({ workflows });
+  }
+
+  /** Host the workflow graph here and dispatch named steps via remoteWorkers({ stepQueue }). */
+  routedWorkflows(config: RoutedWorkflowsConfig): this {
+    this.routed = { ...config, remoteSteps: [...config.remoteSteps] };
+    return this;
+  }
+
+  private buildRoutedWorkflows(config: RoutedWorkflowsConfig): LocalWorkflows {
+    const stepQueue = this.config.remoteWorkers?.stepQueue;
+    if (!stepQueue) throw Error("routedWorkflows() requires remoteWorkers({ stepQueue })");
+    const clock = config.clock ?? this.config.clock;
+    return LocalWorkflows.routed({ ...config, ...(clock && { clock }) }, stepQueue);
   }
 
   /** Schedule CRUD and the scheduler loop (started by `listen()`). */
@@ -178,15 +199,16 @@ export class ZoryaServerBuilder {
       throw new TypeError("ZoryaServer.builder(): use() requires an extension function");
     }
     const before = this.config;
+    const priorRouting = this.routed;
     try {
       const result = extension(this);
       if (result !== undefined && result !== this) {
-        this.config = before;
         throw new TypeError("ZoryaServer.builder(): extension must return this builder or void");
       }
       return this;
     } catch (error) {
       this.config = before;
+      this.routed = priorRouting;
       throw error;
     }
   }
@@ -328,7 +350,7 @@ export class ZoryaServerBuilder {
 
   /** The config built so far. Throws if `workflows()` is missing. */
   buildConfig(): ZoryaServerConfig {
-    const { workflows } = this.config;
+    const workflows = this.routed ? this.buildRoutedWorkflows(this.routed) : this.config.workflows;
     if (!workflows) throw new Error("ZoryaServer.builder(): workflows() is required");
     if (
       this.config.channels?.some((channel) => channel.mapsExternalUsers) &&

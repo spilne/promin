@@ -85,6 +85,7 @@ export {
   ZoryaClusterConfigError,
   type ZoryaCluster,
   type LocalWorkflowsConfig,
+  type RoutedWorkflowsConfig,
   type LocalWorkflowsErrorEvent,
   type LocalWorkflowsErrorSource,
   type QueuedWorkflowsConfig,

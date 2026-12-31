@@ -539,6 +539,8 @@ export interface WorkflowMetadataRef {
 }
 
 export interface ExecuteParams extends StepRuntime {
+  /** Run cancellation or lock loss, excluding advisory sibling and individual attempt aborts. */
+  readonly runSignal?: AbortSignal;
   readonly input: unknown;
   readonly results: Record<string, unknown>;
   readonly workflowId: string;

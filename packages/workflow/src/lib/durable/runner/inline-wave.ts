@@ -79,7 +79,7 @@ export async function runInlineWave(params: WaveParams): Promise<WaveOutcome> {
         workflowId,
         clock,
         firstAttempt: (params.stepAttempts.get(stepDef.name) ?? 0) + 1,
-        ...(ctx.signal !== undefined && { signal: ctx.signal }),
+        ...(ctx.signal !== undefined && { signal: ctx.signal, retrySignal: ctx.signal }),
         execute: ({ attempt, metadataRef, signal }) =>
           stepDef.execute({
             ...stepRuntimeFor({
@@ -111,12 +111,11 @@ export async function runInlineWave(params: WaveParams): Promise<WaveOutcome> {
             storage: ctx.storage,
             attemptRef: { current: attempt },
             metadataRef,
+            ...(ctx.signal && { runSignal: ctx.signal }),
             signal,
           }),
-      });
+      }).finally(() => progress?.drain());
       params.stepAttempts.set(stepDef.name, body.attempt);
-      // No progress record lands after the step's own write.
-      await progress?.drain();
       const outcome = outcomeOfBody({ name: stepDef.name, body, startedAt, clock });
 
       // The step's `step-started` notice goes out before its outcome row.

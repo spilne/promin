@@ -37,6 +37,7 @@ import {
   InMemoryWorkflowVersionRegistry,
 } from "@promin/workflow";
 import {
+  InMemoryStepQueue,
   InMemoryWorkerRegistry,
   InMemoryWorkflowAdvertisementRegistry,
   InMemoryWorkflowStartQueue,
@@ -102,6 +103,7 @@ const IN_MEMORY_STORES: ReadonlyArray<
   ["InMemoryWorkflowStorage", InMemoryWorkflowStorage],
   ["InMemoryWorkflowStartQueue", InMemoryWorkflowStartQueue],
   ["InMemoryWorkflowAdvertisementRegistry", InMemoryWorkflowAdvertisementRegistry],
+  ["InMemoryStepQueue", InMemoryStepQueue],
   ["InMemoryWorkerRegistry", InMemoryWorkerRegistry],
   ["InMemoryWorkflowVersionRegistry", InMemoryWorkflowVersionRegistry],
   ["InMemoryLeaderLeases", InMemoryLeaderLeases],

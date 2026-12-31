@@ -8,6 +8,7 @@ export {
 export {
   LocalWorkflows,
   type LocalWorkflowsConfig,
+  type RoutedWorkflowsConfig,
   type LocalWorkflowsErrorEvent,
   type LocalWorkflowsErrorSource,
 } from "./local-workflows.ts";

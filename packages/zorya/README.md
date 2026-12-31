@@ -110,6 +110,40 @@ trigger goes to the first layer that knows the workflow name.
 The demo uses `LocalWorkflows` for its bundled workflows and a
 `QueuedWorkflows` fallback for anything a remote worker advertises.
 
+### Routing individual steps
+
+Let Zorya drive the graph and share one step queue with its worker RPC endpoint.
+Use the same durable queue and workflow storage across server replicas.
+
+```ts
+const server = ZoryaServer.builder()
+  .routedWorkflows({
+    storage,
+    definitions: { transcode },
+    remoteSteps: ["render"],
+    queueOptions: { stepWaitTimeoutMs: 3_600_000 },
+  })
+  .remoteWorkers({
+    stepQueue,
+    credentials: [{ key: workerKey, workerId: "encoder", capabilities: ["steps", "registry"] }],
+  })
+  .apiKeys([operatorKey])
+  .build();
+```
+
+Run a Promin worker with the matching worker ID, capabilities and registered step handlers.
+Connect its `RemoteStepQueue` to `/rpc/worker` with a bearer worker key.
+All other graph steps stay in the host process. Queue tasks can survive a stopped
+host, so make handlers idempotent. Configure orphan recovery for restart.
+Routed runners release the lock on shutdown even if a local handler ignores
+cancellation. That handler can still perform external side effects. Set
+`runnerOptions.lock.detachOnLockLoss` to `false` to wait for those handlers instead.
+The step queue is one trust domain. Namespace-limited credentials cannot access
+it. Use a dedicated queue and server for isolated tenants. Unscoped legacy
+worker keys have full worker access. To expose only the queue to an existing
+coordinator, use `.remoteWorkers({ stepQueue, credentials })` with your existing
+workflow service.
+
 ### The start queue (worker-driven runs)
 
 `QueuedWorkflows` never runs workflow code. For each run it:
